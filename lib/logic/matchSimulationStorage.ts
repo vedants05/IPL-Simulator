@@ -192,6 +192,10 @@ export function compactMatchSimulation(
 ): MatchSimulationRecord {
   const compactInnings = (innings: MatchSimulationRecord["innings"][number]) => ({
     ...innings,
+    phaseRuns: innings.oversDetail?.length ? {
+      powerplay: innings.oversDetail.filter(over => over.number <= 6).reduce((total, over) => total + over.runs, 0),
+      death: innings.oversDetail.filter(over => over.number >= 16 && over.number <= 20).reduce((total, over) => total + over.runs, 0),
+    } : innings.phaseRuns,
     oversDetail: [],
   });
   return {

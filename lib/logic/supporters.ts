@@ -20,6 +20,7 @@ export interface SupporterGroupDefinition {
 }
 
 export interface TeamSupporterCulture {
+  shortIdentity: string;
   teamId: string;
   identity: string;
   description: string;
@@ -211,16 +212,16 @@ const structure = (
 ): Record<SupporterGroupId, number> => ({ hardcore, traditional, family, fairWeather, digital, starDriven, corporate });
 
 export const TEAM_SUPPORTER_CULTURES: Record<string, TeamSupporterCulture> = {
-  CSK: { teamId: "CSK", identity: "Continuity and icons", description: "A deeply established support that values stability, experience and respectful treatment of club figures.", baseComposition: structure(25, 24, 12, 5, 8, 21, 5), loyalty: 94, volatility: 28, expectations: 88, starFocus: 79, youthPreference: 38, localIdentity: 91, boardScepticism: 31 },
-  MI: { teamId: "MI", identity: "Elite standards", description: "A prestigious, success-expectant following that demands elite squad construction and title contention.", baseComposition: structure(18, 14, 13, 12, 12, 20, 11), loyalty: 76, volatility: 56, expectations: 96, starFocus: 83, youthPreference: 66, localIdentity: 70, boardScepticism: 35 },
-  KKR: { teamId: "KKR", identity: "Passion and identity", description: "An expressive, culturally attached and digitally active fanbase that wants bold cricket and visible commitment.", baseComposition: structure(22, 20, 12, 8, 18, 14, 6), loyalty: 86, volatility: 64, expectations: 82, starFocus: 68, youthPreference: 58, localIdentity: 91, boardScepticism: 51 },
-  RCB: { teamId: "RCB", identity: "Stars and relevance", description: "An enormous but fluid audience driven primarily by superstar attachment, online relevance and visible success.", baseComposition: structure(7, 5, 5, 20, 26, 32, 5), loyalty: 31, volatility: 91, expectations: 90, starFocus: 98, youthPreference: 45, localIdentity: 35, boardScepticism: 64 },
-  RR: { teamId: "RR", identity: "Discovery and development", description: "A youth-friendly, recruitment-aware following that values intelligent planning and outperforming richer teams.", baseComposition: structure(14, 14, 18, 9, 20, 10, 15), loyalty: 63, volatility: 47, expectations: 64, starFocus: 43, youthPreference: 95, localIdentity: 61, boardScepticism: 43 },
-  SRH: { teamId: "SRH", identity: "Local and competitive", description: "A locally grounded support that values home strength, consistency and a clear cricketing identity.", baseComposition: structure(19, 22, 18, 10, 12, 10, 9), loyalty: 78, volatility: 53, expectations: 72, starFocus: 49, youthPreference: 55, localIdentity: 87, boardScepticism: 68 },
-  DC: { teamId: "DC", identity: "Progress overdue", description: "A metropolitan fanbase willing to accept a clear rebuild but impatient with repeated resets and wasted potential.", baseComposition: structure(13, 17, 13, 19, 15, 12, 11), loyalty: 57, volatility: 75, expectations: 76, starFocus: 61, youthPreference: 73, localIdentity: 69, boardScepticism: 76 },
-  PBKS: { teamId: "PBKS", identity: "Loyal but frustrated", description: "A resilient regional core that stays attached while demanding stability and an end to repeated rebuilding.", baseComposition: structure(20, 23, 14, 16, 11, 10, 6), loyalty: 84, volatility: 67, expectations: 66, starFocus: 52, youthPreference: 59, localIdentity: 92, boardScepticism: 84 },
-  GT: { teamId: "GT", identity: "A tradition taking shape", description: "A newer, family-oriented following building attachment through consistency, home success and emerging club figures.", baseComposition: structure(12, 18, 22, 17, 13, 9, 9), loyalty: 55, volatility: 58, expectations: 78, starFocus: 45, youthPreference: 63, localIdentity: 72, boardScepticism: 37 },
-  LSG: { teamId: "LSG", identity: "Identity in progress", description: "A newer, digitally engaged and results-sensitive audience still waiting for durable traditions and icons.", baseComposition: structure(10, 15, 18, 20, 19, 10, 8), loyalty: 44, volatility: 82, expectations: 79, starFocus: 58, youthPreference: 58, localIdentity: 63, boardScepticism: 79 },
+  CSK: { teamId: "CSK", shortIdentity: "Traditional", identity: "Continuity and icons", description: "A deeply established support that values stability, experience and respectful treatment of club figures.", baseComposition: structure(25, 24, 12, 5, 8, 21, 5), loyalty: 94, volatility: 28, expectations: 88, starFocus: 79, youthPreference: 38, localIdentity: 91, boardScepticism: 31 },
+  MI: { teamId: "MI", shortIdentity: "Title-focused", identity: "Elite standards", description: "A prestigious, success-expectant following that demands elite squad construction and title contention.", baseComposition: structure(18, 14, 13, 12, 12, 20, 11), loyalty: 76, volatility: 56, expectations: 96, starFocus: 83, youthPreference: 66, localIdentity: 70, boardScepticism: 35 },
+  KKR: { teamId: "KKR", shortIdentity: "Passionate", identity: "Passion and identity", description: "An expressive, culturally attached and digitally active fanbase that wants bold cricket and visible commitment.", baseComposition: structure(22, 20, 12, 8, 18, 14, 6), loyalty: 86, volatility: 64, expectations: 82, starFocus: 68, youthPreference: 58, localIdentity: 91, boardScepticism: 51 },
+  RCB: { teamId: "RCB", shortIdentity: "Star-driven", identity: "Stars and relevance", description: "An enormous but fluid audience driven primarily by superstar attachment, online relevance and visible success.", baseComposition: structure(7, 5, 5, 20, 26, 32, 5), loyalty: 31, volatility: 91, expectations: 90, starFocus: 98, youthPreference: 45, localIdentity: 35, boardScepticism: 64 },
+  RR: { teamId: "RR", shortIdentity: "Youth-focused", identity: "Discovery and development", description: "A youth-friendly, recruitment-aware following that values intelligent planning and outperforming richer teams.", baseComposition: structure(14, 14, 18, 9, 20, 10, 15), loyalty: 63, volatility: 47, expectations: 64, starFocus: 43, youthPreference: 95, localIdentity: 61, boardScepticism: 43 },
+  SRH: { teamId: "SRH", shortIdentity: "Locally rooted", identity: "Local and competitive", description: "A locally grounded support that values home strength, consistency and a clear cricketing identity.", baseComposition: structure(19, 22, 18, 10, 12, 10, 9), loyalty: 78, volatility: 53, expectations: 72, starFocus: 49, youthPreference: 55, localIdentity: 87, boardScepticism: 68 },
+  DC: { teamId: "DC", shortIdentity: "Progress-minded", identity: "Progress overdue", description: "A metropolitan fanbase willing to accept a clear rebuild but impatient with repeated resets and wasted potential.", baseComposition: structure(13, 17, 13, 19, 15, 12, 11), loyalty: 57, volatility: 75, expectations: 76, starFocus: 61, youthPreference: 73, localIdentity: 69, boardScepticism: 76 },
+  PBKS: { teamId: "PBKS", shortIdentity: "Loyal", identity: "Loyal but frustrated", description: "A resilient regional core that stays attached while demanding stability and an end to repeated rebuilding.", baseComposition: structure(20, 23, 14, 16, 11, 10, 6), loyalty: 84, volatility: 67, expectations: 66, starFocus: 52, youthPreference: 59, localIdentity: 92, boardScepticism: 84 },
+  GT: { teamId: "GT", shortIdentity: "Family-oriented", identity: "A tradition taking shape", description: "A newer, family-oriented following building attachment through consistency, home success and emerging club figures.", baseComposition: structure(12, 18, 22, 17, 13, 9, 9), loyalty: 55, volatility: 58, expectations: 78, starFocus: 45, youthPreference: 63, localIdentity: 72, boardScepticism: 37 },
+  LSG: { teamId: "LSG", shortIdentity: "Results-driven", identity: "Identity in progress", description: "A newer, digitally engaged and results-sensitive audience still waiting for durable traditions and icons.", baseComposition: structure(10, 15, 18, 20, 19, 10, 8), loyalty: 44, volatility: 82, expectations: 79, starFocus: 58, youthPreference: 58, localIdentity: 63, boardScepticism: 79 },
 };
 
 const clamp = (value: number, min = 0, max = 100) => Math.max(min, Math.min(max, value));
@@ -228,6 +229,7 @@ const rounded = (value: number) => Math.round(clamp(value));
 
 const fallbackCulture = (teamId: string): TeamSupporterCulture => ({
   teamId,
+  shortIdentity: "Developing",
   identity: "Developing support",
   description: "A balanced supporter culture that will take shape through the club's results and decisions.",
   baseComposition: structure(15, 15, 15, 15, 15, 15, 10),

@@ -1,4 +1,7 @@
 "use client";
+
+import Link from "next/link";
+import { stadiumProfileHref } from "@/lib/logic/stadiumLinks";
 import { formatDisplayDate } from "@/lib/logic/displayDate";
 
 import { useEffect, useMemo, useState } from "react";
@@ -407,7 +410,7 @@ export default function StadiumManagementPage({
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b-2 border-border bg-surface px-4 py-2.5 [@media(max-height:650px)]:py-2">
         <div>
           <div className="font-space-mono text-[7px] font-bold uppercase tracking-[0.2em] text-accent">
-            {teamName} · Grounds department
+            {teamName} · <Link className="underline underline-offset-2" href={stadiumProfileHref(stadium, "/game/overview?tab=club&subtab=stadiummanagement")}>{stadium.name}</Link>
           </div>
           <h2 className="mt-0.5 font-anton text-[20px] uppercase leading-none text-text-primary">
             Stadium Management

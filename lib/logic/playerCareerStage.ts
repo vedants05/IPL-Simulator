@@ -23,6 +23,27 @@ function seasonPerformance(role: Player["role"], season: CareerStageSeason): num
   return runsPerMatch / 30;
 }
 
+export function summarizeCareerSeasons(player: Player, seasons: CareerStageSeason[]) {
+  const played = seasons.filter((season) => season.matches > 0).sort((a, b) => a.season - b.season);
+  const established = played.filter((season) => season.matches >= 5);
+  const comparable = established.length >= 2 ? established : played;
+  const ranked = [...comparable].sort((a, b) => seasonPerformance(player.role, b) - seasonPerformance(player.role, a) || a.season - b.season);
+  const best = ranked[0];
+  const worst = ranked[ranked.length - 1];
+  const distinct = best && worst && seasonPerformance(player.role, best) !== seasonPerformance(player.role, worst);
+  return { played, best: distinct ? best : undefined, worst: distinct ? worst : undefined };
+}
+
+export function careerAbilityComment(player: Player): string {
+  const ratings = [...(player.careerState?.ratingHistory ?? [])].sort((a, b) => b.season - a.season);
+  const latest = ratings[0];
+  if (!latest) return "Ability trend is still taking shape.";
+  const change = roleRating(player.role, player.currentBatting, player.currentBowling) - roleRating(player.role, latest.batting, latest.bowling);
+  if (change >= 1) return "Their ability is improving.";
+  if (change <= -1) return "Their ability has eased from its recent level.";
+  return "Their ability is holding steady.";
+}
+
 export function getPlayerCareerStage(player: Player, seasons: CareerStageSeason[]): PlayerCareerStage {
   const current = roleRating(player.role, player.currentBatting, player.currentBowling);
   const potential = roleRating(player.role, player.potentialBatting, player.potentialBowling);

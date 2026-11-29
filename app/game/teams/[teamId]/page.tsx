@@ -22,26 +22,25 @@ import { formatPrice } from "@/lib/logic/auctionRules";
 import type { AiLineupPlan } from "@/lib/logic/aiLineupSelector";
 import type { AiLeagueLeadership, AiTeamLeadership } from "@/lib/logic/aiLeadership";
 import { getSeasonScheduleAnnouncementDate } from "@/lib/logic/careerCalendar";
-import { formatDisplayDate } from "@/lib/logic/displayDate";
+import { formatDisplayDate, formatLongDisplayDate } from "@/lib/logic/displayDate";
 import { isRainAffectedMatch } from "@/lib/logic/matchWeather";
 import { getPlayerSeasonHistory } from "@/lib/logic/playerHistory";
+import { stadiumForFixture, stadiumProfileHref } from "@/lib/logic/stadiumLinks";
 import { deriveIplSeasonRosterStats } from "@/lib/logic/iplSeasonRosterStats";
+import { oversToBalls } from "@/lib/logic/seasonAwards";
+import { TEAM_SUPPORTER_CULTURES } from "@/lib/logic/supporters";
 import { careerSnapshotStorageKey, parseCareerSnapshot, readCareerSnapshot, writeCareerSnapshot } from "@/lib/logic/careerSnapshotStorage";
 import { cacheTeamProfileCareer, getCachedTeamProfileCareer } from "@/lib/logic/teamProfileCareerCache";
 import { useGameStore } from "@/lib/store/gameStore";
-import { isPlayerMajorInjured } from "@/lib/logic/injuries";
-import { buildAutomaticLineupSelection } from "@/lib/logic/automaticLineupBuilder";
-import { tuneAiLineupForPitch } from "@/lib/logic/aiPitchLineup";
+import { isPlayerUnavailableForIpl } from "@/lib/logic/matchAvailability";
 import { worldRules } from "@/lib/logic/worldRules";
 import { selectPreferredKeeper } from "@/lib/logic/wicketkeeping";
-import { projectBatFirstImpact } from "@/lib/logic/battingImpactPlan";
 import type { Player, Team } from "@/lib/types";
 import TeamProfileLoading from "@/components/team/TeamProfileLoading";
 
-const PlayerProfileModal = dynamic(
-  () => import("@/components/player/PlayerProfileModal").then((module) => module.PlayerProfileModal),
-  { ssr: false },
-);
+import { useTeamProfileNavigation } from "@/components/team/TeamProfileNavigationShell";
+import { getPlayerProfilePresentation, playerProfilePageHref } from "@/components/player/PlayerProfilePresentation";
+import { PlayerProfileEntry } from "@/components/player/PlayerProfileEntry";
 const MatchScorecardModal = dynamic(
   () => import("@/components/match/MatchScorecardModal"),
   { ssr: false },
@@ -54,7 +53,16 @@ type ClubSquadSortKey =
   | "bowlingCA" | "bowlingPA" | "seasonMatches" | "seasonWickets" | "seasonBowlingAverage" | "seasonEconomy" | "seasonBestBowling"
   | "battingCA" | "battingPA" | "seasonRuns" | "seasonBattingAverage" | "seasonStrikeRate" | "seasonHighScore";
 type ClubSquadSortDirection = "asc" | "desc";
-type AiLineupModule = typeof import("@/lib/logic/aiLineupSelector");
+type AiLineupModule = typeof import("@/lib/logic/aiLineupSelector")
+  & Pick<typeof import("@/lib/logic/automaticLineupBuilder"), "buildAutomaticLineupSelection">
+  & Pick<typeof import("@/lib/logic/aiPitchLineup"), "tuneAiLineupForPitch">
+  & Pick<typeof import("@/lib/logic/battingImpactPlan"), "projectBatFirstImpact">;
+
+const rosterStatsCache = new WeakMap<TeamProfileCareer["fixtures"], {
+  season: number;
+  league: string;
+  stats: ReturnType<typeof deriveIplSeasonRosterStats>;
+}>();
 
 const TEAM_PROFILE_TABS: readonly TeamProfileTab[] = ["overview", "squad", "fixtures", "clubfigures", "lineups"];
 const CLUB_FIGURE_SECTIONS: Array<{ tier: ClubFigureTier; title: string; description: string }> = [
@@ -125,6 +133,7 @@ interface TeamProfileFixture {
     };
   };
   simulation?: any;
+  archivedResultText?: string;
   commentary?: string[];
 }
 
@@ -253,6 +262,12 @@ function MetricCard({
   );
 }
 
+function ProfileName({ id, name, onOpen, className = "" }: {
+  id: string; name: string; onOpen: (id: string) => void; className?: string;
+}) {
+  return <button type="button" onClick={() => onOpen(id)} className={`max-w-full truncate text-left hover:text-accent hover:underline ${className}`}>{name}</button>;
+}
+
 function LineupColumn({
   title,
   description,
@@ -263,6 +278,7 @@ function LineupColumn({
   team,
   aiLogic,
   isUserTeam = false,
+  onOpenPlayer,
   onSelectImpactPlayer,
   onSelectImpactPosition,
 }: {
@@ -275,6 +291,7 @@ function LineupColumn({
   team: Team;
   aiLogic: AiLineupModule;
   isUserTeam?: boolean;
+  onOpenPlayer: (id: string) => void;
   onSelectImpactPlayer?: (playerId: string) => void;
   onSelectImpactPosition?: (position: number) => void;
 }) {
@@ -386,7 +403,7 @@ function LineupColumn({
           >
             <span className="flex min-w-0 flex-1 items-center gap-1.5 font-semibold text-text-primary">
               <span className="w-5 shrink-0 font-space-mono text-[9px] font-normal text-text-secondary">{index + 1}</span>
-              <span className="truncate">{player.name}</span>
+              <ProfileName id={player.id} name={player.name} onOpen={onOpenPlayer} />
               {isCaptain && (
                 <span
                   className="shrink-0 rounded-[2px] border border-amber-500/60 bg-amber-400 px-1 py-0.5 font-space-mono text-[7px] font-extrabold text-black shadow-sm dark:border-yellow-400/70 dark:bg-yellow-500/25 dark:text-yellow-300"
@@ -442,6 +459,7 @@ function LineupColumn({
                       </option>
                     ))}
                   </select>
+                  {impactPlayer && <ProfileName id={impactPlayer.id} name={impactPlayer.name} onOpen={onOpenPlayer} className="text-[10px] underline underline-offset-2" />}
                   <span className="font-space-mono text-[8px] font-bold uppercase text-text-secondary">Position:</span>
                   <select
                     value={plan.impactBattingPosition ?? effectiveImpactBattingPosition ?? 7}
@@ -463,7 +481,7 @@ function LineupColumn({
                 </div>
               ) : (
                 <div className="mt-1 truncate text-[11px] font-bold text-text-primary">
-                  {impactPlayer?.name ?? "No eligible impact player"}
+                  {impactPlayer ? <ProfileName id={impactPlayer.id} name={impactPlayer.name} onOpen={onOpenPlayer} /> : "No eligible impact player"}
                 </div>
               )}
             </div>
@@ -479,7 +497,7 @@ function LineupColumn({
           </div>
           {impactPlayer && outgoingPlayer && (
             <p className="truncate border-t border-border/50 pt-1.5 font-space-mono text-[7px] uppercase text-text-secondary">
-              Projected change: <span className="font-bold text-text-primary">{impactPlayer.name}</span> in for <span className="font-bold text-text-primary">{outgoingPlayer.name}</span>
+              Projected change: <ProfileName id={impactPlayer.id} name={impactPlayer.name} onOpen={onOpenPlayer} className="align-bottom font-bold text-text-primary" /> in for <ProfileName id={outgoingPlayer.id} name={outgoingPlayer.name} onOpen={onOpenPlayer} className="align-bottom font-bold text-text-primary" />
               {effectiveImpactBattingPosition ? <span> at number <span className="font-bold text-accent">{effectiveImpactBattingPosition}</span></span> : ""}
             </p>
           )}
@@ -495,6 +513,7 @@ function MountedTeamProfilePage() {
   const players = useGameStore((state) => state.players);
   const saveId = useGameStore((state) => state.saveId);
   const userTeamId = useGameStore((state) => state.userTeamId);
+  const availabilityPeriods = useGameStore(state => state.availabilityPeriods);
   const currentSeason = useGameStore((state) => state.currentSeason);
   const currentDate = useGameStore((state) => state.currentDate);
   const activeInjuries = useGameStore((state) => state.activeInjuries);
@@ -521,6 +540,7 @@ function MountedTeamProfilePage() {
   const [activeScorecard, setActiveScorecard] = useState<TeamProfileFixture | null>(null);
   const [activeResultView, setActiveResultView] = useState<"scorecard" | "summary" | "commentary">("scorecard");
   const [detailedPlayerId, setDetailedPlayerId] = useState<string | null>(null);
+  const openProfile = useTeamProfileNavigation();
   const [clubSquadView, setClubSquadView] = useState<ClubSquadView>("general");
   const [clubSquadSort, setClubSquadSort] = useState<{ key: ClubSquadSortKey; direction: ClubSquadSortDirection }>({
     key: "name",
@@ -550,6 +570,8 @@ function MountedTeamProfilePage() {
   const teamId = decodeURIComponent(rawTeamId ?? "").toUpperCase();
   const team = teams[teamId];
   const homeStadium = getHomeStadium(teamId);
+  const supporterCulture = TEAM_SUPPORTER_CULTURES[teamId];
+  const auctionDescriptor = getTeamAuctionDescriptor(teamId);
   const clubFigures = useMemo(
     () => activeTab === "clubfigures"
       ? getClubFigures(
@@ -592,8 +614,18 @@ function MountedTeamProfilePage() {
   useEffect(() => {
     if (activeTab !== "lineups" || aiLineupLogic) return;
     let cancelled = false;
-    import("@/lib/logic/aiLineupSelector").then((module) => {
-      if (!cancelled) setAiLineupLogic(module);
+    Promise.all([
+      import("@/lib/logic/aiLineupSelector"),
+      import("@/lib/logic/automaticLineupBuilder"),
+      import("@/lib/logic/aiPitchLineup"),
+      import("@/lib/logic/battingImpactPlan"),
+    ]).then(([selector, automatic, pitch, impact]) => {
+      if (!cancelled) setAiLineupLogic({
+        ...selector,
+        buildAutomaticLineupSelection: automatic.buildAutomaticLineupSelection,
+        tuneAiLineupForPitch: pitch.tuneAiLineupForPitch,
+        projectBatFirstImpact: impact.projectBatFirstImpact,
+      });
     }).catch((error) => {
       console.error("Unable to load team profile lineup tools:", error);
     });
@@ -700,7 +732,7 @@ function MountedTeamProfilePage() {
       ? career.teamLeadership?.viceCaptainId
       : aiLeadership?.viceCaptainId;
     const nextFixture = career.fixtures.filter(fixture => !fixture.played && (fixture.teamA === teamId || fixture.teamB === teamId) && (!fixture.date || fixture.date >= currentDate)).sort((a, b) => String(a.date ?? "9999").localeCompare(String(b.date ?? "9999")))[0];
-    const available = squad.filter(player => !isPlayerMajorInjured(activeInjuries, player.id));
+    const available = squad.filter(player => !isPlayerUnavailableForIpl(activeInjuries, player.id, currentSeason, nextFixture?.date ?? currentDate, availabilityPeriods));
     const healthy = available.filter(player => !activeInjuries[player.id]);
     const matchSquad = !nextFixture?.stage && healthy.length >= 16 ? healthy : available;
     const generated = buildAiMatchLineups(isProfileUserTeam ? available : matchSquad, {
@@ -710,17 +742,17 @@ function MountedTeamProfilePage() {
     });
     if (!isProfileUserTeam) {
       const options = { captainId: designatedCaptainId, viceCaptainId: designatedViceCaptainId, useProvisionalCaptain: !designatedCaptainId };
-      const selection = buildAutomaticLineupSelection(matchSquad, options);
+      const selection = aiLineupLogic.buildAutomaticLineupSelection(matchSquad, options);
       const stadium = nextFixture && !nextFixture.stage ? getHomeStadium(nextFixture.teamA) : undefined;
       const pitchId = stadium ? homePitchSelections[stadium.teamId] ?? stadium.defaultPitchId : undefined;
       const pitch = stadium && pitchId ? getCuratorPitch(pitchId) ?? (customPitchesByTeam[stadium.teamId] ?? []).find(item => item.id === pitchId) ?? getDefaultCuratorPitch(stadium.teamId) : undefined;
       const protectedIds = new Set([generated.battingFirst.captainId, generated.battingFirst.viceCaptainId, generated.bowlingFirst.captainId, generated.bowlingFirst.viceCaptainId].filter((id): id is string => Boolean(id)));
-      const bat = tuneAiLineupForPitch({ startingXI: selection.battingFirstXI, impactSubs: selection.battingFirstImpactSubs, mode: "battingFirst", pitch, squad: matchSquad, protectedIds });
-      const bowl = tuneAiLineupForPitch({ startingXI: selection.bowlingFirstXI, impactSubs: selection.bowlingFirstImpactSubs, mode: "bowlingFirst", pitch, squad: matchSquad, protectedIds });
+      const bat = aiLineupLogic.tuneAiLineupForPitch({ startingXI: selection.battingFirstXI, impactSubs: selection.battingFirstImpactSubs, mode: "battingFirst", pitch, squad: matchSquad, protectedIds });
+      const bowl = aiLineupLogic.tuneAiLineupForPitch({ startingXI: selection.bowlingFirstXI, impactSubs: selection.bowlingFirstImpactSubs, mode: "bowlingFirst", pitch, squad: matchSquad, protectedIds });
       const bowlImpact = worldRules().impactPlayerEnabled ? aiLineupLogic.reconcileBowlingFirstImpactPlan(matchSquad, bowl.startingXI, bowl.impactSubs, protectedIds, {
         impactPlayerId: generated.bowlingFirst.impactPlayerId, outgoingPlayerId: generated.bowlingFirst.likelyOutgoingPlayerId, battingPosition: generated.bowlingFirst.impactBattingPosition,
       }) : { impactPlayerId: null, outgoingPlayerId: null, battingPosition: null };
-      const batImpact = projectBatFirstImpact(bat.startingXI, bat.startingXI, {
+      const batImpact = aiLineupLogic.projectBatFirstImpact(bat.startingXI, bat.startingXI, {
         impactSubs: bat.impactSubs,
         plannedImpactPlayerId: generated.battingFirst.impactPlayerId,
         plannedOutgoingPlayerId: generated.battingFirst.likelyOutgoingPlayerId,
@@ -953,7 +985,7 @@ function MountedTeamProfilePage() {
         true,
       ),
     };
-  }, [activeTab, aiLineupLogic, career, players, profileAiLeadership, squad, team, teamId, userTeamId, currentDate, activeInjuries, homePitchSelections, customPitchesByTeam]);
+  }, [activeTab, aiLineupLogic, career, players, profileAiLeadership, squad, team, teamId, userTeamId, currentSeason, currentDate, availabilityPeriods, activeInjuries, homePitchSelections, customPitchesByTeam]);
 
   const handleSelectBowlingFirstImpactPlayer = (playerId: string) => {
     setCareer((prev) => {
@@ -1017,13 +1049,75 @@ function MountedTeamProfilePage() {
   const fixturesAnnounced = currentDate >= fixtureAnnouncementDate;
   const nextFixtures = fixturesAnnounced ? upcomingFixtures.slice(0, visibleNextFixtureCount) : [];
 
-  const seasonStats = useMemo(() => deriveIplSeasonRosterStats(
-    career.fixtures, currentSeason, new Set(Object.keys(teams)),
-  ), [career.fixtures, currentSeason, teams]);
-  const teamSeasonStats = useMemo(() => Object.values(seasonStats)
-    .filter((stat) => stat.teamId === teamId), [seasonStats, teamId]);
-  const leadingRunScorer = [...teamSeasonStats].sort((left, right) => right.runs - left.runs)[0];
-  const leadingWicketTaker = [...teamSeasonStats].sort((left, right) => right.wickets - left.wickets)[0];
+  const seasonStats = useMemo((): ReturnType<typeof deriveIplSeasonRosterStats> => {
+    if ((activeTab !== "overview" && activeTab !== "squad") || !career.fixtures.length) return {};
+    const teamIds = Object.keys(teams);
+    const league = teamIds.sort().join(",");
+    let cached = rosterStatsCache.get(career.fixtures);
+    if (cached?.season !== currentSeason || cached.league !== league) {
+      cached = {
+        season: currentSeason,
+        league,
+        stats: deriveIplSeasonRosterStats(career.fixtures, currentSeason, new Set(teamIds)),
+      };
+      rosterStatsCache.set(career.fixtures, cached);
+    }
+
+    return cached.stats;
+  }, [activeTab, career.fixtures, currentSeason, teams]);
+
+  const performanceLeaders = useMemo(() => {
+    if (activeTab !== "overview") return [];
+    const teamStats = Object.values(seasonStats).filter(stat => stat.teamId === teamId);
+    if (!teamStats.some(stat => stat.balls > 0 || stat.oversBowled > 0 || stat.runs > 0 || stat.wickets > 0)) return [];
+
+    const pickLeader = (
+      label: string,
+      rank: (stat: (typeof teamStats)[number]) => number,
+      format: (rank: number) => string = value => String(value),
+    ) => {
+      let leader: (typeof teamStats)[number] | undefined;
+      let best = -Infinity;
+      for (const stat of teamStats) {
+        const score = rank(stat);
+        if (score > best) {
+          leader = stat;
+          best = score;
+        }
+      }
+      return { label, id: leader?.id, name: leader?.name, value: leader ? format(best) : "—" };
+    };
+
+    const bestSpell = teamStats
+      .filter(stat => stat.wickets > 0)
+      .map(stat => {
+        const [wickets, runs] = stat.bestBowling.split("/").map(Number);
+        return { id: stat.id, name: stat.name, value: stat.bestBowling, wickets, runs };
+      })
+      .sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0];
+
+    return [
+      {
+        category: "Batting",
+        metrics: [
+          pickLeader("Most runs", stat => stat.balls > 0 || stat.runs > 0 ? stat.runs : -Infinity),
+          pickLeader("Highest score", stat => stat.balls > 0 || stat.runs > 0 ? stat.highestScore : -Infinity),
+          pickLeader("SR · 50+ balls", stat => stat.balls >= 50 ? stat.runs * 100 / stat.balls : -Infinity, value => value.toFixed(2)),
+        ],
+      },
+      {
+        category: "Bowling",
+        metrics: [
+          pickLeader("Most wickets", stat => stat.wickets || -Infinity),
+          { label: "Best figures", id: bestSpell?.id, name: bestSpell?.name, value: bestSpell?.value ?? "—" },
+          pickLeader("Economy · 10+ overs", stat => {
+            const balls = oversToBalls(stat.oversBowled);
+            return balls >= 60 ? -(stat.runsConceded * 6 / balls) : -Infinity;
+          }, value => Math.abs(value).toFixed(2)),
+        ],
+      },
+    ];
+  }, [activeTab, seasonStats, teamId]);
 
   const bestBatter = [...squad].sort((left, right) => right.currentBatting - left.currentBatting)[0];
   const bestBowler = [...squad].sort((left, right) => right.currentBowling - left.currentBowling)[0];
@@ -1111,11 +1205,19 @@ function MountedTeamProfilePage() {
   const squadNumber = (value: number | undefined, digits = 0) => (
     value === undefined || !Number.isFinite(value) ? "\u2014" : value.toFixed(digits)
   );
+  const sourceProfile = `/game/teams/${teamId}${activeTab === "overview" ? "" : `?section=${activeTab}`}`;
+  const openPlayer = (id: string) => {
+    if (getPlayerProfilePresentation() === "popup") setDetailedPlayerId(id);
+    else openProfile(playerProfilePageHref(id, sourceProfile));
+  };
+  const staffLink = (staffId: string, name: string) => (
+    <Link className="hover:text-accent hover:underline" href={`/game/staff/${encodeURIComponent(staffId)}?${new URLSearchParams({ returnTo: sourceProfile })}`}>{name}</Link>
+  );
   const playerNameCell = (player: Player) => (
     <div className="min-w-0">
       <button
         type="button"
-        onClick={() => setDetailedPlayerId(player.id)}
+        onClick={() => openPlayer(player.id)}
         className="block max-w-full truncate text-left font-semibold text-text-primary transition-colors hover:text-accent hover:underline"
       >
         {player.name}
@@ -1198,12 +1300,8 @@ function MountedTeamProfilePage() {
       .map((season) => season.season),
   )).sort((left, right) => right - left);
 
-  if (Object.keys(teams).length === 0) {
-    return (
-      <div className="app-theme-background flex h-[calc(100vh-3rem)] items-center justify-center bg-bg font-space-mono text-[10px] font-bold uppercase text-text-secondary">
-        Loading team profile...
-      </div>
-    );
+  if (Object.keys(teams).length === 0 || (userTeamId && !hasLoadedCareer)) {
+    return <TeamProfileLoading />;
   }
 
   if (!team) {
@@ -1238,6 +1336,10 @@ function MountedTeamProfilePage() {
     );
   };
 
+  // Lucknow's saturated red and blue are too close in luminance for header text.
+  const isLucknow = team.id === "LSG";
+  const headerPrimary = isLucknow ? "#ca1922" : team.primaryColor;
+  const headerInk = isLucknow ? "#e6efff" : team.secondaryColor;
   const isDarkPrimary = team.id === "GT" || team.primaryColor === "#1b2133" || team.primaryColor === "#0b121f" || team.primaryColor === "#0b1426";
   const roleBarColor = isDarkPrimary ? (team.secondaryColor || "#e5b842") : team.primaryColor;
   const topBorderColor = isDarkPrimary ? (team.secondaryColor || "var(--accent)") : team.primaryColor;
@@ -1247,15 +1349,15 @@ function MountedTeamProfilePage() {
       <header
         className="relative shrink-0 overflow-hidden border-b-2 border-border"
         style={{
-          background: `linear-gradient(115deg, ${team.primaryColor} 0%, ${team.primaryColor} 38%, ${team.secondaryColor} 150%)`,
-          color: team.secondaryColor,
+          background: `linear-gradient(115deg, ${headerPrimary} 0%, ${headerPrimary} 38%, ${team.secondaryColor} 150%)`,
+          color: headerInk,
         }}
       >
         <div className="absolute -right-10 -top-24 h-64 w-64 rounded-full border-[35px] border-white/10" aria-hidden="true" />
         <div className="relative flex h-[122px] items-center gap-5 px-7 py-4">
           <div
             className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full border-2 border-current/40 text-center font-anton text-[21px] uppercase shadow-xl"
-            style={{ backgroundColor: team.secondaryColor, color: team.primaryColor }}
+            style={{ backgroundColor: headerInk, color: headerPrimary }}
           >
             {team.shortName.slice(0, 3)}
           </div>
@@ -1269,7 +1371,7 @@ function MountedTeamProfilePage() {
             <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-1 font-space-mono text-[8px] font-bold uppercase opacity-80">
               <span className="inline-flex items-center gap-1.5">
                 <MapPin className="size-3" />
-                Home stadium: {team.homeGround}
+                Home stadium: {homeStadium ? <Link className="underline underline-offset-2" href={stadiumProfileHref(homeStadium, `/game/teams/${teamId}`)}>{team.homeGround}</Link> : team.homeGround}
               </span>
             </div>
           </div>
@@ -1328,54 +1430,52 @@ function MountedTeamProfilePage() {
             </div>
 
             <div className="grid min-h-0 flex-1 grid-cols-[1.1fr_0.9fr_1fr] gap-3">
-              <section className="flex min-h-0 flex-col overflow-y-auto border border-border bg-surface p-3">
+              <section className="flex min-h-0 flex-col gap-1.5 overflow-hidden border border-border bg-surface p-2.5">
                 <div>
                   <p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.15em] text-accent">Club identity</p>
                   <h2 className="mt-0.5 font-anton text-[18px] uppercase leading-none text-text-primary">{team.shortName} details</h2>
                   <dl className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 text-[9px] leading-tight">
                     <div className="flex min-w-0 items-baseline gap-1">
-                    <dt className="font-space-mono uppercase text-text-secondary">Home stadium</dt>
-                    <dd className="truncate font-semibold text-text-primary" title={team.homeGround}>{team.homeGround}</dd>
-                    </div>
-                    {homeStadium && (
-                      <div className="flex min-w-0 items-baseline gap-1">
-                        <dt className="font-space-mono uppercase text-text-secondary">Capacity</dt>
-                        <dd className="truncate font-semibold text-text-primary">{homeStadium.capacity.toLocaleString("en-GB")} seats</dd>
-                      </div>
-                    )}
-                    <div className="flex min-w-0 items-baseline gap-1">
-                    <dt className="font-space-mono uppercase text-text-secondary">Approach</dt>
-                    <dd className="truncate font-semibold text-text-primary">{team.aiPersonality}</dd>
+                      <dt className="shrink-0 font-space-mono uppercase text-text-secondary">Home stadium</dt>
+                      <dd className="truncate font-semibold text-text-primary" title={team.homeGround}>{homeStadium ? <Link className="underline underline-offset-2" href={stadiumProfileHref(homeStadium, `/game/teams/${teamId}`)}>{team.homeGround}</Link> : team.homeGround}</dd>
                     </div>
                     <div className="flex min-w-0 items-baseline gap-1">
-                    <dt className="font-space-mono uppercase text-text-secondary">Head Coach</dt>
-                    <dd className="truncate font-semibold text-text-primary">{headCoach ? headCoach.fullName : "Unappointed"}</dd>
+                      <dt className="shrink-0 font-space-mono uppercase text-text-secondary">Capacity</dt>
+                      <dd className="truncate font-semibold text-text-primary">
+                        {homeStadium ? `${homeStadium.capacity.toLocaleString("en-GB")} seats` : "Unknown"}
+                      </dd>
                     </div>
-                    {mentor && (
-                      <div className="flex min-w-0 items-baseline gap-1">
-                        <dt className="font-space-mono uppercase text-text-secondary">Mentor</dt>
-                        <dd className="truncate font-semibold text-text-primary">{mentor.fullName}</dd>
-                      </div>
-                    )}
+                    <div className="flex min-w-0 items-baseline gap-1">
+                      <dt className="shrink-0 font-space-mono uppercase text-text-secondary">Head coach</dt>
+                      <dd className="truncate font-semibold text-text-primary">{headCoach ? staffLink(headCoach.staffId, headCoach.fullName) : "Vacant"}</dd>
+                    </div>
+                    <div className="flex min-w-0 items-baseline gap-1">
+                      <dt className="shrink-0 font-space-mono uppercase text-text-secondary">Mentor</dt>
+                      <dd className="truncate font-semibold text-text-primary">{mentor ? staffLink(mentor.staffId, mentor.fullName) : "Vacant"}</dd>
+                    </div>
+                    <div className="flex min-w-0 items-baseline gap-1">
+                      <dt className="shrink-0 font-space-mono uppercase text-text-secondary">Approach</dt>
+                      <dd className="truncate font-semibold text-text-primary">{team.aiPersonality}</dd>
+                    </div>
+                    <div className="flex min-w-0 items-baseline gap-1">
+                      <dt className="shrink-0 font-space-mono uppercase text-text-secondary">Supporters</dt>
+                      <dd className="truncate font-semibold text-text-primary">{supporterCulture?.shortIdentity ?? "Developing"}</dd>
+                    </div>
                   </dl>
                 </div>
-                {(() => {
-                  const descriptor = getTeamAuctionDescriptor(team.id);
-                  if (!descriptor) return null;
-                  return (
-                    <div className="mt-2 rounded border border-accent/40 bg-accent/[0.04] p-2.5">
-                      <p className="font-space-mono text-[7.5px] font-bold uppercase tracking-wider text-accent">
-                        Auction Focus & Tendencies
-                      </p>
-                      <h4 className="mt-0.5 font-anton text-[13px] uppercase text-text-primary">
-                        {descriptor.title}
-                      </h4>
-                      <p className="mt-1 font-barlow text-[10.5px] leading-snug text-text-secondary">
-                        {descriptor.detail}
-                      </p>
-                    </div>
-                  );
-                })()}
+                {auctionDescriptor && (
+                  <div className="mt-auto shrink-0 rounded border border-border bg-bg p-2">
+                    <p className="font-space-mono text-[7.5px] font-bold uppercase tracking-wider text-accent">
+                      Auction Focus & Tendencies
+                    </p>
+                    <h3 className="mt-0.5 font-anton text-[13px] uppercase leading-tight text-text-primary">
+                      {auctionDescriptor.title}
+                    </h3>
+                    <p className="mt-0.5 font-barlow text-[10.5px] leading-snug text-text-secondary">
+                      {auctionDescriptor.detail}
+                    </p>
+                  </div>
+                )}
               </section>
 
               <section className="flex min-h-0 flex-col overflow-hidden border border-border bg-surface p-3">
@@ -1421,7 +1521,7 @@ function MountedTeamProfilePage() {
                       </div>
                       <div className="flex min-h-0 min-w-0 flex-1 items-end justify-between gap-2 pt-1">
                         <span className="line-clamp-2 min-w-0 pb-0.5 text-[13px] font-bold leading-[1.1] text-text-primary" title={player?.name}>
-                          {player?.name ?? "No player"}
+                          {player ? <ProfileName id={player.id} name={player.name} onOpen={openPlayer} /> : "No player"}
                         </span>
                         <span className="shrink-0 font-anton text-[28px] leading-[0.8] text-accent">
                           {rating}
@@ -1435,23 +1535,55 @@ function MountedTeamProfilePage() {
             </div>
 
             <div className="grid min-h-0 flex-1 grid-cols-[0.9fr_1.1fr_1fr] gap-3">
-              <section className="min-h-0 overflow-hidden border border-border bg-surface p-3">
+              <section className="flex min-h-0 flex-col overflow-hidden border border-border bg-surface p-3">
                 <p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.15em] text-accent">Current campaign</p>
-                <h2 className="mt-0.5 font-anton text-[18px] uppercase leading-none text-text-primary">Recent form</h2>
+                <h2 className="mt-0.5 font-anton text-[18px] uppercase leading-none text-text-primary">Recent results</h2>
                 {recentFixtures.length > 0 ? (
-                  <div className="mt-3 flex gap-2">
+                  <div className="mt-1.5 grid min-h-0 flex-1 auto-rows-fr divide-y divide-border">
                     {recentFixtures.map((fixture) => {
+                      const home = fixture.teamA === teamId;
+                      const opponentId = home ? fixture.teamB : fixture.teamA;
+                      const opponent = teams[opponentId];
+                      const homeScore = { id: fixture.teamA, score: fixture.scoreA };
+                      const awayScore = { id: fixture.teamB, score: fixture.scoreB };
+                      const inningsScores = fixture.simulation?.battingFirstTeamId === fixture.teamB
+                        ? [awayScore, homeScore] : [homeScore, awayScore];
                       const won = fixture.winner === teamId;
+                      const winner = fixture.winner ? teams[fixture.winner]?.shortName ?? fixture.winner : undefined;
+                      const resultText = fixture.simulation?.resultText ?? fixture.archivedResultText ?? "";
+                      const margin = /\b(?:by \d+ (?:runs?|wickets?)|via (?:\d+ )?Super Overs?)\b/i.exec(resultText)?.[0];
+                      const result = winner ? `${winner} won${margin ? ` ${margin}` : ""}${/\bDLS\b/i.test(resultText) ? " (DLS)" : ""}` : resultText || "No result";
                       return (
-                        <span
+                        <button
                           key={fixture.id}
-                          className={`flex h-8 w-8 items-center justify-center border font-space-mono text-[9px] font-bold ${
-                            won ? "border-success/30 bg-success/10 text-success" : "border-danger/30 bg-danger/10 text-danger"
-                          }`}
-                          title={`${won ? "Won" : "Lost"} match ${fixture.matchNumber}`}
+                          type="button"
+                          onClick={() => { setActiveScorecard(fixture); setActiveResultView("scorecard"); }}
+                          className={`grid min-h-0 w-full grid-cols-[1rem_3.5rem_auto_minmax(0,1fr)] items-center gap-1.5 px-1 text-left text-[10px] leading-none ${winner ? won ? "bg-success/10 hover:bg-success/20" : "bg-danger/10 hover:bg-danger/20" : "hover:bg-accent/10"}`}
+                          title={resultText || result}
                         >
-                          {won ? "W" : "L"}
-                        </span>
+                          <span className="font-space-mono text-[8px] text-text-secondary" aria-label={home ? "Home" : "Away"}>{home ? "H" : "A"}</span>
+                          <span className="flex items-center gap-1 whitespace-nowrap font-semibold" title={opponent?.name ?? opponentId}>
+                            vs <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-text-secondary" style={{ backgroundColor: opponent?.primaryColor }} />
+                            {opponent?.shortName ?? opponentId}
+                          </span>
+                          <span className="flex items-center gap-2 whitespace-nowrap font-space-mono text-[9px] font-bold tabular-nums">
+                            {inningsScores.map(({ id, score }) => {
+                              const label = score ? `${score.runs}/${score.wickets}` : "—";
+                              const scoringTeam = teams[id];
+                              return <span
+                                key={id}
+                                title={`${scoringTeam?.shortName ?? id} ${label}`}
+                                className="rounded-sm border border-border bg-surface px-1 py-0.5 text-text-primary"
+                                style={scoringTeam ? {
+                                  backgroundColor: scoringTeam.primaryColor,
+                                  borderColor: scoringTeam.secondaryColor,
+                                  color: scoringTeam.textColor ?? "#fff",
+                                } : undefined}
+                              >{label}</span>;
+                            })}
+                          </span>
+                          <span className={`truncate text-right font-semibold ${winner ? won ? "text-success" : "text-danger" : "text-text-secondary"}`}>{result}</span>
+                        </button>
                       );
                     })}
                   </div>
@@ -1463,7 +1595,7 @@ function MountedTeamProfilePage() {
               <section className="flex min-h-0 flex-col overflow-hidden border border-border bg-surface p-3">
                 <p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.15em] text-accent">Schedule</p>
                 <h2 className="mt-0.5 font-anton text-[18px] uppercase leading-none text-text-primary">Next fixtures</h2>
-                <div ref={nextFixturesListRef} className="mt-1.5 min-h-0 flex-1 divide-y divide-border overflow-hidden">
+                <div ref={nextFixturesListRef} className="mt-1.5 grid min-h-0 flex-1 auto-rows-fr divide-y divide-border overflow-hidden">
                   {!fixturesAnnounced && (
                     <p className="py-3 text-[10px] text-text-secondary">
                       Fixtures will be revealed on {safeDateLabel(fixtureAnnouncementDate)}.
@@ -1474,32 +1606,45 @@ function MountedTeamProfilePage() {
                     const opponent = teams[opponentId];
                     const venue = fixture.teamA === teamId ? "Home" : "Away";
                     return (
-                      <div key={fixture.id} className="grid h-6 grid-cols-[4rem_minmax(0,1fr)_3rem] items-center gap-2 text-[9px]">
-                        <span className="font-space-mono text-[8px] uppercase text-text-secondary">{safeDateLabel(fixture.date)}</span>
-                        <span className="truncate font-semibold text-text-primary">{opponent?.name ?? opponentId}</span>
+                      <div key={fixture.id} className="grid min-h-0 grid-cols-[6.5rem_minmax(0,1fr)_auto] items-center gap-2 text-[9px] leading-none">
+                        <span className="whitespace-nowrap font-space-mono text-[8px] text-text-secondary">{fixture.date ? formatLongDisplayDate(new Date(`${fixture.date.slice(0, 10)}T12:00:00`), { includeYear: false }) || safeDateLabel(fixture.date) : "TBC"}</span>
+                        <span className="flex min-w-0 items-center gap-1.5 font-semibold text-text-primary">
+                          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-text-secondary" style={{ backgroundColor: opponent?.primaryColor }} />
+                          <span className="truncate">{opponent?.name ?? opponentId}</span>
+                        </span>
                         <span className="text-right font-space-mono text-[8px] font-bold uppercase text-accent">{venue}</span>
                       </div>
                     );
                   })}
-                  {upcomingFixtures.length === 0 && <p className="py-3 text-[10px] text-text-secondary">No upcoming fixtures.</p>}
+                  {fixturesAnnounced && upcomingFixtures.length === 0 && <p className="py-3 text-[10px] text-text-secondary">No upcoming fixtures.</p>}
                 </div>
               </section>
 
-              <section className="min-h-0 overflow-hidden border border-border bg-surface p-3">
+              <section className="flex min-h-0 flex-col overflow-hidden border border-border bg-surface p-3">
                 <p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.15em] text-accent">Season output</p>
                 <h2 className="mt-0.5 font-anton text-[18px] uppercase leading-none text-text-primary">Performance leaders</h2>
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  <div className="border border-border bg-bg p-2">
-                    <span className="font-space-mono text-[7px] font-bold uppercase text-text-secondary">Most runs</span>
-                    <div className="mt-1 truncate text-[10px] font-semibold text-text-primary">{leadingRunScorer?.name ?? "No data"}</div>
-                    <div className="mt-0.5 font-anton text-[19px] leading-none text-accent">{leadingRunScorer?.runs ?? 0}</div>
+                {performanceLeaders.length ? (
+                  <div className="mt-2 grid min-h-0 flex-1 grid-cols-2 gap-2">
+                    {performanceLeaders.map(({ category, metrics }) => (
+                      <div key={category} className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-sm border border-border bg-bg">
+                        <h3 className="shrink-0 border-b border-border bg-surface px-2 py-1 font-space-mono text-[9px] font-bold uppercase tracking-wide text-accent">
+                          {category}
+                        </h3>
+                        <dl className="grid min-h-0 flex-1 grid-rows-3 divide-y divide-border/50">
+                          {metrics.map(({ label, id, name, value }) => (
+                            <div key={label} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] content-center gap-x-2 px-2">
+                              <dt aria-label={label === "SR · 50+ balls" ? "Strike rate, minimum 50 balls faced" : undefined} className="col-start-1 row-start-1 truncate font-space-mono text-[8px] font-bold uppercase leading-tight text-text-secondary">{label}</dt>
+                              <dd className="col-start-1 row-start-2 truncate text-[11px] font-semibold leading-tight text-text-primary">{id && name ? <ProfileName id={id} name={name} onOpen={openPlayer} /> : "No leader yet"}</dd>
+                              <dd className="col-start-2 row-span-2 row-start-1 self-center font-anton text-[18px] leading-none text-accent">{value}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </div>
+                    ))}
                   </div>
-                  <div className="border border-border bg-bg p-2">
-                    <span className="font-space-mono text-[7px] font-bold uppercase text-text-secondary">Most wickets</span>
-                    <div className="mt-1 truncate text-[10px] font-semibold text-text-primary">{leadingWicketTaker?.name ?? "No data"}</div>
-                    <div className="mt-0.5 font-anton text-[19px] leading-none text-accent">{leadingWicketTaker?.wickets ?? 0}</div>
-                  </div>
-                </div>
+                ) : (
+                  <p className="mt-3 text-[10px] text-text-secondary">No season performances recorded yet.</p>
+                )}
               </section>
             </div>
           </div>
@@ -1598,6 +1743,7 @@ function MountedTeamProfilePage() {
                   const opponentScore = isHome ? fixture.scoreB : fixture.scoreA;
                   const won = fixture.played && fixture.winner === teamId;
                   const rainAffected = isRainAffectedMatch(fixture);
+                  const fixtureStadium = stadiumForFixture(fixture);
                   return (
                     <article
                       key={fixture.id}
@@ -1630,7 +1776,9 @@ function MountedTeamProfilePage() {
                         <div className="min-w-0">
                           <div className="truncate text-[12px] font-semibold text-text-primary">{opponent?.name ?? opponentId}</div>
                           <div className="mt-1 font-space-mono text-[8px] font-bold uppercase text-text-secondary">
-                            {isHome ? "Home" : "Away"} · {isHome ? team.homeGround : opponent?.homeGround ?? "Venue TBC"}
+                            {isHome ? "Home" : "Away"} · {fixtureStadium ? (
+                              <Link className="underline underline-offset-2" href={stadiumProfileHref(fixtureStadium, sourceProfile)} onClick={event => event.stopPropagation()}>{fixtureStadium.name}</Link>
+                            ) : "Venue TBC"}
                           </div>
                         </div>
                         <div className="text-right">
@@ -1676,7 +1824,7 @@ function MountedTeamProfilePage() {
                       <button
                         key={figure.id}
                         type="button"
-                        onClick={() => figure.playerId && setDetailedPlayerId(figure.playerId)}
+                        onClick={() => figure.playerId && openPlayer(figure.playerId)}
                         disabled={!figure.isLinked}
                         className="flex w-full items-center gap-3 border border-border bg-black/[0.02] px-3 py-3 text-left transition-colors enabled:hover:border-accent enabled:hover:bg-accent/5 disabled:cursor-default dark:bg-white/[0.02]"
                         title={figure.isLinked ? `Open ${figure.name}'s player profile` : `${figure.name} is retired`}
@@ -1723,6 +1871,7 @@ function MountedTeamProfilePage() {
               impactCandidates={career.battingFirstImpactSubs.map((playerId) => players[playerId]).filter((player): player is Player => Boolean(player))}
               team={team}
               isUserTeam={isUserTeam}
+              onOpenPlayer={openPlayer}
             />
             <LineupColumn
               title="Bowl first lineup"
@@ -1734,6 +1883,7 @@ function MountedTeamProfilePage() {
               impactCandidates={career.bowlingFirstImpactSubs.map((playerId) => players[playerId]).filter((player): player is Player => Boolean(player))}
               team={team}
               isUserTeam={isUserTeam}
+              onOpenPlayer={openPlayer}
               onSelectImpactPlayer={handleSelectBowlingFirstImpactPlayer}
               onSelectImpactPosition={handleSelectBowlingFirstImpactPosition}
             />
@@ -1764,14 +1914,18 @@ function MountedTeamProfilePage() {
           players={players}
           isOpen
           onClose={() => setActiveScorecard(null)}
+          onOpenPlayer={id => {
+            setActiveScorecard(null);
+            openPlayer(id);
+          }}
         />
       )}
 
       {/* Player Profile Modal */}
       {detailedPlayerId && (
-        <PlayerProfileModal
+        <PlayerProfileEntry
           playerId={detailedPlayerId}
-          onOpenPlayer={setDetailedPlayerId}
+          onOpenPlayer={openPlayer}
           onClose={() => setDetailedPlayerId(null)}
           customFixtures={career.fixtures}
           isShortlisted={shortlist.includes(detailedPlayerId)}

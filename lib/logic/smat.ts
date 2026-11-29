@@ -104,6 +104,25 @@ export interface SmatCareerState {
   playerCareerStats: Record<string, SmatPlayerStats>;
 }
 
+export function smatCareerT20StatsForPlayer(career: SmatCareerState | null, playerId: string) {
+  const id = `full:${playerId}`;
+  const totals = career?.playerCareerStats?.[id];
+  const season = career?.activeSeason;
+  const current = season && !season.completed ? season.playerStats[id] : undefined;
+  if (!current) return totals;
+
+  return {
+    matches: (totals?.matches ?? 0) + current.matches,
+    runs: (totals?.runs ?? 0) + current.runs,
+    wickets: (totals?.wickets ?? 0) + current.wickets,
+    balls: (totals?.balls ?? 0) + (current.balls ?? 0),
+    dismissals: (totals?.dismissals ?? 0) + (current.dismissals ?? 0),
+    bowlingInnings: (totals?.bowlingInnings ?? 0) + (current.bowlingInnings ?? 0),
+    bowlingBalls: (totals?.bowlingBalls ?? 0) + (current.bowlingBalls ?? 0),
+    runsConceded: (totals?.runsConceded ?? 0) + (current.runsConceded ?? 0),
+  };
+}
+
 const PLATE_IDS = new Set(["ARUNACHAL", "MANIPUR", "MEGHALAYA", "MIZORAM", "NAGALAND", "SIKKIM"]);
 const TEAM_ROWS: Array<[string, string, string, number]> = [
   ["ANDHRA", "Andhra", "AP", 68], ["ARUNACHAL", "Arunachal Pradesh", "ARP", 45],

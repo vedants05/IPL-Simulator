@@ -223,12 +223,12 @@ function scheduleObjectWrite(name: string, pending: PendingObjectWrite): void {
     scheduleCloudSync(latestValue);
     const persistedState = (latestValue.state ?? {}) as { saveId?: string; userTeamId?: string };
     const serializedValue = JSON.stringify(latestValue);
+    // The active save and slot envelope share exactly the same encoded career.
     const mirrorCurrentSave = persistedState.saveId
-      ? writeIndexedValue(`${LOCAL_SAVE_SLOT_PREFIX}${persistedState.saveId}`, JSON.stringify({
-          state: latestValue,
-          local_storage: snapshotSideStorage(persistedState.saveId, persistedState.userTeamId),
-          updated_at: new Date().toISOString(),
-        } satisfies LocalSaveSlot))
+      ? writeIndexedValue(
+          `${LOCAL_SAVE_SLOT_PREFIX}${persistedState.saveId}`,
+          `{"state":${serializedValue},"local_storage":${JSON.stringify(snapshotSideStorage(persistedState.saveId, persistedState.userTeamId))},"updated_at":${JSON.stringify(new Date().toISOString())}}`,
+        )
       : Promise.resolve(false);
     void Promise.all([
       gameStateStorage.setItem(name, serializedValue),

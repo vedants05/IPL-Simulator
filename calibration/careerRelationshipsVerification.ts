@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import {
-  applyCareerRelationshipEvent, documentedRelationships, emptyCareerRelationshipState,
+  applyCareerRelationshipEvent, describeCareerRelationship, documentedRelationships, emptyCareerRelationshipState,
   progressCareerRelationships, progressInternationalRelationships, relationshipId, relationshipSoftCap,
   relationshipsForPerson, type RelationshipMatch,
 } from "../lib/logic/careerRelationships";
@@ -18,10 +18,39 @@ const first = progressCareerRelationships({ state: emptyCareerRelationshipState(
 const openingId = relationshipId("opening_partners", { kind: "player", id: "a", name: "a" }, { kind: "player", id: "b", name: "b" });
 assert.ok(first.records[openingId], "repeated openers should form a relationship");
 assert.equal(first.records[openingId].source, "career");
+assert.match(describeCareerRelationship(first.records[openingId], players), /opened the batting together for T 12 times in 2027/);
 assert.deepEqual(progressCareerRelationships({ state: first, season: 2027, players, staff, matches: [match(99)] }), first, "archive replay must not progress relationships twice");
 assert.equal(Object.values(first.records).filter((record) => record.source === "career" && record.subject.id === "a").length, 1, "only one new bond per player per season");
 const second = progressCareerRelationships({ state: first, season: 2028, players, staff, matches: Array.from({ length: 12 }, (_, index) => match(index + 12)) });
 assert.ok(second.records[openingId].rating > first.records[openingId].rating);
+assert.match(describeCareerRelationship(second.records[openingId], players), /for T 12 times in 2027 and another 12 in 2028\./);
+assert.equal(describeCareerRelationship({
+  ...second.records[openingId],
+  type: "franchise_teammates",
+  milestones: [{ season: 2028, team: "T", count: 14 }, { season: 2031, team: "T", count: 14 }],
+}, players), "They were teammates at T for 2 seasons. They played 28 recorded IPL matches together between 2028 and 2031.");
+assert.match(describeCareerRelationship({
+  ...second.records[openingId],
+  type: "captain_coach_synergy",
+  exposure: 58,
+  lastActiveSeason: 2031,
+  milestones: [{ season: 2029, count: 17 }, { season: 2031, count: 16 }],
+}, players), /58 recorded IPL matches together through 2031\./);
+assert.match(describeCareerRelationship({
+  ...second.records[openingId],
+  type: "coached",
+  partner: { kind: "staff", id: "coach", name: "Coach" },
+  milestones: [2028, 2031].map(season => ({
+    season, team: "T", count: 1,
+    detail: `a played 14 matches for T in ${season}, with Coach on staff as a specialist coach.`,
+  })),
+}, players), /28 recorded IPL matches between 2028 and 2031 with Coach/);
+const reunionMatches = Array.from({ length: 8 }, (_, index) => {
+  const fixture = match(30 + index);
+  return { ...fixture, teams: [{ ...fixture.teams[0], teamId: "KKR" }] };
+});
+const reunited = progressCareerRelationships({ state: second, season: 2029, players, staff, matches: reunionMatches });
+assert.match(describeCareerRelationship(reunited.records[openingId], players), /for T 12 times in 2027 and another 8 for KKR in 2029\./);
 const dormant = progressCareerRelationships({ state: second, season: 2029, players, staff, matches: [] });
 assert.equal(dormant.records[openingId].status, "dormant");
 assert.ok(dormant.records[openingId].rating < second.records[openingId].rating);
@@ -31,6 +60,26 @@ assert.equal(relationshipSoftCap(14), 8);
 
 const subject = { kind: "player" as const, id: "a", name: "a" };
 const partner = { kind: "player" as const, id: "b", name: "b" };
+const convertedStaff = emptyCareerStaffState();
+convertedStaff.generatedProfiles = {
+  "b-coach": { id: "b-coach", slug: "b-coach", full_name: "b", source_player_id: "b", converted_in_season: 2030 },
+} as unknown as typeof convertedStaff.generatedProfiles;
+const activePlayers = { a: players.a, c: players.c };
+const converted = progressCareerRelationships({
+  state: reunited, season: 2030, players, developedPlayers: activePlayers, staff: convertedStaff, matches: [],
+});
+const coachLink = relationshipsForPerson(converted, activePlayers, convertedStaff, subject).find(({ partner }) => partner.id === "b-coach");
+assert.ok(coachLink);
+assert.equal(coachLink.record.rating, reunited.records[openingId].rating);
+convertedStaff.contracts["b-coach"] = {
+  staffId: "b-coach", staffSlug: "b-coach", fullName: "b", teamId: "KKR", roles: ["batting_coach"], status: "contracted", startSeason: 2031,
+} as typeof convertedStaff.contracts[string];
+const workingTogether = progressCareerRelationships({
+  state: converted, season: 2031, players: activePlayers, staff: convertedStaff, matches: reunionMatches,
+});
+const continued = workingTogether.records[coachLink.record.id];
+assert.ok(continued.rating > coachLink.record.rating);
+assert.match(describeCareerRelationship(continued, activePlayers), /became a coach in 2030.*played 8 recorded IPL matches in 2031/);
 let explicit = emptyCareerRelationshipState();
 explicit = applyCareerRelationshipEvent(explicit, { id: "bond-1", season: 2027, type: "personal_bond", subject, partner, reason: "Shared a team bonding event." });
 assert.equal(Object.keys(explicit.records).length, 0, "one event must not create a personal bond");
@@ -44,6 +93,7 @@ const seededPlayers = { head: { ...player("head"), name: "Travis Head" }, abhish
 const seeded = documentedRelationships(seededPlayers, staff);
 const startingPair = Object.values(seeded).find((record) => record.type === "opening_partners" && record.subject.id === "head" && record.partner.id === "abhishek");
 assert.ok(startingPair && startingPair.rating >= 90 && startingPair.source === "documented");
+assert.ok(describeCareerRelationship(startingPair, seededPlayers).endsWith(startingPair.reason));
 assert.ok(relationshipsForPerson(emptyCareerRelationshipState(), seededPlayers, staff, { kind: "player", id: "head", name: "Travis Head" }).some(({ record }) => record.id === startingPair.id));
 
 const cohortPlayers = {
@@ -73,6 +123,16 @@ const internationals = progressInternationalRelationships({
   state: emptyCareerRelationshipState(), players, staff, season: 2027,
   fixtures: Array.from({ length: 5 }, (_, index) => ({ id: `intl-${index}`, played: true, xiA: ["a", "b"], xiB: ["c"] })),
 });
+
+const nationalFixtures = Array.from({ length: 5 }, (_, index) => ({
+  id: `national-${index}`, played: true, xiA: ["a", "b"], teamA: "India", date: "2027-06-01",
+}));
+let incremental = emptyCareerRelationshipState();
+for (const fixture of nationalFixtures) {
+  incremental = progressInternationalRelationships({ state: incremental, players, staff, season: 2027, fixtures: [fixture] });
+}
+const national = incremental.records[relationshipId("national_teammates", subject, partner)];
+assert.match(describeCareerRelationship(national, players), /for India in 5 international matches in 2027/);
 assert.equal(Object.values(internationals.records).filter((record) => record.type === "national_teammates").length, 1);
 assert.deepEqual(progressInternationalRelationships({ state: internationals, players, staff, season: 2027, fixtures: [{ id: "intl-0", played: true, xiA: ["a", "b"] }] }), internationals);
 const coachingStaff = emptyCareerStaffState();
@@ -84,6 +144,42 @@ const staffFirst = progressCareerRelationships({ state: emptyCareerRelationshipS
 assert.equal(Object.values(staffFirst.records).filter((record) => record.type === "trusted_colleague" && record.source === "career").length, 0);
 const staffSecond = progressCareerRelationships({ state: staffFirst, season: 2028, players, staff: coachingStaff, matches: [] });
 assert.equal(Object.values(staffSecond.records).filter((record) => record.type === "trusted_colleague" && record.source === "career").length, 1, "staff bonds need sustained collaboration");
+const staffThird = progressCareerRelationships({ state: staffSecond, season: 2029, players, staff: coachingStaff, matches: [] });
+const trustedBefore = Object.values(staffSecond.records).find((record) => record.type === "trusted_colleague" && record.source === "career")!;
+const trustedAfter = staffThird.records[trustedBefore.id];
+assert.ok(trustedAfter.rating > trustedBefore.rating, "colleagues grow from continued work together");
+assert.match(describeCareerRelationship(trustedAfter, players), /same coaching staff at T between 2027 and 2029\./);
+const replacementStaff = {
+  ...coachingStaff,
+  contracts: {
+    ...coachingStaff.contracts,
+    leader: { ...coachingStaff.contracts.leader, status: "free_agent" as const, teamId: null },
+    replacement: {
+      ...coachingStaff.contracts.leader, staffId: "replacement", staffSlug: "replacement",
+      fullName: "Replacement", joinedOn: "2027-05-01",
+    },
+  },
+  employmentHistory: [{
+    id: "departure", staffId: "leader", teamId: "T", roles: ["head_coach"],
+    season: 2027, effectiveOn: "2027-05-01", kind: "released" as const, compensation: 0,
+  }],
+};
+const replacementSeason = progressCareerRelationships({
+  state: emptyCareerRelationshipState(), season: 2027, players, staff: replacementStaff,
+  matches: Array.from({ length: 19 }, (_, index) => {
+    const fixture = match(index);
+    return { ...fixture, date: index < 15 ? "2027-04-01" : "2027-05-01",
+      teams: fixture.teams.map(team => ({ ...team, captainId: "a" })) };
+  }),
+});
+for (const [coachId, appearances] of [["leader", 15], ["replacement", 4]] as const) {
+  const id = relationshipId("captain_coach_synergy",
+    { kind: "player", id: "a", name: "a" }, { kind: "staff", id: coachId, name: coachId });
+  assert.equal(replacementSeason.records[id]?.exposure ?? replacementSeason.pending?.[id], appearances);
+}
+const highStaff = { ...staffThird, records: { ...staffThird.records, [trustedAfter.id]: { ...trustedAfter, rating: 90 } } };
+const highLater = progressCareerRelationships({ state: highStaff, season: 2030, players, staff: coachingStaff, matches: [] });
+assert.ok(highLater.records[trustedAfter.id].rating > 90, "established coaching bonds can still grow at high ratings");
 const prospect = { ...player("prospect"), age: 21, currentBatting: 76, potentialBatting: 88, potentialBowling: 40, careerState: { origin: "generated", generatedSeason: 2027 } } as unknown as Player;
 const backed = progressCareerRelationships({
   state: emptyCareerRelationshipState(), season: 2027, players: { prospect }, staff: coachingStaff,

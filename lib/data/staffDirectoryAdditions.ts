@@ -134,11 +134,35 @@ export const STAFF_DIRECTORY_ADDITIONS = [
     rating_basis: "Elite wicketkeeping career and demonstrated men's specialist coaching justify elite keeping and fielding, with growing wider coaching ability.",
     source_url: "https://www.ecb.co.uk/news/4573221/kevin-pietersen-appointed-specialist-mentor-to-england-mens-white-ball-teams",
   },
+  {
+    id: "e0260000-0000-4000-8000-000000000013", slug: "mitchell-mcclenaghan", full_name: "Mitchell McClenaghan", known_as: "Mitchell McClenaghan", date_of_birth: "1986-06-11", country: "New Zealand",
+    biography: "Former New Zealand left-arm fast bowler and four-time IPL winner with Mumbai Indians.",
+    primary_role: "pace_bowling_coach", secondary_roles: ["coach", "mentor"],
+    reputation: 82, current_ability: 78, potential_ability: 85, experience_years: 2, salary_expectation: 14500000, compensation_cost: 0,
+    ambition: 80, loyalty: 85, adaptability: 80, learning_rate: 81, development_phase: "developing", retirement_age: 66,
+    personality: "direct", coaching_philosophy: "aggressive", preferred_team_strategy: "Aggressive",
+    batting_coaching: 5, pace_bowling_coaching: 18, spin_bowling_coaching: 5, fielding_coaching: 11, wicketkeeping_coaching: 3, technical_coaching: 16, tactical_knowledge: 17, player_development: 15, youth_development: 14, judging_ability: 16, judging_potential: 15, man_management: 15, motivation: 17,
+    rating_basis: "IPL and international left-arm pace experience support pace instruction and T20 tactics. This early franchise appointment leaves room for growth in development and management.",
+    source_url: "https://www.mumbaiindians.com/news/mumbai-indians-announce-new-coaching-group-ahead-of-ipl-2027",
+  },
+  {
+    id: "e0260000-0000-4000-8000-000000000014", slug: "dhawal-kulkarni", full_name: "Dhawal Kulkarni", known_as: "Dhawal Kulkarni", date_of_birth: "1988-12-10", country: "India",
+    biography: "Former India and Mumbai new-ball bowler who played for Mumbai Indians across two spells. His development bowling role focuses on young Indian pace bowlers.",
+    primary_role: "pace_bowling_coach", secondary_roles: ["coach", "mentor"],
+    reputation: 76, current_ability: 77, potential_ability: 85, experience_years: 2, salary_expectation: 10500000, compensation_cost: 0,
+    ambition: 76, loyalty: 87, adaptability: 79, learning_rate: 83, development_phase: "developing", retirement_age: 66,
+    personality: "supportive", coaching_philosophy: "development", preferred_team_strategy: "Adaptive",
+    batting_coaching: 5, pace_bowling_coaching: 17, spin_bowling_coaching: 5, fielding_coaching: 11, wicketkeeping_coaching: 3, technical_coaching: 17, tactical_knowledge: 15, player_development: 17, youth_development: 18, judging_ability: 15, judging_potential: 17, man_management: 16, motivation: 16,
+    rating_basis: "New-ball skill and domestic experience support pace instruction and talent identification. The development remit favours youth coaching over senior tactical leadership.",
+    source_url: "https://www.mumbaiindians.com/news/mumbai-indians-announce-new-coaching-group-ahead-of-ipl-2027",
+  },
 ] as const;
 
 export type StaffDirectoryAddition = typeof STAFF_DIRECTORY_ADDITIONS[number];
 
 export const STAFF_ADDITION_TRAITS: Record<string, Record<string, boolean | number>> = {
+  "mitchell-mcclenaghan": { pace_specialist: true, aggressive_identity: true, tactical_aggression: 76 },
+  "dhawal-kulkarni": { pace_specialist: true, powerplay_specialist: true, youth_developer: true, youngster_preference: 81, high_potential_preference: 80 },
   "monty-desai": { youth_developer: true, academy_builder: true, senior_developer: true, player_favourite: true, youngster_preference: 82, high_potential_preference: 84, tactical_aggression: 57, data_reliance: 62 },
   "shaun-tait": { pace_specialist: true, death_overs_specialist: true, aggressive_identity: true, tactical_aggression: 79, data_reliance: 52, youngster_preference: 69 },
   "luke-ronchi": { batting_specialist: true, wicketkeeping_specialist: true, player_favourite: true, powerplay_specialist: true, tactical_aggression: 74, youngster_preference: 71, data_reliance: 58 },

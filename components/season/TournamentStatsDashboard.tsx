@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Crown, Maximize2, Sparkles, Target, TrendingUp, Trophy } from "lucide-react";
 
 import type { EmergingAwardCandidate, MvpAwardCandidate } from "@/lib/logic/seasonAwards";
@@ -63,16 +63,25 @@ function teamShortName(teams: Record<string, Team>, teamId: string) {
   return teams[teamId]?.shortName ?? teamId;
 }
 
+function AwardPlayerCard({ children, onClick, className, label }: { children: ReactNode; onClick: () => void; className: string; label: string }) {
+  return <div className={`relative isolate ${className}`}>
+    <button type="button" onClick={onClick} aria-label={label} className="absolute inset-0 z-0 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent" />
+    <div className="pointer-events-none contents [&>*]:z-[1]">{children}</div>
+  </div>;
+}
+
 function AwardColumn({
   board,
   teams,
   onOpenPlayer,
   onExpand,
+  renderMinipreviewIcon,
 }: {
   board: AwardBoard;
   teams: Record<string, Team>;
   onOpenPlayer: (playerId: string) => void;
   onExpand?: () => void;
+  renderMinipreviewIcon: (id: string) => ReactNode;
 }) {
   const Icon = board.icon;
   const leader = board.rows[0];
@@ -112,8 +121,8 @@ function AwardColumn({
 
       {leader ? (
         <>
-          <button
-            type="button"
+          <AwardPlayerCard
+            label={`Open ${leader.name}'s player profile`}
             onClick={() => onOpenPlayer(leader.id)}
             className="group relative m-3 overflow-hidden rounded-lg border border-border px-4 py-4 text-left transition-colors hover:border-accent/50"
           >
@@ -122,7 +131,7 @@ function AwardColumn({
             <span className="relative flex items-end justify-between gap-3">
               <span className="min-w-0">
                 <span className="font-space-mono text-[7px] font-bold uppercase tracking-[0.16em]" style={{ color: board.color }}>Current leader</span>
-                <span className="mt-1 block truncate font-anton text-[20px] uppercase leading-none text-text-primary group-hover:underline">{leader.name}</span>
+                <span className="mt-1 flex min-w-0 items-center gap-1 font-anton text-[20px] uppercase leading-none text-text-primary group-hover:underline">{renderMinipreviewIcon(leader.id)}<span className="truncate">{leader.name}</span></span>
                 <span className="mt-2 flex items-center gap-1.5 font-space-mono text-[8px] font-bold uppercase text-text-secondary">
                   <span
                     className="h-2 w-2 rounded-full bg-[var(--team-primary-color)] dark:bg-[var(--team-primary-color-dark)]"
@@ -135,23 +144,23 @@ function AwardColumn({
                 <span className="block font-anton text-[25px] leading-none" style={{ color: board.color }}>{leader.value}</span>
               </span>
             </span>
-          </button>
+          </AwardPlayerCard>
 
           <div className="mx-3 mb-3 grid min-h-0 flex-1 grid-rows-4 divide-y divide-border overflow-hidden rounded-lg border border-border">
             {board.rows.slice(1, 5).map((row, index) => (
-              <button
+              <AwardPlayerCard
                 key={row.id}
-                type="button"
+                label={`Open ${row.name}'s player profile`}
                 onClick={() => onOpenPlayer(row.id)}
                 className="grid min-h-0 w-full grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-2 overflow-hidden px-3 py-1 text-left transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.035]"
               >
                 <span className="font-space-mono text-[8px] font-bold text-text-secondary">{index + 2}</span>
                 <span className="min-w-0">
-                  <span className="block truncate text-[11px] font-bold leading-tight text-text-primary">{row.name}</span>
+                  <span className="flex min-w-0 items-center gap-1 text-[11px] font-bold leading-tight text-text-primary">{renderMinipreviewIcon(row.id)}<span className="truncate">{row.name}</span></span>
                   <span className="block truncate font-space-mono text-[7px] uppercase leading-tight text-text-secondary">{teamShortName(teams, row.teamId)} · {row.detail}</span>
                 </span>
                 <span className="font-space-mono text-[9px] font-bold" style={{ color: board.color }}>{row.value}</span>
-              </button>
+              </AwardPlayerCard>
             ))}
           </div>
         </>
@@ -173,6 +182,7 @@ function PerformanceList({
   teams,
   bowling,
   onOpenPlayer,
+  renderMinipreviewIcon,
 }: {
   title: string;
   subtitle: string;
@@ -182,6 +192,7 @@ function PerformanceList({
   teams: Record<string, Team>;
   bowling?: boolean;
   onOpenPlayer: (playerId: string) => void;
+  renderMinipreviewIcon: (id: string) => ReactNode;
 }) {
   return (
     <section className="flex h-full min-h-[300px] flex-col overflow-hidden rounded-xl border-2 border-border bg-surface shadow-sm xl:min-h-0">
@@ -200,15 +211,15 @@ function PerformanceList({
               const strikeRate = ((performance.runs ?? 0) / Math.max(1, performance.balls ?? 0)) * 100;
               const notOut = performance.dismissal === "not out";
               return (
-                <button
+                <AwardPlayerCard
                   key={`${performance.matchNumber}-${performance.id}-${rank}`}
-                  type="button"
+                  label={`Open ${performance.name}'s player profile`}
                   onClick={() => onOpenPlayer(performance.id)}
                   className="grid min-h-0 w-full grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-3 overflow-hidden px-4 py-2 text-left transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.035]"
                 >
                   <span className="font-space-mono text-[8px] font-bold text-text-secondary">{rank}</span>
                   <span className="min-w-0">
-                    <span className="block truncate text-[11px] font-bold leading-tight text-text-primary">{performance.name}</span>
+                    <span className="flex min-w-0 items-center gap-1 text-[11px] font-bold leading-tight text-text-primary">{renderMinipreviewIcon(performance.id)}<span className="truncate">{performance.name}</span></span>
                     <span className="block truncate font-space-mono text-[7px] uppercase leading-tight text-text-secondary">
                       {teamShortName(teams, performance.teamId)} vs {teamShortName(teams, performance.opponentId)} · Match {performance.matchNumber}
                     </span>
@@ -223,7 +234,7 @@ function PerformanceList({
                       {bowling ? `${performance.overs ?? 0} overs` : `SR ${strikeRate.toFixed(1)}`}
                     </span>
                   </span>
-                </button>
+                </AwardPlayerCard>
               );
             })}
             {performances.length === 0 && (
@@ -245,6 +256,7 @@ export default function TournamentStatsDashboard({
   bestBattingPerformances,
   bestBowlingFigures,
   onOpenPlayer,
+  renderMinipreviewIcon,
 }: {
   season: number;
   completedMatches: number;
@@ -256,6 +268,7 @@ export default function TournamentStatsDashboard({
   bestBattingPerformances: MatchPerformance[];
   bestBowlingFigures: MatchPerformance[];
   onOpenPlayer: (playerId: string) => void;
+  renderMinipreviewIcon: (id: string) => ReactNode;
 }) {
   const [expandedLeaderboard, setExpandedLeaderboard] = useState<"orange" | "purple" | null>(null);
 
@@ -329,7 +342,7 @@ export default function TournamentStatsDashboard({
           <AwardColumn
             board={awardBoards[0]}
             teams={teams}
-            onOpenPlayer={onOpenPlayer}
+            onOpenPlayer={onOpenPlayer} renderMinipreviewIcon={renderMinipreviewIcon}
             onExpand={() => setExpandedLeaderboard("orange")}
           />
           <PerformanceList
@@ -339,12 +352,12 @@ export default function TournamentStatsDashboard({
             icon={TrendingUp}
             performances={bestBattingPerformances}
             teams={teams}
-            onOpenPlayer={onOpenPlayer}
+            onOpenPlayer={onOpenPlayer} renderMinipreviewIcon={renderMinipreviewIcon}
           />
           <AwardColumn
             board={awardBoards[1]}
             teams={teams}
-            onOpenPlayer={onOpenPlayer}
+            onOpenPlayer={onOpenPlayer} renderMinipreviewIcon={renderMinipreviewIcon}
             onExpand={() => setExpandedLeaderboard("purple")}
           />
           <PerformanceList
@@ -355,12 +368,12 @@ export default function TournamentStatsDashboard({
             performances={bestBowlingFigures}
             teams={teams}
             bowling
-            onOpenPlayer={onOpenPlayer}
+            onOpenPlayer={onOpenPlayer} renderMinipreviewIcon={renderMinipreviewIcon}
           />
         </div>
         <div className="grid min-h-0 grid-cols-1 gap-4 xl:grid-cols-2">
-          <AwardColumn board={awardBoards[2]} teams={teams} onOpenPlayer={onOpenPlayer} />
-          <AwardColumn board={awardBoards[3]} teams={teams} onOpenPlayer={onOpenPlayer} />
+          <AwardColumn board={awardBoards[2]} teams={teams} onOpenPlayer={onOpenPlayer} renderMinipreviewIcon={renderMinipreviewIcon} />
+          <AwardColumn board={awardBoards[3]} teams={teams} onOpenPlayer={onOpenPlayer} renderMinipreviewIcon={renderMinipreviewIcon} />
         </div>
       </div>
 
@@ -371,7 +384,7 @@ export default function TournamentStatsDashboard({
         players={expandedLeaderboard === "orange" ? orangeCapLeaders : purpleCapLeaders}
         teams={teams}
         onClose={() => setExpandedLeaderboard(null)}
-        onOpenPlayer={onOpenPlayer}
+        onOpenPlayer={onOpenPlayer} renderMinipreviewIcon={renderMinipreviewIcon}
       />
     </div>
   );

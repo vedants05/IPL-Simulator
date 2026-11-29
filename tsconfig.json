@@ -39,7 +39,8 @@
     ".next-minor-records-check/types/**/*.ts",
     ".next-stadium-integration-check/types/**/*.ts",
     ".next-dev/types/**/*.ts",
-    ".next-browser-recovery/types/**/*.ts"
+    ".next-browser-recovery/types/**/*.ts",
+    ".next-localhost/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

@@ -1,8 +1,8 @@
 "use client";
 
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowRight, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Maximize2, Minimize2 } from "lucide-react";
 import { formatPrice } from "@/lib/logic/auctionRules";
 import { estimateAuctionValue, type ValueFactor } from "@/lib/logic/auctionValueEstimate";
 import { useGameStore } from "@/lib/store/gameStore";
@@ -84,6 +84,53 @@ function edgeToward(from: DiagramBox, to: DiagramBox): DiagramPoint {
 
 export function AuctionValueTile({ player, players, teams, auction }: Props) {
   const [expanded, setExpanded] = useState(false);
+  const tileRef = useRef<HTMLElement>(null);
+  const detailsRef = useRef<HTMLElement>(null);
+  const expandRef = useRef<HTMLButtonElement>(null);
+  const animationRef = useRef<Animation | null>(null);
+  const closingRef = useRef(false);
+  const closeDetails = () => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    expandRef.current?.focus();
+    const animation = animationRef.current;
+    if (animation) {
+      animation.reverse();
+      animation.onfinish = () => { setExpanded(false); closingRef.current = false; };
+    } else {
+      setExpanded(false);
+      closingRef.current = false;
+    }
+  };
+  useLayoutEffect(() => {
+    if (!expanded || !tileRef.current || !detailsRef.current) return;
+    const origin = tileRef.current.getBoundingClientRect();
+    const panel = detailsRef.current;
+    panel.style.left = `${Math.max(12, Math.min(origin.left, window.innerWidth - panel.offsetWidth - 12))}px`;
+    panel.style.top = `${Math.max(12, Math.min(origin.top, window.innerHeight - panel.offsetHeight - 12))}px`;
+    const destination = detailsRef.current.getBoundingClientRect();
+    const animation = detailsRef.current.animate([
+      { transform: `translate(${origin.left - destination.left}px, ${origin.top - destination.top}px) scale(${origin.width / destination.width}, ${origin.height / destination.height})` },
+      { transform: "translate(0, 0) scale(1, 1)" },
+    ], {
+      duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 300,
+      easing: "ease-in-out",
+      fill: "both",
+    });
+    animationRef.current = animation;
+    return () => { animation.cancel(); animationRef.current = null; };
+  }, [expanded]);
+  useEffect(() => {
+    if (!expanded) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeDetails();
+    };
+    window.addEventListener("keydown", closeOnEscape, true);
+    return () => window.removeEventListener("keydown", closeOnEscape, true);
+  }, [expanded]);
   const diagramRef = useRef<HTMLDivElement>(null);
   const priceRef = useRef<HTMLButtonElement>(null);
   const factorRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -139,11 +186,16 @@ export function AuctionValueTile({ player, players, teams, auction }: Props) {
   }, [factorKey, estimate.low, estimate.high, player.basePrice]);
 
   return <>
-    <section className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden rounded border border-border bg-bg p-1.5" aria-label="Auction value estimate">
-      <button type="button" onClick={() => setExpanded(true)} className="flex items-center justify-between border-b border-border pb-0.5 text-left hover:text-accent" aria-label="Open auction value details">
+    <section ref={tileRef} className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden rounded border border-border bg-bg p-1.5" aria-label="Auction value estimate">
+      <div className="flex items-center gap-1 border-b border-border pb-0.5">
+      <button type="button" onClick={() => setExpanded(true)} className="flex min-w-0 flex-1 items-center justify-between text-left hover:text-accent" aria-label="Open auction value details">
         <h4 className="font-space-mono text-[10px] font-bold uppercase">Auction Value</h4>
-        <span className="font-space-mono text-[7px] uppercase text-text-secondary">{hiddenCount > 0 ? `+${hiddenCount} more · ` : ""}Details ↗</span>
+        <span className="font-space-mono text-[7px] uppercase text-text-secondary">{hiddenCount > 0 ? `+${hiddenCount} more` : ""}</span>
       </button>
+      <button ref={expandRef} type="button" aria-label="Expand auction value" aria-expanded={expanded} onClick={() => setExpanded(true)} className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-accent/10 hover:text-accent">
+        <Maximize2 size={12} aria-hidden="true" />
+      </button>
+      </div>
       <div ref={diagramRef} className="relative min-h-0 flex-1 overflow-hidden rounded bg-gradient-to-b from-accent/5 via-transparent to-accent/5">
         <svg className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
           <defs>
@@ -171,11 +223,11 @@ export function AuctionValueTile({ player, players, teams, auction }: Props) {
         </button>
       </div>
     </section>
-    {expanded && createPortal(<div className="fixed inset-0 z-[210] flex items-center justify-center bg-black/60 p-4" onMouseDown={() => setExpanded(false)}>
-      <section role="dialog" aria-modal="true" aria-label="Auction value factors" onMouseDown={(event) => event.stopPropagation()} className="flex max-h-[85vh] w-full max-w-[720px] flex-col rounded-lg border border-border bg-surface p-4 text-text-primary shadow-2xl">
+    {expanded && createPortal(<div className="pointer-events-none fixed inset-0 z-[210]">
+      <section ref={detailsRef} role="region" aria-label="Auction value factors" className="pointer-events-auto absolute flex max-h-[calc(100dvh-24px)] w-[calc(100vw-24px)] max-w-[720px] origin-top-left flex-col rounded-lg border border-border bg-surface p-4 text-text-primary shadow-2xl">
         <div className="flex items-start justify-between gap-3 border-b border-border pb-2">
           <div><h3 className="font-anton text-xl uppercase">{player.name} · Auction Value</h3><p className="font-space-mono text-xs text-text-secondary">Approximate range: <strong className="text-accent">{formatPrice(estimate.low)}–{formatPrice(estimate.high)}</strong> · Base price {formatPrice(player.basePrice)}</p></div>
-          <button type="button" onClick={() => setExpanded(false)} aria-label="Close auction value details" className="rounded border border-border p-1 hover:text-accent"><X size={18} /></button>
+          <button type="button" onClick={closeDetails} aria-label="Collapse auction value" className="rounded border border-border p-1 hover:text-accent"><Minimize2 size={18} /></button>
         </div>
         <p className="py-2 font-space-mono text-[11px] text-text-secondary">Current batting or bowling ability sets the price tier. Public records, base price and current squad needs adjust the range. Previous sale prices are excluded. Actual bids depend on the teams and purses in the auction.</p>
         <div className="grid min-h-0 grid-cols-[minmax(0,1fr)_90px_minmax(0,1fr)] gap-2 overflow-y-auto">

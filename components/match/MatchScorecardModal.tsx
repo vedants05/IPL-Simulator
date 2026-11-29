@@ -4,6 +4,9 @@ import { splitScorecardBatters } from "@/lib/logic/scorecardBatting";
 import YetToBat from "@/components/match/YetToBat";
 
 import { useState } from "react";
+import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
+import { stadiumForFixture, stadiumProfileHref } from "@/lib/logic/stadiumLinks";
 import { X, Award, MapPin, Calendar, Clock, Shield } from "lucide-react";
 
 import BallByBallSummary from "@/components/match/BallByBallSummary";
@@ -45,6 +48,7 @@ interface MatchScorecardModalProps {
   players: Record<string, Player>;
   isOpen: boolean;
   onClose: () => void;
+  onOpenPlayer?: (id: string) => void;
 }
 
 function safeNum(val: number | undefined | null, fallback = 0): number {
@@ -63,7 +67,10 @@ export default function MatchScorecardModal({
   players,
   isOpen,
   onClose,
+  onOpenPlayer,
 }: MatchScorecardModalProps) {
+  const pathname = usePathname();
+  const search = useSearchParams().toString();
   const [activeTab, setActiveTab] = useState<"scorecard" | "ballbyball" | "info">("scorecard");
   const [selectedInningsIndex, setSelectedInningsIndex] = useState<0 | 1>(0);
 
@@ -72,6 +79,10 @@ export default function MatchScorecardModal({
   const teamA = teams[match.teamA];
   const teamB = teams[match.teamB];
   const sim = match.simulation;
+  const stadium = stadiumForFixture(match);
+  const profileName = (name: string, id?: string) => id && onOpenPlayer ? (
+    <button type="button" className="text-left hover:text-accent hover:underline" onClick={() => onOpenPlayer(id)}>{name}</button>
+  ) : name;
 
   // Normalized innings resolution: prefers simulation, falls back to legacy scorecard format
   let inningsList: Array<{
@@ -81,7 +92,7 @@ export default function MatchScorecardModal({
     runs: number;
     wickets: number;
     overs: number;
-    yetToBat: string[];
+    yetToBat: { id?: string; name: string }[];
     batting: Array<{
       playerId: string;
       name: string;
@@ -111,7 +122,7 @@ export default function MatchScorecardModal({
       runs: safeNum(inn.runs),
       wickets: safeNum(inn.wickets),
       overs: safeNum(inn.overs),
-      yetToBat: splitScorecardBatters(inn.batting ?? [], inn, sim).yetToBat.map(b => b.name),
+      yetToBat: splitScorecardBatters(inn.batting ?? [], inn, sim).yetToBat,
       batting: splitScorecardBatters(inn.batting ?? [], inn, sim).batted.map((b) => ({
         playerId: b.id ?? b.name,
         name: b.name,
@@ -142,7 +153,7 @@ export default function MatchScorecardModal({
         runs: safeNum(match.scoreA?.runs),
         wickets: safeNum(match.scoreA?.wickets),
         overs: safeNum(match.scoreA?.overs),
-        yetToBat: splitScorecardBatters(sc.inningsA.batting ?? []).yetToBat.map(b => b.name),
+        yetToBat: splitScorecardBatters(sc.inningsA.batting ?? []).yetToBat,
         batting: splitScorecardBatters(sc.inningsA.batting ?? []).batted.map((b) => ({
           playerId: b.id ?? b.name,
           name: b.name,
@@ -172,7 +183,7 @@ export default function MatchScorecardModal({
         runs: safeNum(match.scoreB?.runs),
         wickets: safeNum(match.scoreB?.wickets),
         overs: safeNum(match.scoreB?.overs),
-        yetToBat: splitScorecardBatters(sc.inningsB.batting ?? []).yetToBat.map(b => b.name),
+        yetToBat: splitScorecardBatters(sc.inningsB.batting ?? []).yetToBat,
         batting: splitScorecardBatters(sc.inningsB.batting ?? []).batted.map((b) => ({
           playerId: b.id ?? b.name,
           name: b.name,
@@ -267,7 +278,7 @@ export default function MatchScorecardModal({
             </span>
             {potmPlayer && (
               <div className="flex items-center gap-1.5 font-space-mono text-xs font-semibold text-text-primary">
-                <Award size={14} className="text-accent" /> POTM: {potmPlayer.name}
+                <Award size={14} className="text-accent" /> POTM: {profileName(potmPlayer.name, sim?.playerOfTheMatchId)}
               </div>
             )}
           </div>
@@ -366,7 +377,7 @@ export default function MatchScorecardModal({
                               {currentInnings.batting.map((entry, idx) => (
                                 <tr key={entry.playerId || idx} className="hover:bg-surface/50">
                                   <td className="px-4 py-2.5 font-bold text-text-primary">
-                                    {entry.name}
+                                    {profileName(entry.name, entry.playerId === entry.name ? undefined : entry.playerId)}
                                   </td>
                                   <td className="px-4 py-2.5 text-xs text-text-secondary">
                                     {entry.dismissal ?? "not out"}
@@ -383,7 +394,8 @@ export default function MatchScorecardModal({
                             </tbody>
                           </table>
                         </div>
-                        <YetToBat names={currentInnings.yetToBat} />
+                        <YetToBat names={currentInnings.yetToBat.map(entry => entry.name)}
+                          renderName={onOpenPlayer ? (name, index) => profileName(name, currentInnings.yetToBat[index]?.id) : undefined} />
                       </div>
 
                       {/* Bowling Card */}
@@ -406,7 +418,7 @@ export default function MatchScorecardModal({
                             <tbody className="divide-y divide-border/40">
                               {currentInnings.bowling.map((entry, idx) => (
                                 <tr key={entry.playerId || idx} className="hover:bg-surface/50">
-                                  <td className="px-4 py-2.5 font-bold text-text-primary">{entry.name}</td>
+                                  <td className="px-4 py-2.5 font-bold text-text-primary">{profileName(entry.name, entry.playerId === entry.name ? undefined : entry.playerId)}</td>
                                   <td className="px-4 py-2.5 text-right text-text-secondary">{entry.overs}</td>
                                   <td className="px-4 py-2.5 text-right text-text-secondary">{entry.maidens}</td>
                                   <td className="px-4 py-2.5 text-right text-text-secondary">{entry.runsConceded}</td>
@@ -445,7 +457,7 @@ export default function MatchScorecardModal({
                     <MapPin size={16} /> Stadium & Pitch
                   </div>
                   <div className="mt-2 font-barlow text-sm text-text-primary">
-                    Stadium: {sim?.conditions?.stadiumName ?? teamA?.homeGround ?? "IPL Stadium"}
+                    Stadium: {stadium ? <Link href={stadiumProfileHref(stadium, pathname + (search ? `?${search}` : ""))} className="underline underline-offset-2">{stadium.name}</Link> : sim?.conditions?.stadiumName ?? "Venue unrecorded"}
                   </div>
                   <div className="mt-1 font-space-mono text-xs text-text-secondary">
                     Pitch: {sim?.conditions?.pitchName ?? sim?.conditions?.pitchType ?? "Standard Flat"}

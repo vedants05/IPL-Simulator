@@ -16,7 +16,11 @@ let pendingRefresh: { generation: number; promise: Promise<boolean> } | null = n
 function acceptStatus(body: Partial<EditorAccess>) {
   const granted = body.granted === true && body.configured === true;
   const enabled = granted && body.enabled === true;
-  useEditorAccessStore.setState({ enabled, configured: body.configured === true, granted });
+  const configured = body.configured === true;
+  const current = useEditorAccessStore.getState();
+  if (current.enabled !== enabled || current.configured !== configured || current.granted !== granted) {
+    useEditorAccessStore.setState({ enabled, configured, granted });
+  }
   return enabled;
 }
 
@@ -87,16 +91,34 @@ function notifyOtherTabs() {
   channel.close();
 }
 
+let subscribers = 0;
+let stopMonitoring: (() => void) | undefined;
+
+function monitorAccess() {
+  subscribers++;
+  if (subscribers === 1) {
+    const refresh = () => { void refreshEditorAccess(); };
+    refresh();
+    const interval = window.setInterval(refresh, 30_000);
+    window.addEventListener("focus", refresh);
+    const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("ipl-editor-access") : null;
+    if (channel) channel.onmessage = refresh;
+    stopMonitoring = () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+      channel?.close();
+    };
+  }
+  return () => {
+    if (--subscribers === 0) {
+      stopMonitoring?.();
+      stopMonitoring = undefined;
+    }
+  };
+}
+
 export function useEditorAccess() {
   const state = useEditorAccessStore();
-  useEffect(() => {
-    void refreshEditorAccess();
-    const interval = window.setInterval(() => { void refreshEditorAccess(); }, 30_000);
-    const onFocus = () => { void refreshEditorAccess(); };
-    window.addEventListener("focus", onFocus);
-    const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("ipl-editor-access") : null;
-    if (channel) channel.onmessage = () => { void refreshEditorAccess(); };
-    return () => { clearInterval(interval); window.removeEventListener("focus", onFocus); channel?.close(); };
-  }, []);
+  useEffect(monitorAccess, []);
   return state;
 }

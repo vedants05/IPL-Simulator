@@ -17,6 +17,7 @@ import {
 import type { CareerStaffState } from "@/lib/logic/staffContracts";
 import { calculateCoachingStaffModifiers, deriveAITeamTactics } from "@/lib/logic/coachingStrategyImpact";
 import { appendRainAffectedResultLabel, hasRainReducedOvers } from "@/lib/logic/matchWeather";
+import { bowlingQuota, canCompleteQuotaRotation } from "@/lib/logic/bowlingQuota";
 import type { Player, Team } from "@/lib/types";
 import { worldRules } from "./worldRules";
 import { projectBatFirstImpact } from "./battingImpactPlan";
@@ -25,6 +26,7 @@ import { effectiveWicketkeepingRating, selectPreferredKeeper } from "./wicketkee
 export { effectiveWicketkeepingRating } from "./wicketkeeping";
 import { BATTING_COVERAGE_INTENTS, activeBattingTarget, applyBattingTarget, applyBowlerOverTargetModes, applySpecialBattingRuleIntent, battingCoveragePhase, canCompleteAssignedOvers, chooseFloater, matchOverAssignments, normalizeTacticalMatchPlan, resolveBattingRule, selectSpecialBattingRule, shapeSpecialBattingRuleRuns, type OverAssignment } from "./tacticalMatchPlan";
 import { getFloaterRules } from "./tacticalMatchPlan";
+import { promotedFloaterIntent } from "./floaterTactics";
 
 export const MATCH_SIMULATION_VERSION = 4;
 export const DEFAULT_CHASING_SCORING_BONUS = 0;
@@ -338,6 +340,7 @@ export interface BattingScorecardEntry {
 export interface BowlingScorecardEntry {
   id: string;
   name: string;
+  family?: BowlingFamily;
   balls: number;
   overs: number;
   maidens: number;
@@ -387,6 +390,7 @@ export interface MatchInnings {
   bowling: BowlingScorecardEntry[];
   extras: InningsExtras;
   oversDetail: MatchOver[];
+  phaseRuns?: { powerplay: number; death: number };
   fallOfWickets: FallOfWicket[];
   partnerships: MatchPartnership[];
 }
@@ -1940,20 +1944,23 @@ function chooseBowler(
   assignedOvers: readonly (OverAssignment | null)[] = [],
 ): BowlerSelection {
   const { powerplayEnd, deathStart } = inningsPhaseThresholds(inningsOvers);
-  const maxBowlerOvers = Math.ceil(inningsOvers / 5);
+  const quota = bowlingQuota(inningsOvers, ballsByBowler);
+  const maxBowlerOvers = quota.base + Number(quota.remainingExtra > 0);
   const teamPlayers = fieldingIds
     .map((playerId) => players[playerId])
     .filter((player): player is Player => Boolean(player));
   const pool = getPlayableBowlingOptions(teamPlayers);
   const withCapacity = pool.filter((player) => (
-    (ballsByBowler.get(player.id) ?? 0) < maxBowlerOvers * 6
+    quota.remaining(player.id) > 0
     && player.id !== previousBowlerId
   ));
   const restedWithCapacity = withCapacity.filter((player) => (
     (unavailableUntilOver.get(player.id) ?? 0) <= overNumber
   ));
   const remainingOversAfterThis = inningsOvers - overNumber;
+  const poolIds = pool.map(player => player.id);
   const rotationFeasible = withCapacity.filter((candidate) => {
+    if (inningsOvers < 20) return canCompleteQuotaRotation(remainingOversAfterThis, candidate.id, poolIds, quota);
     const remainingCapacity = new Map(pool.map((player) => [
       player.id,
       Math.max(0, maxBowlerOvers - Math.floor((ballsByBowler.get(player.id) ?? 0) / 6)),
@@ -1979,7 +1986,7 @@ function chooseBowler(
     // A cooldown must never make completing 20 legal overs impossible.
     : withCapacity.length > 0
     ? withCapacity
-    : pool.filter((player) => (ballsByBowler.get(player.id) ?? 0) < maxBowlerOvers * 6);
+    : pool.filter((player) => quota.remaining(player.id) > 0);
   const frontlineBowlerIds = new Set(
     [...pool]
       .sort((left, right) => right.currentBowling - left.currentBowling)
@@ -2042,7 +2049,7 @@ function chooseBowler(
   let selectionPool = protectedEligible.length ? protectedEligible : eligible;
   const assignment = assignedOvers[overNumber - 1];
   const hasFutureFixed = assignedOvers.slice(overNumber).some(slot => slot?.mode === "fixed");
-  const plannedEligible = (assignment?.mode === "fixed" ? withCapacity : eligible).filter(player => {
+  const plannedEligible = (assignment?.mode === "fixed" ? (inningsOvers < 20 && rotationFeasible.length ? rotationFeasible : withCapacity) : eligible).filter(player => {
     if (!hasFutureFixed && assignment?.mode !== "fixed") return true;
     const capacity = new Map(pool.map(candidate => [candidate.id, Math.max(0, maxBowlerOvers - Math.ceil((ballsByBowler.get(candidate.id) ?? 0) / 6) - (candidate.id === player.id ? 1 : 0))]));
     return canCompleteAssignedOvers(overNumber + 1, inningsOvers, player.id, capacity, assignedOvers);
@@ -3586,17 +3593,24 @@ export function isNightMatch(time?: string): boolean {
   return t.includes("19") || t.includes("20") || t.includes("7:") || t.includes("8:") || t.includes("pm");
 }
 
+export function venueDewTendency(stadiumId: string): "High" | "Moderate" | "Low" {
+  const normalizedStadium = stadiumId.toLowerCase();
+  const highDewVenue = ["wankhede", "chinnaswamy", "rajiv-gandhi", "hyderabad"]
+    .some((token) => normalizedStadium.includes(token));
+  const lowDewVenue = ["chepauk", "chidambaram", "ekana", "lucknow", "sawai", "jaipur", "mullanpur", "yadavindra"]
+    .some((token) => normalizedStadium.includes(token));
+  return highDewVenue ? "High" : lowDewVenue ? "Low" : "Moderate";
+}
+
 export function nightDewScoringBonus(
   seed: string | undefined,
   stadiumId: string,
   time?: string,
 ): number {
   if (!isNightMatch(time)) return 0;
-  const normalizedStadium = stadiumId.toLowerCase();
-  const highDewVenue = ["wankhede", "chinnaswamy", "rajiv-gandhi", "hyderabad"]
-    .some((token) => normalizedStadium.includes(token));
-  const lowDewVenue = ["chepauk", "chidambaram", "ekana", "lucknow", "sawai", "jaipur", "mullanpur", "yadavindra"]
-    .some((token) => normalizedStadium.includes(token));
+  const tendency = venueDewTendency(stadiumId);
+  const highDewVenue = tendency === "High";
+  const lowDewVenue = tendency === "Low";
   const activationChance = highDewVenue ? 0.55 : lowDewVenue ? 0.25 : 0.4;
   const minimumBonus = highDewVenue ? 0.015 : 0.01;
   const maximumBonus = highDewVenue ? 0.035 : lowDewVenue ? 0.022 : 0.03;
@@ -3823,6 +3837,7 @@ function simulateInnings(context: InningsContext): MatchInnings {
   const battingChanges = context.tactics.opponentPlanChanges?.[bowling.team.id]?.[context.inningsNumber === 1 ? "battingFirst" : "bowlingFirst"];
   const battingInstructions = { ...battingBase, battingCoverage: { ...battingBase.battingCoverage, ...Object.fromEntries(Object.entries(battingChanges?.batting ?? {}).map(([id, changes]) => [id, { ...battingBase.battingCoverage?.[id], ...changes }])) } };
   const battingRuleStarts = new Map<string, (number | undefined)[]>();
+  const promotedFloaters = new Map<string, "finisher" | "stabiliser">();
   const teamBattingTactics = battingInstructions?.response
     ? { ...context.tactics, batting: { ...context.tactics.batting, ...battingInstructions.response } }
     : context.tactics;
@@ -3892,6 +3907,7 @@ function simulateInnings(context: InningsContext): MatchInnings {
       bowlingEntries.set(playerId, {
         id: playerId,
         name: players[playerId]?.name ?? playerId,
+        family: players[playerId] ? getBowlingFamily(players[playerId]) : undefined,
         balls: 0,
         overs: 0,
         maidens: 0,
@@ -4036,12 +4052,13 @@ function simulateInnings(context: InningsContext): MatchInnings {
   ) {
     applyScheduledPlayableImpact();
     const overNumber = Math.floor(legalBalls / 6) + 1;
+    const ballsByBowler = new Map(Array.from(bowlingEntries.entries()).map(([id, entry]) => [id, entry.balls]));
     const smartSelection = chooseBowler(
       overNumber,
       maxOvers,
       bowling.finalXI,
       players,
-      new Map(Array.from(bowlingEntries.entries()).map(([id, entry]) => [id, entry.balls])),
+      ballsByBowler,
       previousBowlerId,
       context.bowlingTactics,
       conditions.pitch,
@@ -4074,13 +4091,14 @@ function simulateInnings(context: InningsContext): MatchInnings {
         .map((playerId) => players[playerId])
         .filter((player): player is Player => Boolean(player)),
     ).map((player) => player.id));
-    const maxBowlerOvers = Math.ceil(maxOvers / 5);
+    const quota = bowlingQuota(maxOvers, ballsByBowler);
     const requestedBowlerIsLegal: boolean = Boolean(
       requestedBowler
       && bowling.finalXI.includes(requestedBowler.id)
       && playableBowlingOptionIds.has(requestedBowler.id)
       && requestedBowler.id !== previousBowlerId
-      && (bowlingEntries.get(requestedBowler.id)?.balls ?? 0) < maxBowlerOvers * 6
+      && quota.remaining(requestedBowler.id) > 0
+      && (maxOvers >= 20 || canCompleteQuotaRotation(maxOvers - overNumber, requestedBowler.id, Array.from(playableBowlingOptionIds), quota))
     );
     // The smart selection is still calculated first to preserve the RNG stream.
     // A legal manual override bypasses AI workload/cooldown preferences; only
@@ -4271,9 +4289,10 @@ function simulateInnings(context: InningsContext): MatchInnings {
       );
       const activeModes = deliveryControl?.battingApproach ? undefined
         : activeBattingTarget(battingInstructions?.battingTargets?.[striker.id], bowlingType, overNumber);
-      const plannedIntent = deliveryControl?.battingApproach
+      const basePlannedIntent = deliveryControl?.battingApproach
         ? battingApproachAdjustment
         : applySpecialBattingRuleIntent(applyBattingTarget(coverageIntent ?? ruleIntent ?? teamIntent, activeModes), specialRule);
+      const plannedIntent = basePlannedIntent;
       const bowlerInstruction = context.tactics.bowlerBattingInstructions?.[bowler.id];
       const previousBowlerOvers = oversDetail.filter(over => over.bowlerId === bowler.id);
       const overTarget = bowlerInstruction?.overs[previousBowlerOvers.length];
@@ -4281,7 +4300,11 @@ function simulateInnings(context: InningsContext): MatchInnings {
       const approachAdjustment = bowlerInstruction ? ({ survive: -0.18, normal: 0, exploit: 0.12, "all-out": 0.22 }[bowlerInstruction.approach] ?? 0) : 0;
       const previousSpellOver = previousBowlerOvers[previousBowlerOvers.length - 1];
       const targetAdjustment = overTarget === "see-off" ? -0.16 : overTarget === "rotate" ? -0.04 : overTarget === "boundary" ? 0.10 : overTarget === "attack" ? 0.15 : overTarget === "react" && previousSpellOver ? previousSpellOver.runs >= 10 ? 0.10 : previousSpellOver.runs <= 5 ? -0.08 : 0 : 0;
-      const intent = plannedIntent + (deliveryControl?.battingApproach ? 0 : approachAdjustment + targetAdjustment) + bowlerRespectIntentAdjustment(battingRating, bowlingRating)
+      const instructedIntent = deliveryControl?.battingApproach ? plannedIntent : promotedFloaterIntent(
+        promotedFloaters.get(striker.id), plannedIntent + approachAdjustment + targetAdjustment, strikerEntry.balls,
+        overNumber, maxOvers, fallOfWickets.filter(fall => legalBalls - fall.legalBall <= 18).length, wickets,
+        target ? (target - runs) * 6 / Math.max(1, maxOvers * 6 - legalBalls) : undefined);
+      const intent = instructedIntent + bowlerRespectIntentAdjustment(battingRating, bowlingRating)
         + battingStaffModifiers.synergyModifier
         + battingStaffModifiers.battingControlModifier
         + (isCollapsePhase ? battingStaffModifiers.collapseMitigationFactor : 0)
@@ -5081,13 +5104,18 @@ function simulateInnings(context: InningsContext): MatchInnings {
           && !fallOfWickets.some(fall => fall.playerId === manualBatterId)
           && batting.battingOrder.indexOf(manualBatterId) >= nextBatterIndex ? manualBatterId : undefined;
         const floaterId = wickets < 10 && legalBalls < maxOvers * 6 && (!target || runs < target) ? chooseFloater(
-          getFloaterRules(battingInstructions), batting.battingOrder, nextBatterIndex,
+          getFloaterRules(battingInstructions).filter(rule => rule.kind !== "stabiliser" || !Array.from(promotedFloaters.values()).includes("stabiliser")), batting.battingOrder, nextBatterIndex,
           batting.finalXI, legalBalls, maxOvers, isSpinner(bowler) ? "spin" : isPacer(bowler) ? "pace" : undefined,
           target ? (target - runs) * 6 / Math.max(1, maxOvers * 6 - legalBalls) : undefined,
           wickets,
+          { players, recentWickets: fallOfWickets.filter(fall => legalBalls - fall.legalBall <= 18).length },
         ) : undefined;
         const requestedBatterId = validManualBatterId ?? floaterId;
-        if (!validManualBatterId && floaterId) delivery.commentary += ` Tactical promotion: ${players[floaterId]?.name} comes in at No. ${nextBatterIndex + 1} under the floater rule.`;
+        if (!validManualBatterId && floaterId) {
+          const rule = getFloaterRules(battingInstructions).find(rule => rule.playerId === floaterId);
+          if (rule?.kind) promotedFloaters.set(floaterId, rule.kind);
+          delivery.commentary += ` Tactical promotion: ${players[floaterId]?.name} comes in at No. ${nextBatterIndex + 1}${rule?.kind === "finisher" ? " to finish aggressively" : rule?.kind === "stabiliser" ? " to rebuild after quick wickets" : " under the floater rule"}.`;
+        }
         if (requestedBatterId) {
           if (!batting.battingOrder.includes(requestedBatterId)) {
             if (batting.finalXI.includes(requestedBatterId)) {

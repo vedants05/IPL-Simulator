@@ -41,6 +41,24 @@ captains.forEach(([id, country, name], countryIndex) => {
     players[key] = player(key, index === 0 ? name : `${country} Player ${index}`, country, role, 82 - index % 4, index !== 1);
   });
 });
+// A deep batting pool and pending debuts must leave room for a full attack.
+const battingHeavyPool = { ...players };
+for (let index = 0; index < 24; index++) {
+  const id = `IND-extra-batter-${index}`;
+  battingHeavyPool[id] = {
+    ...player(id, `India Extra Batter ${index}`, "India", "Batsman", 95, index >= 5),
+    isOpener: true, hasBattedAt3: true, hasBattedAt4: true, hasBattedAt5: true,
+    internationalCallUpSeason: index < 5 ? 2027 : undefined,
+  };
+}
+const balancedCareer = createInternationalCareer(2027, battingHeavyPool);
+const balancedIndia = balancedCareer.teams.IND.squad.map((id) => balancedCareer.profiles[id]);
+assert.equal(balancedIndia.length, 17, "A batting-heavy pool still produces a 17-player squad");
+assert.ok(balancedIndia.filter((profile) => profile.role === "Pace Bowler").length >= 4, "Reserve four pace-bowling places before batting cover");
+assert.ok(balancedIndia.filter((profile) => profile.role === "Spin Bowler").length >= 2, "Reserve two specialist spin places");
+assert.ok(balancedIndia.filter((profile) => profile.role === "All-Rounder").length >= 2, "Keep all-rounder cover");
+assert.equal(new Set(balancedCareer.teams.IND.squad).size, 17, "Multi-role players cannot consume duplicate squad places");
+
 players["IND-prospect"] = player("IND-prospect", "India Uncapped Prospect", "India", "Batsman", 96, false);
 players["IND-prospect"].internationalCallUpSeason = 2025;
 const prematureCaps = initializeCareerPlayers({

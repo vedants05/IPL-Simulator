@@ -92,6 +92,46 @@ const contractRating = (contract: CareerStaffContract) => Math.max(
   contract.currentAbility ?? 50,
 );
 
+export function delegatedHeadCoachSalaryLimit(
+  state: CareerStaffState, teamId: string, candidate: CareerStaffContract, roles: string[], season: number,
+) {
+  const finance = state.financesByTeam[teamId];
+  if (!finance) return 0;
+  const internal = candidate.status === "contracted" && candidate.teamId === teamId;
+  const available = Math.max(0, finance.annualBudget - finance.committedSalary + (internal ? candidate.annualSalary : 0));
+  const covered = new Set(roles);
+  for (const member of Object.values(state.contracts)) {
+    if (member.staffId !== candidate.staffId && member.status === "contracted" && member.teamId === teamId)
+      member.roles.forEach(role => covered.add(role));
+  }
+  const vacancies = getAITeamStaffRoleTargets(teamId).filter(role => !covered.has(role));
+  const reserve = vacancies.reduce((total, role) => total + calculateStaffSalaryDemand({
+    salaryExpectation: 0, reputation: 70, roleRating: 75, roleCount: 1,
+    offeredRoles: [role], offeredPrimaryRole: role, startSeason: season, endSeason: season + 1,
+  }), 0);
+  // On a tight budget give the head coach two shares and each open support role one.
+  return available - Math.min(reserve, available * vacancies.length / (vacancies.length + 2));
+}
+
+export function hasBetterHeadCoachOnMarket(
+  state: CareerStaffState, teamId: string, internalRating: number, season: number, releaseSeason: number,
+) {
+  const finance = state.financesByTeam[teamId];
+  if (!finance) return false;
+  return Object.values(state.contracts).some(candidate => {
+    const rating = roleRating(candidate, "head_coach");
+    if (candidate.status !== "free_agent" || rating <= internalRating + 2
+      || releasedByTeamThisSeason(state, candidate.staffId, teamId, releaseSeason)) return false;
+    const salary = calculateStaffSalaryDemand({
+      salaryExpectation: candidate.annualSalary, reputation: candidate.reputation, roleRating: rating,
+      roleCount: 1, offeredRoles: ["head_coach"], offeredRoleRatings: candidate.roleRatings,
+      startSeason: season, endSeason: season + 1, currentPrimaryRole: candidate.primaryRole,
+      offeredPrimaryRole: "head_coach",
+    });
+    return salary <= delegatedHeadCoachSalaryLimit(state, teamId, candidate, ["head_coach"], season);
+  });
+}
+
 const renewalThreshold = (contract: CareerStaffContract) => (
   contract.roles.includes("head_coach") ? 78 : contract.roles.some((role) => AI_CORE_STAFF_ROLES.includes(role as typeof AI_CORE_STAFF_ROLES[number])) ? 70 : 68
 );
@@ -270,7 +310,8 @@ export function processAIStaffMarket(input: {
         .filter((candidate) => candidate.rating >= (vacantRole === "head_coach" ? 75 : 80))
         .filter((candidate) => isEligibleForAIRole(candidate.contract, vacantRole, candidate.rating))
         .sort((left, right) => right.rating - left.rating || left.contract.staffId.localeCompare(right.contract.staffId))[0];
-      if (internal) {
+      if (internal && !(input.delegateUserTeam && teamId === input.userTeamId && vacantRole === "head_coach"
+        && hasBetterHeadCoachOnMarket(state, teamId, internal.rating, nextSeason, input.completedSeason))) {
         const roles = vacantRole === "head_coach" ? [vacantRole] : [...internal.contract.roles, vacantRole];
         const primaryRole = vacantRole === "head_coach" ? vacantRole : internal.contract.primaryRole;
         const annualSalary = calculateStaffSalaryDemand({
@@ -287,7 +328,9 @@ export function processAIStaffMarket(input: {
           incumbentRenewal: true,
           currentRoleCount: internal.contract.roles.length,
         });
-        const next = renewCareerStaffContract(state, {
+        const withinBudget = !input.delegateUserTeam || teamId !== input.userTeamId || vacantRole !== "head_coach"
+          || annualSalary <= delegatedHeadCoachSalaryLimit(state, teamId, internal.contract, roles, nextSeason);
+        const next = withinBudget ? renewCareerStaffContract(state, {
           staffId: internal.contract.staffId,
           endSeason: internal.contract.endSeason,
           annualSalary,
@@ -295,9 +338,12 @@ export function processAIStaffMarket(input: {
           effectiveOn: appointmentOn,
           roles,
           primaryRole,
-        });
+        }) : state;
         if (next !== state) {
           state = next;
+          for (const oldRole of internal.contract.roles) {
+            if (!teamContracts().some(member => member.roles.includes(oldRole))) occupied.delete(oldRole);
+          }
           occupied.add(vacantRole);
           renewed += 1;
           return;
@@ -351,6 +397,8 @@ export function processAIStaffMarket(input: {
           currentPrimaryRole: candidate.contract.primaryRole,
           offeredPrimaryRole: vacantRole,
         });
+        if (input.delegateUserTeam && teamId === input.userTeamId && vacantRole === "head_coach"
+          && annualSalary > delegatedHeadCoachSalaryLimit(state, teamId, candidate.contract, roles, nextSeason)) continue;
         if (candidate.contract.status === "contracted") {
           const currentRoleRating = roleRating(candidate.contract, candidate.contract.primaryRole);
           const remainingContractSeasons = candidate.contract.endSeason == null

@@ -2,6 +2,7 @@ import type { Player, Team } from "@/lib/types";
 import type { PlayerInjury } from "./injuries";
 import { getPlayerSeasonHistory } from "./playerHistory";
 import { isPlayerAuctionEligible } from "./auctionMarket";
+import { isIplAuctionWithdrawn, type AvailabilityPeriod } from "./matchAvailability";
 import { worldRules } from "./worldRules";
 
 export const getMaxInjuryReplacementsPerTeam = () => worldRules().maxInjuryReplacementsPerTeam;
@@ -42,6 +43,8 @@ export interface InjuryReplacementAuctionPool {
 export function getInjuryReplacementPoolIds(
   players: Record<string, Player>,
   auction?: InjuryReplacementAuctionPool | null,
+  season?: number,
+  periods?: readonly AvailabilityPeriod[],
 ): string[] {
   if (!auction) return [];
   const soldPlayerIds = new Set(auction.soldPlayerIds ?? []);
@@ -50,6 +53,7 @@ export function getInjuryReplacementPoolIds(
     ...(auction.unsoldPlayerIds ?? []),
   ])).filter((playerId) => (
     !soldPlayerIds.has(playerId)
+    && (season === undefined || !isIplAuctionWithdrawn(playerId, season, periods))
     && players[playerId]?.currentTeamId === null
   ));
 }
@@ -149,6 +153,7 @@ export function eligibleInjuryReplacementCandidates(input: {
     .map((playerId) => input.players[playerId])
     .filter((player): player is Player => Boolean(player))
     .filter((player) => player.currentTeamId === null)
+    .filter((player) => !isIplAuctionWithdrawn(player.id, input.season))
     .filter((player) => !alreadySigned.has(player.id))
     .filter((player) => player.basePrice > 0 && player.basePrice <= salaryCeiling)
     .filter(isPlayerAuctionEligible);

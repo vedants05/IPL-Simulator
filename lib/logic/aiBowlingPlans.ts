@@ -5,6 +5,7 @@ import { emptyTacticalMatchPlan, type BattingCoverageIntent } from "./tacticalMa
 import { suggestBowlingOvers } from "./suggestBowlingOvers";
 import { suggestLineupBattingCoverage } from "./battingRoleFit";
 import { generateAiBattingTargets, generateAiBattingTeamRules, generateAiFloaterRules } from "./aiBattingRules";
+import { assessBowlerMatchup } from "./oppositionBowlerMatchup";
 
 const mindsets: BattingCoverageIntent[] = ["survive", "protect", "steady", "attack", "all-out"];
 const phases = ["powerplay", "earlyMiddle", "lateMiddle", "death"] as const;
@@ -41,7 +42,7 @@ export function projectedAiBattingOrder(lineup: MatchLineupPlan, scenario: "batt
 }
 
 /** Generate an adaptable rotation from each projected bowling XI. */
-export function addAiBowlingPlans(plans: MatchTeamPlans, players: Record<string, Player>): MatchTeamPlans {
+export function addAiBowlingPlans(plans: MatchTeamPlans, players: Record<string, Player>, opposition: readonly Player[] = []): MatchTeamPlans {
   const matchPlans = { ...plans.tactics.matchPlans };
   for (const scenario of ["battingFirst", "bowlingFirst"] as const) {
     const lineup = plans[scenario];
@@ -66,5 +67,17 @@ export function addAiBowlingPlans(plans: MatchTeamPlans, players: Record<string,
     const floaters = existing.floaters ?? (existing.floater ? [existing.floater] : generateAiFloaterRules(battingPlayers));
     matchPlans[scenario] = { ...existing, overs, battingCoverage: generated, battingTargets: generatedTargets, battingTeamRules, floaters, floater: floaters[0] ?? null };
   }
-  return { ...plans, tactics: { ...plans.tactics, matchPlans } };
+  // Matchups are preferences layered on top of the team's base plans; fixed
+  // overs still take precedence and unavailable bowlers are never forced in.
+  const attack = projectedAiBowlingAttack(plans.bowlingFirst, "bowlingFirst", players).bowlers;
+  const oppositionTargetBowlers = { ...plans.tactics.oppositionTargetBowlers };
+  for (const batter of [...opposition].filter(player => player.currentBatting >= 75)
+    .sort((a, b) => b.currentBatting - a.currentBatting).slice(0, 2)) {
+    if (oppositionTargetBowlers[batter.id]) continue;
+    const best = attack.filter(bowler => bowler.currentBowling >= 70 && bowler.bowlingUsage !== "part_time" && bowler.bowlingUsage !== "emergency")
+      .map(bowler => ({ bowler, score: assessBowlerMatchup(bowler, batter, 3).score }))
+      .sort((a, b) => b.score - a.score || b.bowler.currentBowling - a.bowler.currentBowling)[0];
+    if (best && best.score >= 55) oppositionTargetBowlers[batter.id] = best.bowler.id;
+  }
+  return { ...plans, tactics: { ...plans.tactics, matchPlans, oppositionTargetBowlers } };
 }

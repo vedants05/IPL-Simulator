@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { floaterRuleError, MAX_BATTING_FLOATERS, type FloaterRule } from "@/lib/logic/tacticalMatchPlan";
 import type { Player } from "@/lib/types";
+import { describeFloaterRule } from "@/lib/logic/floaterTactics";
 
 const selectStyle = "h-5 w-full min-w-0 rounded border border-border bg-surface px-1.5 text-[11px] text-text-primary";
 const labelStyle = "grid min-w-0 gap-px font-space-mono text-[9px] leading-none text-text-secondary";
@@ -22,7 +23,7 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
   const rule = draft ?? rules[active] ?? null;
   const candidates = players.flatMap(player => {
     const slot = order.indexOf(player.id) + 1;
-    return slot > 3 ? [{ player, slot }] : [];
+    return slot > 3 && (player.canFloat === true || rules.some(rule => rule.playerId === player.id)) ? [{ player, slot }] : [];
   }).sort((a, b) => Number(b.player.canFloat === true) - Number(a.player.canFloat === true) || a.slot - b.slot);
   const selected = candidates.find(({ player }) => player.id === rule?.playerId);
   const hasThreshold = rule?.trigger === "wickets" || rule?.trigger === "required-rate";
@@ -91,10 +92,18 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
           }}>
             <option value="">No floater</option>
             {rule && !selected && <option value={rule.playerId}>Unavailable in this batting order</option>}
-            {candidates.map(({ player, slot }) => <option key={player.id} value={player.id} disabled={rules.some((other, index) => index !== active && other.playerId === player.id)}>No. {slot} · {player.name}{player.canFloat ? " · Floater" : ""}</option>)}
+            {candidates.map(({ player, slot }) => <option key={player.id} value={player.id} disabled={player.canFloat !== true || rules.some((other, index) => index !== active && other.playerId === player.id)}>No. {slot} · {player.name}{player.canFloat ? " · Floater" : " · Inactive"}</option>)}
           </select>
         </label>
         {rule && selected && <>
+          <label className={`${labelStyle} col-span-2`}>Purpose
+            <select className={selectStyle} value={rule.kind ?? "custom"} onChange={event => {
+              const kind = event.target.value;
+              update(kind === "custom" ? { kind: undefined } : { kind: kind as "finisher" | "stabiliser", trigger: "over",
+                fromOver: kind === "finisher" ? 14 : 4, untilOver: kind === "finisher" ? 20 : 13,
+                protectCollapse: kind === "finisher" });
+            }}><option value="custom">Custom promotion</option><option value="finisher">Finish aggressively</option><option value="stabiliser">Stabilise the innings</option></select>
+          </label>
           <label className={labelStyle}>
             From over
             <select className={selectStyle} value={rule.fromOver} onChange={event => {
@@ -127,7 +136,7 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
           </label>
           <label className={`${labelStyle} ${hasThreshold ? "" : "col-span-2"}`}>
             Trigger
-            <select className={selectStyle} value={rule.trigger} onChange={event => update({ trigger: event.target.value as FloaterRule["trigger"] })}>
+            <select disabled={Boolean(rule.kind)} className={selectStyle} value={rule.trigger} onChange={event => update({ trigger: event.target.value as FloaterRule["trigger"] })}>
               <option value="over">Any bowling</option>
               <option value="spin">Spin</option>
               <option value="pace">Pace</option>
@@ -149,6 +158,7 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
           </label>}
         </>}
       </div>
+      {rule && selected && <p className="mt-1 text-[9px] leading-tight text-text-secondary">{selected.player.canFloat !== true ? "Inactive: this player is no longer eligible to float." : describeFloaterRule(rule, selected.player.name)}</p>}
     </section>
   );
 }

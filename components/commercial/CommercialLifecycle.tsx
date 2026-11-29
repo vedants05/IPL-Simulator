@@ -1,6 +1,6 @@
 "use client";
 import { getHomeStadium } from "@/lib/data/pitchCurator";
-import { advanceBusiness, contractPayroll, effectiveCapacity, loadBusiness, saveBusiness } from "@/lib/logic/commercial/engine";
+import { contractPayroll, effectiveCapacity, syncCommercialOffice } from "@/lib/logic/commercial/engine";
 import { useGameStore } from "@/lib/store/gameStore";
 import { useEffect } from "react";
 export default function CommercialLifecycle() {
@@ -19,10 +19,7 @@ export default function CommercialLifecycle() {
                 const playerPayroll = contractPayroll(squad, g.userTeamId, g.currentSeason);
                 const context = { date: g.currentDate, capacity, playerPayroll };
                 Object.assign(context, { staffPayroll: Object.values(g.careerStaff.contracts).filter(c => c.teamId === g.userTeamId && c.status === "contracted").reduce((sum, c) => sum + Math.round(c.annualSalary), 0) });
-                const original = loadBusiness(g.saveId, g.userTeamId, g.currentSeason, capacity, squad, g.currentDate);
-                const state = advanceBusiness(original, context);
-                if (JSON.stringify(state) !== JSON.stringify(original))
-                    saveBusiness(g.saveId, state);
+                syncCommercialOffice(g.saveId, g.userTeamId, g.currentSeason, context, squad, false);
             }
             catch (error) {
                 console.error("Commercial lifecycle update failed; existing data retained", error);

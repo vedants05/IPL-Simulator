@@ -130,6 +130,14 @@
 .commercial-objective-tile .commercial-summary dd { font-size:11px; }
 .commercial-objective-tile>small { margin-top:auto; font-size:8px; }
 .commercial-office-diary .commercial-record b { font-size:13px; }
+.season-page-content[data-season-section="commercial"][data-season-view="overview"]
+  :is(.commercial-metric, .commercial-destination, .commercial-objective-tile, .commercial-desk-content > .commercial-panel, .commercial-office-diary) {
+  transition: border-color 150ms ease;
+}
+.season-page-content[data-season-section="commercial"][data-season-view="overview"]
+  :is(.commercial-metric, .commercial-destination, .commercial-objective-tile, .commercial-desk-content > .commercial-panel, .commercial-office-diary):hover {
+  border-color: var(--accent-readable);
+}
 .commercial-notice { flex:none; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 8px; border:1px solid var(--accent-readable); border-radius:4px; background:var(--surface2); font-size:10px; }
 .commercial-error { color:var(--custom-danger,#d6492f)!important; }
 .commercial-warning { color:var(--accent-readable)!important; }

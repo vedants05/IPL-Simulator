@@ -1,5 +1,6 @@
 import { MINOR_RECORDS, type MinorRecord } from "@/lib/data/minorRecords";
 import { type Player } from "@/lib/types";
+import { isUninterruptedTwentyOverMatch, requiresFullLengthMinorRecord, type RecordMatchWeatherSource } from "./recordMatchEligibility";
 
 interface MatchScore {
   runs: number;
@@ -43,6 +44,7 @@ interface MatchPartnership {
 }
 
 interface MatchSimulationRecord {
+  conditions?: NonNullable<RecordMatchWeatherSource["simulation"]>["conditions"];
   partnerships?: MatchPartnership[];
   innings?: Array<{
     battingTeamId?: string;
@@ -486,6 +488,7 @@ export function trackMinorRecordsOnMatchComplete(
   const brokenOn = match.date ?? seasonStr;
 
   const updateRecord = (id: string, newValue: string, holder: string, notes: string) => {
+    if (requiresFullLengthMinorRecord(id) && !isUninterruptedTwentyOverMatch(match)) return;
     const idx = updatedRecords.findIndex(r => r.id === id);
     if (idx !== -1) {
       const oldRecord = updatedRecords[idx];
@@ -730,7 +733,7 @@ export function trackMinorRecordsOnMatchComplete(
       const ppRuns = ppDeliveries.reduce((sum, d) => sum + (d.totalRuns ?? d.runsOffBat), 0);
       const ppWickets = ppDeliveries.filter((d) => Boolean(d.wicket)).length;
       updateRecord("powerplay-highest-team", `${ppRuns}/${ppWickets}`, battingTeam?.shortName ?? battingTeamId, matchLabel);
-      if ((detail?.oversDetail && detail.oversDetail.length >= 6) || ppWickets === 10) {
+      if (ppDeliveries.filter(delivery => delivery.isLegal).length >= 36 || ppWickets === 10) {
         updateRecord("powerplay-lowest-team", `${ppRuns}/${ppWickets}`, battingTeam?.shortName ?? battingTeamId, matchLabel);
       }
 
@@ -978,6 +981,51 @@ export function trackMinorRecordsOnMatchComplete(
  * Calling this after each match makes loading an older save and live play follow
  * the same rules, and avoids fragile increment-only counters.
  */
+/** Remove identifiable rain-derived records already stored by older versions,
+ * then replay retained scorecards without generating duplicate inbox notices. */
+export function reconcileRainAffectedMinorRecords(currentRecords: MinorRecord[], fixtures: Match[],
+  teams: Record<string, { shortName?: string }>, currentSeason: number, players: Record<string, Player> = {}): MinorRecord[] {
+  const affectedMatches = fixtures.filter(match => match.played && !isUninterruptedTwentyOverMatch(match));
+  if (!affectedMatches.length) return currentRecords;
+  const invalidEvent = (on: string | undefined, holder: string) => affectedMatches.some(match => {
+    if (!on || on !== match.date) return false;
+    const a = teams[match.teamA]?.shortName ?? match.teamA;
+    const b = teams[match.teamB]?.shortName ?? match.teamB;
+    const names = [a, b, match.teamA, match.teamB, `${a} vs ${b}`,
+      ...(match.scorecard ? [match.scorecard.inningsA, match.scorecard.inningsB].flatMap(innings => [...innings.batting, ...innings.bowling].map(player => player.name)) : [])];
+    return names.some(name => sameRecordHolder(name, holder));
+  });
+  const damaged = currentRecords.filter(record => requiresFullLengthMinorRecord(record.id)
+    && record.source === "Career simulation" && (invalidEvent(record.lastExtendedOn ?? record.lastBrokenOn, record.holder)
+      || record.breakHistory?.some(event => invalidEvent(event.on, event.holder))));
+  if (!damaged.length) return currentRecords;
+  let repaired = damaged.map(record => {
+    const baseline = MINOR_RECORDS.find(candidate => candidate.id === record.id);
+    if (!baseline) return record;
+    const history = record.breakHistory ?? [];
+    const valid = history.filter(event => !invalidEvent(event.on, event.holder));
+    const candidates = [baseline, ...valid.map(event => ({ ...baseline, holder: event.holder, value: event.value,
+      season: event.on.slice(0, 4), source: "Career simulation", verified: true,
+      lastBrokenOn: event.on, breakSequence: event.sequence, breakHistory: valid.filter(item => item.sequence <= event.sequence) }))];
+    if (!invalidEvent(record.lastExtendedOn ?? record.lastBrokenOn, record.holder)) {
+      candidates.push({ ...record, breakHistory: valid });
+    }
+    // Preserve a pre-existing career benchmark preceding the first tracked break.
+    const first = history[0];
+    if (first && first.previousHolder !== "Previous holder") candidates.push({ ...baseline,
+      holder: first.previousHolder, value: first.previousValue, source: "Career simulation" });
+    const lower = record.id.startsWith("lowest-") || record.id === "powerplay-lowest-team";
+    return candidates.filter(candidate => candidate && Number.isFinite(Number.parseFloat(candidate.value)))
+      .sort((a, b) => (Number.parseFloat(a.value) - Number.parseFloat(b.value)) * (lower ? 1 : -1))[0] ?? baseline;
+  });
+  for (const match of fixtures.filter(match => match.played && match.scorecard && isUninterruptedTwentyOverMatch(match))
+    .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""))) {
+    repaired = trackMinorRecordsOnMatchComplete(match, repaired, teams, Number(match.date?.slice(0, 4)) || currentSeason, undefined, { players }).updatedRecords;
+  }
+  const byId = new Map(repaired.map(record => [record.id, record]));
+  return currentRecords.map(record => byId.get(record.id) ?? record);
+}
+
 export function reconcileCumulativeMinorRecords(
   currentRecords: MinorRecord[],
   fixtures: Match[],
@@ -987,7 +1035,7 @@ export function reconcileCumulativeMinorRecords(
   currentSeason: number,
   auctionSales: Array<{ playerId: string; teamId: string; price: number }> = [],
 ): MinorRecord[] {
-  let next = [...currentRecords];
+  let next = [...reconcileRainAffectedMinorRecords(currentRecords, fixtures, teams, currentSeason, players)];
   const season = String(currentSeason);
   const completed = fixtures.filter((fixture) => fixture.played && fixture.scorecard);
   const numeric = (value: string) => Number.parseFloat(value.replace(/[^\d.]/g, ""));
@@ -1127,6 +1175,10 @@ export function reconcileCumulativeMinorRecords(
 
       const detail = fixture.simulation?.innings?.find((candidate) => candidate.battingTeamId === teamId) ?? fixture.simulation?.innings?.[inningsIndex];
       const deliveries = detail?.oversDetail?.flatMap((over) => over.deliveries) ?? [];
+      const weather = fixture.simulation?.conditions?.weather;
+      const allocation = teamId === (fixture.simulation?.battingFirstTeamId ?? fixture.teamA)
+        ? weather?.firstInningsOvers : weather?.secondInningsOvers;
+      const powerplayEnd = Math.max(2, Math.round((allocation ?? 20) * 0.3));
       const wicketBallsByBowler = new Map<string, number[]>();
       deliveries.forEach((delivery, ballIndex) => {
         if (!delivery.bowlerId) return;
@@ -1139,7 +1191,7 @@ export function reconcileCumulativeMinorRecords(
         bowlerRunsConcededTotal.set(delivery.bowlerId, (bowlerRunsConcededTotal.get(delivery.bowlerId) ?? 0) + (delivery.totalRuns ?? delivery.runsOffBat));
 
         if (!delivery.wicket?.bowlerCredited) return;
-        if ((delivery.overNumber ?? 99) <= 6) powerplayWickets.set(delivery.bowlerId, (powerplayWickets.get(delivery.bowlerId) ?? 0) + 1);
+        if ((delivery.overNumber ?? 99) <= powerplayEnd) powerplayWickets.set(delivery.bowlerId, (powerplayWickets.get(delivery.bowlerId) ?? 0) + 1);
         const wicketBalls = wicketBallsByBowler.get(delivery.bowlerId) ?? [];
         wicketBalls.push(ballIndex);
         wicketBallsByBowler.set(delivery.bowlerId, wicketBalls);

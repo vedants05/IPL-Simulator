@@ -3,6 +3,7 @@ import { addDaysToDateKey } from "./careerCalendar";
 import { getPlayerSeasonHistory } from "./playerHistory";
 import { getNextBidAmount, roundDownToLegalBid } from "./auctionRules";
 import { worldRules } from "./worldRules";
+import { seasonalTradeRoll } from "./tradeAvailability";
 
 export const TRADE_WINDOW_START_OFFSET_DAYS = 7;
 export const TRADE_WINDOW_END_MONTH = 10;
@@ -10,6 +11,11 @@ export const TRADE_WINDOW_END_DAY = 31;
 export const MAX_TRADE_COUNTER_OFFERS = 20;
 export const getMiniTradeOverdraftLakhs = () => worldRules().miniTradeOverdraftLakhs;
 export const REPUTATION_TEN_TRADE_PREMIUM = 1.45;
+
+/** A selling club accepts a modest discount, while all other premiums remain in force. */
+export function requestedTradeValue(value: number, playerId: string, clubListedIds: ReadonlySet<string>): number {
+  return Math.round(value * (clubListedIds.has(playerId) ? 0.92 : 1));
+}
 
 /** A trade may preserve, but must not worsen, an existing overseas overflow. */
 export function getTradeOverseasLimit(team: Team, players: Record<string, Player>): number {
@@ -33,6 +39,27 @@ export function isTradeWindowOpen(date: string, finalDate?: string, season?: num
   if (!finalDate || season === undefined) return false;
   const window = getTradeWindowDates(finalDate, season);
   return date >= window.startsOn && date <= window.endsOn;
+}
+
+export function getTradeNegotiationCloseDate(openedOn: string, deadline: string, seed: string): string {
+  const remaining = Math.round((Date.parse(deadline) - Date.parse(openedOn)) / 86_400_000);
+  if (remaining <= 0) return openedOn;
+  const availableDays = Math.min(92, remaining);
+  const roll = seasonalTradeRoll(`${seed}:trade-negotiation:${openedOn}`);
+  const days = roll < 0.25 ? availableDays : 1 + Math.floor((roll - 0.25) / 0.75 * availableDays);
+  return addDaysToDateKey(openedOn, days);
+}
+
+/** AI clubs occasionally move early and pursue deals more often as the deadline approaches. */
+export function isAITradeDay(date: string, finalDate: string | undefined, season: number, saveSeed: string): boolean {
+  if (!finalDate) return false;
+  const { startsOn, endsOn } = getTradeWindowDates(finalDate, season);
+  if (date < startsOn || date > endsOn) return false;
+  if (date === endsOn) return true;
+  const start = Date.parse(startsOn);
+  const progress = (Date.parse(date) - start) / (Date.parse(endsOn) - start);
+  const dailyChance = 0.012 + 0.25 * progress ** 3;
+  return seasonalTradeRoll(`${saveSeed}:${date}:ai-trade-day`) < dailyChance;
 }
 
 function rating(player: Player): number {

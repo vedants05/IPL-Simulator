@@ -1,6 +1,7 @@
 import type { Player, Team } from "@/lib/types";
 
 import { buildAiMatchLineups, currentAbility } from "./aiLineupSelector";
+import { recordedCaptaincyExperience } from "./captaincyDevelopment";
 
 export type AiCaptainReason = "retained-captain" | "sole-elite-leader" | "indian-three-year-leader" | "best-current-leader";
 export type AiViceCaptainReason = "franchise-successor" | "second-best-current-leader";
@@ -16,8 +17,12 @@ export interface AiTeamLeadership {
 
 export type AiLeagueLeadership = Record<string, AiTeamLeadership>;
 
+const leadershipScore = (player: Player) => (player.captaincy ?? 50)
+  + Math.min(3, recordedCaptaincyExperience(player) / 60)
+  + Math.max(0, currentAbility(player) - 80) * 0.15;
+
 const leadershipRanking = (left: Player, right: Player) => (
-  (right.captaincy ?? 0) - (left.captaincy ?? 0)
+  leadershipScore(right) - leadershipScore(left)
   || (right.reputation ?? 0) - (left.reputation ?? 0)
   || currentAbility(right) - currentAbility(left)
   || left.age - right.age

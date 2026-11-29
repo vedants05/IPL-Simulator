@@ -514,7 +514,7 @@ export function ScheduleTileContent({
                         } : undefined}
                       >
                         <div className="truncate font-space-mono text-[11px] font-medium uppercase text-text-secondary">
-                          {fixtureDate ? formatDisplayDate(fixtureDate) : "Date TBD"}
+                          {fixtureDate ? formatDisplayDate(fixtureDate).replaceAll("-", "/") : "Date TBD"}
                           {" · "}{fixture.time ?? "Time TBD"}{" · "}Match {fixture.matchNumber}
                         </div>
                         <div className="my-1.5 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 font-anton text-[16px] uppercase leading-none text-text-primary">

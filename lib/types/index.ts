@@ -158,6 +158,7 @@ export interface PlayerCareerRatingHistoryEntry {
 }
 
 export interface PlayerCareerState {
+  faceRecipe?: import("../logic/regenFace").FaceRecipe;
   origin: "database" | "generated";
   generatedSeason?: number;
   /** Version of the secondary-attribute generator/migration applied to this regen. */
@@ -181,6 +182,12 @@ export interface PlayerCareerState {
   potentialBattingBank: number;
   potentialBowlingBank: number;
   captaincyDevelopmentBank: number;
+  captaincyDevelopmentVersion?: number;
+  captaincyAptitude?: number;
+  /** Season appearances counted once at development; other career totals overlap. */
+  captaincyMatchesPlayed?: number;
+  captaincyMatchesLed?: number;
+  captaincyViceMatches?: number;
   reputationDevelopmentBank: number;
   wicketkeepingDevelopmentBank?: number;
   fieldingDevelopmentBank?: number;
@@ -247,6 +254,8 @@ export interface Player {
   /** Most recent completed-season trade, used to protect an incoming player at the immediately following mini auction. */
   lastTradedSeason?: number;
   lastTradedToTeamId?: string;
+  /** A pre-mega superstar acquisition must be retained for this season. */
+  megaTradeRetentionSeason?: number;
   potential: Potential;
   currentBatting: number;
   potentialBatting: number;
@@ -346,6 +355,8 @@ export interface FranchiseDNA {
 }
 
 export interface Team {
+  /** Fixed purse charge carried into the official opening mini auction. */
+  openingRetentionDeduction?: number;
   id: string;
   name: string;
   shortName: string;
@@ -361,6 +372,7 @@ export interface Team {
   retainedPlayers: string[];
   captainContinuityId?: string | null;
   viceCaptainContinuityId?: string | null;
+  captainReview?: { season: number; captainId: string; poorSeasons: number; pressure: number; replace: boolean; reason: string };
   rtmCardsUsed: number;
   rtmCardsTotal: number;
   maxSquadSize: number;
@@ -425,6 +437,7 @@ export interface AuctionState {
 export type TradeWillingness = "available" | "open" | "reluctant" | "highly-reluctant";
 
 export interface TradeRecord {
+  source?: "opening";
   id: string;
   season: number;
   date: string;

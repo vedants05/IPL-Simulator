@@ -1,22 +1,35 @@
 "use client";
 
+import { useTeamProfileNavigation } from "@/components/team/TeamProfileNavigationShell";
 import dynamic from "next/dynamic";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import { ArrowRight, Briefcase, FileText, History, Search, Shield, UserRound } from "lucide-react";
 import { GAME_OVERVIEW_TABS, gameProfileHref, getGameSubTabs, getSubTabLabel, PLAYER_PROFILE_PARAM, STAFF_PROFILE_PARAM, type GameOverviewTab } from "@/lib/logic/gameNavigation";
 import { loadStaffDirectory, type StaffDirectoryPayload } from "@/lib/logic/staffDirectoryClient";
 import { getCachedTeamProfileCareer } from "@/lib/logic/teamProfileCareerCache";
 import { useEditorAccess } from "@/lib/store/editorAccessStore";
 import { useGameStore } from "@/lib/store/gameStore";
 import type { ProfileModalMatch } from "@/components/player/PlayerProfileModal";
+import { getPlayerProfilePresentation, playerProfilePageHref } from "@/components/player/PlayerProfilePresentation";
 
-const PlayerProfile = dynamic(() => import("@/components/player/PlayerProfileModal").then(module => module.PlayerProfileModal), { ssr: false });
+import { PlayerProfileEntry as PlayerProfile } from "@/components/player/PlayerProfileEntry";
 const StaffProfile = dynamic(() => import("@/components/club/StaffManagementPage").then(module => module.LinkedStaffProfile), { ssr: false });
+
+const RESULT_CATEGORIES = {
+  team: { label: "Teams", keyword: "Team profile", icon: Shield },
+  player: { label: "Players", keyword: "Player", icon: UserRound },
+  retired: { label: "Retired players", keyword: "Retired player", icon: History },
+  staff: { label: "Staff", keyword: "Staff", icon: Briefcase },
+  page: { label: "Game pages", keyword: "Page", icon: FileText },
+} as const;
+
+type ResultCategory = keyof typeof RESULT_CATEGORIES;
 
 type SearchResult = {
   label: string;
-  description: string;
+  category: ResultCategory;
+  detail?: string;
   aliases?: string;
   destination: { href: string } | { kind: "player" | "staff"; id: string };
 };
@@ -41,6 +54,7 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const router = useRouter();
+  const openTeam = useTeamProfileNavigation();
   const listId = useId();
   const teams = useGameStore(state => state.teams);
   const players = useGameStore(state => state.players);
@@ -69,7 +83,7 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
 
   const index = useMemo(() => {
     const entries: SearchResult[] = [
-      { label: "Auction", description: "Page", destination: { href: "/game/auction" } },
+      { label: "Auction", category: "page", destination: { href: "/game/auction" } },
     ];
     if (seasonAvailable) {
       for (const tab of Object.keys(GAME_OVERVIEW_TABS) as GameOverviewTab[]) {
@@ -77,7 +91,8 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
         for (const subtab of getGameSubTabs(tab, editorEnabled)) {
           entries.push({
             label: subtab === "overview" ? section : getSubTabLabel(subtab),
-            description: `Page · ${section}`,
+            category: "page",
+            detail: section,
             aliases: `${section} ${subtab}`,
             destination: { href: `/game/overview?tab=${tab}&subtab=${subtab}` },
           });
@@ -85,7 +100,7 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
       }
       for (const team of Object.values(teams)) {
         entries.push({
-          label: team.name, description: "Team profile", aliases: team.shortName,
+          label: team.name, category: "team", detail: team.shortName, aliases: team.shortName,
           destination: { href: `/game/teams/${encodeURIComponent(team.id)}` },
         });
       }
@@ -94,13 +109,13 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
       if (retiredPlayers[player.id]) continue;
       const team = player.currentTeamId ? teams[player.currentTeamId]?.shortName : undefined;
       entries.push({
-        label: player.name, description: team ? `Player · ${team}` : "Player",
+        label: player.name, category: "player", detail: team,
         destination: { kind: "player", id: player.id },
       });
     }
     for (const player of Object.values(retiredPlayers)) {
       entries.push({
-        label: player.name, description: "Retired player",
+        label: player.name, category: "retired",
         destination: { kind: "player", id: player.id },
       });
     }
@@ -108,20 +123,20 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
     for (const member of directory ?? []) {
       if (typeof member.full_name !== "string") continue;
       staffEntries.set(member.id, {
-        label: member.full_name, description: "Staff",
+        label: member.full_name, category: "staff",
         aliases: typeof member.known_as === "string" ? member.known_as : undefined,
         destination: { kind: "staff", id: member.id },
       });
     }
     for (const member of Object.values(staff.generatedProfiles)) {
       staffEntries.set(member.id, {
-        label: member.full_name, description: "Staff", aliases: member.known_as ?? undefined,
+        label: member.full_name, category: "staff", aliases: member.known_as ?? undefined,
         destination: { kind: "staff", id: member.id },
       });
     }
     for (const contract of Object.values(staff.contracts)) {
       staffEntries.set(contract.staffId, {
-        label: contract.fullName, description: `Staff · ${contract.primaryRole.replaceAll("_", " ")}`,
+        label: contract.fullName, category: "staff", detail: contract.primaryRole.replaceAll("_", " "),
         aliases: staffEntries.get(contract.staffId)?.aliases,
         destination: { kind: "staff", id: contract.staffId },
       });
@@ -130,18 +145,32 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
     return entries.map(entry => ({
       entry,
       label: normalizeSearch(entry.label),
-      aliases: normalizeSearch(`${entry.aliases ?? ""} ${entry.description}`),
+      aliases: normalizeSearch(`${entry.aliases ?? ""} ${RESULT_CATEGORIES[entry.category].keyword} ${entry.detail ?? ""}`),
       exactAlias: normalizeSearch(entry.aliases ?? ""),
     }));
   }, [directory, editorEnabled, players, retiredPlayers, seasonAvailable, staff.contracts, staff.generatedProfiles, teams]);
 
-  const results = useMemo(() => {
-    if (!isOpen) return [];
+  const { groups, results } = useMemo(() => {
+    const byCategory = new Map<ResultCategory, SearchResult[]>();
+    if (!isOpen) return { groups: [], results: [] };
     const words = normalizedQuery.split(" ");
-    return index.flatMap(({ entry, label, aliases, exactAlias }) => {
+    const matches = index.flatMap(({ entry, label, aliases, exactAlias }) => {
       const score = exactAlias === normalizedQuery ? 0 : matchScore(label, aliases, normalizedQuery, words);
       return score < 0 ? [] : [{ entry, score }];
-    }).sort((a, b) => a.score - b.score || a.entry.label.localeCompare(b.entry.label)).slice(0, 9).map(({ entry }) => entry);
+    }).sort((a, b) => a.score - b.score || a.entry.label.localeCompare(b.entry.label)).slice(0, 9);
+    // The strongest match stays first, and keyboard navigation follows the grouped display.
+    for (const { entry } of matches) {
+      const group = byCategory.get(entry.category);
+      if (group) group.push(entry);
+      else byCategory.set(entry.category, [entry]);
+    }
+    const results: SearchResult[] = [];
+    const groups = Array.from(byCategory, ([category, entries]) => {
+      const start = results.length;
+      results.push(...entries);
+      return { category, entries, start };
+    });
+    return { groups, results };
   }, [index, isOpen, normalizedQuery]);
 
   const highlighted = Math.min(activeIndex, results.length - 1);
@@ -150,6 +179,24 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
     setFocused(false);
     setActiveIndex(0);
     const { destination } = entry;
+    if (!("href" in destination) && destination.kind === "staff") {
+      const origin = pathname.startsWith("/game/staff/")
+        ? searchParams.get("returnTo") ?? "/game/overview"
+        : gameProfileHref(pathname, searchParams.toString());
+      openTeam(`/game/staff/${encodeURIComponent(destination.id)}?returnTo=${encodeURIComponent(origin)}`);
+      return;
+    }
+    if (!("href" in destination) && destination.kind === "player" && getPlayerProfilePresentation() === "page") {
+      const origin = pathname.startsWith("/game/players/")
+        ? searchParams.get("returnTo") ?? "/game/overview"
+        : gameProfileHref(pathname, searchParams.toString());
+      openTeam(playerProfilePageHref(destination.id, origin));
+      return;
+    }
+    if ("href" in destination && destination.href.startsWith("/game/teams/") && destination.href !== pathname) {
+      openTeam(destination.href);
+      return;
+    }
     router.push("href" in destination ? destination.href : gameProfileHref(pathname, searchParams.toString(), destination), { scroll: false });
   };
 
@@ -204,27 +251,54 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
           className="h-7 w-full rounded border border-border bg-surface pl-7 pr-2 text-[11px] text-text-primary placeholder:text-text-secondary focus:border-accent focus:outline-none"
         />
         {isOpen && (
-          <div className="absolute left-0 top-full z-[80] mt-1 w-80 rounded-lg border border-border bg-surface p-1 text-text-primary shadow-xl">
-            <ul id={listId} role="listbox" aria-label="Game search results">
-              {results.map((entry, index) => (
-                <li
-                  key={"href" in entry.destination ? entry.destination.href : `${entry.destination.kind}:${entry.destination.id}`}
-                  id={`${listId}-${index}`}
-                  role="option"
-                  aria-selected={highlighted === index}
-                  onMouseMove={() => setActiveIndex(index)}
-                  onMouseDown={event => event.preventDefault()}
-                  onClick={() => openResult(entry)}
-                  className={`flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-xs ${highlighted === index ? "bg-accent/15" : ""}`}
-                >
-                  <span className="truncate font-semibold">{entry.label}</span>
-                  <span className="shrink-0 text-[9px] text-text-secondary">{entry.description}</span>
-                </li>
-              ))}
-            </ul>
-            {!results.length && <p role="status" className="px-2 py-2 text-xs text-text-secondary">
-              {!directory && !directoryFailed ? "Checking the staff directory…" : "No matches found"}
-            </p>}
+          <div className="absolute left-0 top-full z-[80] mt-1.5 w-[352px] overflow-hidden rounded-xl border border-border bg-surface text-text-primary shadow-2xl">
+            <div className="flex items-center justify-between border-b border-border bg-bg px-3 py-2">
+              <span className="font-space-mono text-[9px] font-bold uppercase tracking-wider">Search results</span>
+              {results.length > 0 && <span className="font-space-mono text-[9px] text-text-secondary">{results.length} shown</span>}
+            </div>
+            <div id={listId} role="listbox" aria-label="Game search results" className="divide-y divide-border/70 px-2">
+              {groups.map(({ category, entries, start }) => {
+                const { label, icon: Icon } = RESULT_CATEGORIES[category];
+                const headingId = `${listId}-${category}`;
+                return (
+                  <div key={category} role="group" aria-labelledby={headingId} className="py-1.5">
+                    <div id={headingId} className="flex items-center gap-1.5 px-2 pb-1 font-space-mono text-[9px] font-bold uppercase tracking-wider text-text-secondary">
+                      <Icon size={13} aria-hidden="true" className="text-accent" />
+                      {label}
+                    </div>
+                    {entries.map((entry, offset) => {
+                      const index = start + offset;
+                      const selected = highlighted === index;
+                      return (
+                        <div
+                          key={"href" in entry.destination ? entry.destination.href : entry.destination.id}
+                          id={`${listId}-${index}`}
+                          role="option"
+                          aria-selected={selected}
+                          onMouseMove={() => setActiveIndex(index)}
+                          onMouseDown={event => event.preventDefault()}
+                          onClick={() => openResult(entry)}
+                          className={`flex min-h-8 cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs ${selected ? "border-accent/30 bg-accent/15" : "border-transparent"}`}
+                        >
+                          <span className="min-w-0 flex-1 truncate font-semibold">{entry.label}</span>
+                          {entry.detail && <span className="max-w-[45%] truncate rounded border border-border/70 bg-bg px-1.5 py-0.5 text-[9px] capitalize text-text-secondary">{entry.detail}</span>}
+                          <ArrowRight size={13} aria-hidden="true" className={`shrink-0 text-accent ${selected ? "" : "invisible"}`} />
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+            {results.length > 0 ? (
+              <div aria-hidden="true" className="flex gap-3 border-t border-border bg-bg px-3 py-2 font-space-mono text-[9px] text-text-secondary">
+                <span>↑ ↓ Navigate</span><span>Enter Open</span><span>Esc Close</span>
+              </div>
+            ) : (
+              <p role="status" className="px-3 py-4 text-xs text-text-secondary">
+                {!directory && !directoryFailed ? "Checking the staff directory…" : "No matches found"}
+              </p>
+            )}
           </div>
         )}
       </div>

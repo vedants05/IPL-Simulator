@@ -27,6 +27,17 @@ export const GAME_OVERVIEW_TABS = {
 
 export type GameOverviewTab = keyof typeof GAME_OVERVIEW_TABS;
 
+export function getPlayerProfileTab(returnTo: string | null): GameOverviewTab | null {
+  const [pathname, search] = (returnTo ?? "/game/overview").split("?", 2);
+  if (pathname === "/game/auction") return null;
+
+  const params = new URLSearchParams(search);
+  const sourceTab = params.get("tab");
+  return sourceTab && Object.hasOwn(GAME_OVERVIEW_TABS, sourceTab)
+    ? sourceTab as GameOverviewTab
+    : pathname.startsWith("/game/teams/") ? "club" : "home";
+}
+
 export const PLAYER_PROFILE_PARAM = "playerProfile";
 export const STAFF_PROFILE_PARAM = "staffProfile";
 

@@ -25,6 +25,7 @@ import {
   type PlayableSkipKind,
   type TossCall,
 } from "@/lib/logic/matchSimulation";
+import { bowlingQuota } from "@/lib/logic/bowlingQuota";
 import type { Player, Team } from "@/lib/types";
 import styles from "./PlayableMatchEngine.module.css";
 
@@ -490,10 +491,14 @@ export default function PlayableMatchEngine({ input, userTeamId, session, onSess
   const inningsOverLimit = inningsNumber === 1
     ? progress.simulation?.conditions.weather.firstInningsOvers ?? 20
     : progress.simulation?.conditions.weather.secondInningsOvers ?? 20;
-  const maxBowlerBalls = Math.ceil(inningsOverLimit / 5) * 6;
+  const ballsByBowler = new Map<string, number>();
+  for (const delivery of visible) {
+    if (delivery.isLegal) ballsByBowler.set(delivery.bowlerId, (ballsByBowler.get(delivery.bowlerId) ?? 0) + 1);
+  }
+  const quota = bowlingQuota(inningsOverLimit, ballsByBowler);
   const bowlerUnavailableReason = (player: Player) => {
     if (player.id === bowlerBeforeSelectionId) return "cannot bowl consecutive overs";
-    if (bowlerFigures(visible, player.id).balls >= maxBowlerBalls) return "quota complete";
+    if (!quota.remaining(player.id)) return "quota complete";
     return "";
   };
   const selectedNextOverBowler = bowlerSelectionKey

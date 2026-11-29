@@ -70,16 +70,18 @@ function stableIndex(value: string, size: number): number {
   return (hash >>> 0) % size;
 }
 
-function noteParagraph(player: Player, notes: Note[]): Array<{ topic: string; text: string; parts: Array<{ text: string; stats?: string[] }> }> {
+function noteParagraph(player: Player, notes: Note[], longestWording = false): Array<{ topic: string; text: string; parts: Array<{ text: string; stats?: string[] }> }> {
   const topics: NoteTopic[] = ["batting", "bowling", "temperament", "fielding"];
   const openings = ["He", "From a scouting view, he", "His game shows that he", "On the field, he"];
   return topics.flatMap((topic) => {
     const related = notes.filter((note) => (note.wording ?? noteWording[note.title])?.topic === topic);
     if (related.length === 0) return [];
-    const opening = openings[stableIndex(`${player.id}:${topic}`, openings.length)];
+    const opening = longestWording ? "From a scouting view, he" : openings[stableIndex(`${player.id}:${topic}`, openings.length)];
     const clauses = related.map((note) => {
       const wording = note.wording ?? noteWording[note.title];
-      return { text: wording.clauses[stableIndex(`${player.id}:${note.title}`, wording.clauses.length)], stats: note.stats };
+      return { text: longestWording
+        ? [...wording.clauses].sort((a, b) => b.length - a.length)[0]
+        : wording.clauses[stableIndex(`${player.id}:${note.title}`, wording.clauses.length)], stats: note.stats };
     });
     const parts = [{ text: `${opening} ` }, ...clauses.flatMap((clause, index) => [
       ...(index ? [{ text: index === clauses.length - 1 ? " and " : ", " }] : []), clause,
@@ -331,11 +333,12 @@ function phaseBand(value: number | undefined): number {
 }
 
 function PhaseRow({ title, values }: { title: string; values: Array<{ label: string; score?: number }> }) {
+  const developerToolsEnabled = useDeveloperToolsEnabled();
   if (values.every(({ score }) => score == null)) return null;
   return <div>
     <div className="mb-1 font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-secondary">{title}</div>
     <div className="grid grid-cols-3 gap-1.5">
-      {values.map(({ label, score }) => <div key={label} className="rounded border border-border/70 bg-bg/70 px-1.5 py-1.5 text-center">
+      {values.map(({ label, score }) => <div key={label} data-developer-tooltip={developerToolsEnabled ? `${title} · ${label}: ${score ?? "Not set"}` : undefined} tabIndex={developerToolsEnabled ? 0 : undefined} className={`rounded border border-border/70 bg-bg/70 px-1.5 py-1.5 text-center ${developerToolsEnabled ? "cursor-help" : ""}`}>
         <div className="font-space-mono text-[8px] font-bold uppercase text-text-primary">{label}</div>
         <div className="mt-1.5 flex justify-center gap-0.5" aria-label={`${label}: ${score == null ? "unassessed" : phaseBand(score) === 3 ? "strong" : phaseBand(score) === 2 ? "steady" : "limited"}`}>
           {[1, 2, 3].map((step) => <span key={step} className={`h-1.5 w-3 rounded-sm ${step <= phaseBand(score) ? "bg-accent" : "bg-border"}`} />)}
@@ -345,7 +348,7 @@ function PhaseRow({ title, values }: { title: string; values: Array<{ label: str
   </div>;
 }
 
-export function ScoutNotesTile({ player }: { player: Player }) {
+export function ScoutNotesTile({ player, longestPreview = false }: { player: Player; longestPreview?: boolean }) {
   const developerToolsEnabled = useDeveloperToolsEnabled();
   const noteAreaRef = useRef<HTMLDivElement>(null);
   const noteTextRef = useRef<HTMLParagraphElement>(null);
@@ -356,9 +359,12 @@ export function ScoutNotesTile({ player }: { player: Player }) {
   const battingPhases = [player.powerplayBatting, player.middleOversBatting, player.deathBatting];
   const bowlingPhases = [player.powerplayBowling, player.middleOversBowling, player.deathBowling];
   const headline = impression(player);
-  const notes = additionalNotes(player);
-  const economy = economyNote(player);
-  const sentences = noteParagraph(player, economy ? notes.slice(0, 4) : notes);
+  const notes = longestPreview
+    ? Object.entries(noteWording).map(([title, wording]) => ({ title, wording, stats: [], score: Math.max(...wording.clauses.map((clause) => clause.length)) }))
+      .sort((a, b) => b.score - a.score).slice(0, 5)
+    : additionalNotes(player);
+  const economy = longestPreview ? undefined : economyNote(player);
+  const sentences = noteParagraph(player, economy ? notes.slice(0, 4) : notes, longestPreview);
   if (economy) sentences.push({ topic: "economy", text: economy, parts: [{ text: economy, stats: [`Bowling economy control: ${player.bowlingEconomyControl}`] }] });
   const paragraphText = sentences.map((sentence) => sentence.text).join(" ");
   useEffect(() => {

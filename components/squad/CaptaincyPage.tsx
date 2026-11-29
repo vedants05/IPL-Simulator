@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { PlayerMinipreviewIcon as PlayerAvatar, usePlayerMinipreview, type MinipreviewFixture } from "@/components/player/PlayerMinipreview";
 import {
   Check,
   Clock3,
@@ -23,10 +24,14 @@ import {
   type TeamLeadership,
 } from "@/lib/logic/captaincy";
 import type { Player, Team } from "@/lib/types";
+import type { InternationalCareerState } from "@/lib/logic/international";
 
 interface CaptaincyPageProps {
   team: Team;
   players: Record<string, Player>;
+  teams: Record<string, Team>;
+  fixtures: MinipreviewFixture[];
+  internationalCareer: InternationalCareerState | null;
   leadership: TeamLeadership;
   gamesPlayed: number;
   activeSeason: number;
@@ -44,12 +49,19 @@ const captaincyTier = (rating: number) => {
 export default function CaptaincyPage({
   team,
   players,
+  teams,
+  fixtures,
+  internationalCareer,
   leadership: savedLeadership,
   gamesPlayed,
   activeSeason,
   onChange,
   onOpenPlayer,
 }: CaptaincyPageProps) {
+  const { preview, openPreview, closePreview, openPlayerProfile } = usePlayerMinipreview({
+    players, teams, fixtures, internationalCareer, season: activeSeason,
+    leadershipByTeam: { [team.id]: savedLeadership }, onOpenPlayer,
+  });
   const [pendingCaptainId, setPendingCaptainId] = useState<string | null>(null);
   const squad = team.squad
     .map((id) => players[id])
@@ -86,6 +98,7 @@ export default function CaptaincyPage({
 
   return (
     <div className="relative flex h-full flex-1 min-h-0 flex-col overflow-hidden border-2 border-border bg-surface">
+      {preview}
       <header className="flex shrink-0 items-center justify-between gap-5 border-b-2 border-border bg-[linear-gradient(110deg,rgba(var(--team-primary-rgb),0.12),transparent_48%)] px-5 py-4">
         <div className="flex min-w-0 items-center gap-3">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--team-primary)] text-[var(--team-accent-text)]">
@@ -122,7 +135,10 @@ export default function CaptaincyPage({
               </div>
               {captain ? (
                 <div className="mt-2">
-                  <button type="button" onClick={() => onOpenPlayer(captain.id)} className="max-w-full text-left text-[17px] font-bold text-text-primary hover:underline">{captain.name}</button>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <PlayerAvatar player={captain} onPreview={openPreview} onLeave={closePreview} onOpenPlayer={openPlayerProfile} />
+                    <button type="button" onClick={() => onOpenPlayer(captain.id)} className="min-w-0 truncate text-left text-[17px] font-bold text-text-primary hover:underline">{captain.name}</button>
+                  </div>
                   <p className="mt-1 font-space-mono text-[10px] font-bold uppercase text-text-secondary">{captain.role} · Captaincy {captain.captaincy ?? 50}</p>
                   <span className={`mt-2 inline-flex items-center gap-1.5 px-2 py-1 font-space-mono text-[9px] font-bold uppercase ${captainChangeGamesRemaining > 0 ? "bg-danger/[0.1] text-danger" : "bg-success/[0.1] text-success"}`}>
                     {captainChangeGamesRemaining > 0 ? <LockKeyhole size={12} /> : <Check size={12} />}
@@ -146,7 +162,10 @@ export default function CaptaincyPage({
               </div>
               {viceCaptain ? (
                 <div className="mt-2">
-                  <button type="button" onClick={() => onOpenPlayer(viceCaptain.id)} className="max-w-full text-left text-[17px] font-bold text-text-primary hover:underline">{viceCaptain.name}</button>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <PlayerAvatar player={viceCaptain} onPreview={openPreview} onLeave={closePreview} onOpenPlayer={openPlayerProfile} />
+                    <button type="button" onClick={() => onOpenPlayer(viceCaptain.id)} className="min-w-0 truncate text-left text-[17px] font-bold text-text-primary hover:underline">{viceCaptain.name}</button>
+                  </div>
                   <p className="mt-1 font-space-mono text-[10px] font-bold uppercase text-text-secondary">{viceCaptain.role} · Captaincy {viceCaptain.captaincy ?? 50}</p>
                   <button type="button" onClick={() => onChange({ ...leadership, viceCaptainId: null })} className="mt-2 font-space-mono text-[9px] font-bold uppercase tracking-wide text-danger hover:underline">Remove appointment</button>
                 </div>
@@ -208,18 +227,16 @@ export default function CaptaincyPage({
                     key={player.id}
                     className={`grid min-h-[4.25rem] grid-cols-[minmax(14rem,1.25fr)_minmax(11rem,0.9fr)_minmax(10rem,0.8fr)_minmax(16rem,1.1fr)] items-center gap-3 border-b border-[#16130f]/10 px-4 py-2.5 transition-colors dark:border-white/10 ${isCaptain ? "bg-accent/[0.08]" : isViceCaptain ? "bg-success/[0.055]" : "hover:bg-black/[0.025] dark:hover:bg-white/[0.025]"}`}
                   >
-                    <button type="button" onClick={() => onOpenPlayer(player.id)} className="flex min-w-0 items-center gap-2 text-left">
-                      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-space-mono text-[10px] font-bold ${isCaptain ? "bg-accent text-[#16130f]" : isViceCaptain ? "bg-success text-white" : "bg-black/[0.055] text-text-secondary dark:bg-white/[0.07]"}`}>
-                        {isCaptain ? "C" : isViceCaptain ? "VC" : player.name.split(" ").slice(0, 2).map((part) => part[0]).join("")}
-                      </span>
-                      <span className="min-w-0">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <PlayerAvatar player={player} onPreview={openPreview} onLeave={closePreview} onOpenPlayer={openPlayerProfile} />
+                      <button type="button" onClick={() => onOpenPlayer(player.id)} className="min-w-0 text-left">
                         <span className="flex items-center gap-1.5">
                           <strong className="truncate text-[13px] text-text-primary hover:underline">{player.name}</strong>
                           {player.nationality === "Overseas" && <span className="shrink-0 rounded-[2px] bg-[#1d55c4] px-1 py-0.5 font-space-mono text-[8px] font-bold leading-none text-white">OS</span>}
                         </span>
                         <small className="mt-0.5 block truncate font-space-mono text-[9px] font-bold uppercase text-text-secondary">{player.role} · Age {player.age}</small>
-                      </span>
-                    </button>
+                      </button>
+                    </div>
 
                     <span className="grid grid-cols-[2.25rem_minmax(0,1fr)] items-center gap-2">
                       <strong className="font-space-mono text-[17px] text-text-primary">{rating}</strong>
@@ -299,12 +316,18 @@ export default function CaptaincyPage({
             <div className="mt-4 grid grid-cols-[1fr_auto_1fr] items-center gap-3">
               <div className="border border-border bg-black/[0.025] p-3 dark:bg-white/[0.025]">
                 <span className="font-space-mono text-[8px] font-bold uppercase text-text-secondary">Outgoing</span>
-                <strong className="mt-1 block truncate text-[13px] text-text-primary">{captain.name}</strong>
+                <div className="mt-1 flex min-w-0 items-center gap-2">
+                  <PlayerAvatar player={captain} onPreview={openPreview} onLeave={closePreview} onOpenPlayer={openPlayerProfile} />
+                  <strong className="truncate text-[13px] text-text-primary">{captain.name}</strong>
+                </div>
               </div>
               <span className="font-space-mono text-[12px] font-bold text-text-secondary">→</span>
               <div className="border border-accent bg-accent/[0.07] p-3">
                 <span className="font-space-mono text-[8px] font-bold uppercase text-accent">Incoming</span>
-                <strong className="mt-1 block truncate text-[13px] text-text-primary">{pendingCaptain.name}</strong>
+                <div className="mt-1 flex min-w-0 items-center gap-2">
+                  <PlayerAvatar player={pendingCaptain} onPreview={openPreview} onLeave={closePreview} onOpenPlayer={openPlayerProfile} />
+                  <strong className="truncate text-[13px] text-text-primary">{pendingCaptain.name}</strong>
+                </div>
               </div>
             </div>
 

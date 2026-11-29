@@ -1,5 +1,15 @@
 /* UI geometry is independent of the selected colour palette.
    Original has no overrides, preserving the existing interface. */
+.modern-layout-slot { display: none; }
+html[data-ui-design="modern"] .modern-layout-slot:not(:empty) { display: flex; align-items: center; }
+html[data-ui-design="modern"] #modern-season-actions-slot .app-season-actions > button {
+  padding: 4px 9px;
+  font-family: var(--font-barlow-condensed), sans-serif;
+  font-size: 14px;
+  line-height: 18px;
+  letter-spacing: .01em;
+}
+
 html:is([data-ui-design="modern"], [data-ui-design="sidebar"]) .app-theme-shell {
   --modern-primary-height: 38px;
   --modern-secondary-height: 36px;

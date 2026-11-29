@@ -38,8 +38,17 @@ const incumbentPlan = ai.buildAiMatchLineups([reluctantIncumbent, keeper, star, 
 assert.equal(incumbentPlan.battingFirst.captainId, captain.id, "an available incumbent captain remains selected despite an old appointment-interest flag");
 const adaptableOpener = { ...flexible, id: "adaptable-opener", currentBatting: 88, isOpener: true };
 const openPriority = ai.buildAiMatchLineups([captain, keeper, star, adaptableOpener, young, finisher, reserve, ...bowlers], { captainId: captain.id });
-assert.ok(openPriority.battingFirst.startingXI.slice(0, 2).includes(adaptableOpener.id), "a stronger flexible opener should not be moved down merely to fit a weaker opener");
-assert.ok(openPriority.battingFirst.startingXI.slice(0, 2).includes(star.id));
+assert.ok(openPriority.battingFirst.startingXI.includes(adaptableOpener.id), "the stronger flexible opener must remain in the XI");
+assert.ok(openPriority.battingFirst.startingXI.includes(star.id), "a flexible opener remains in the XI when an opening-only player improves the team");
+const headStyle = player("head-style", 89, { nationality: "Overseas", isOpener: true, onlyOpensOrBenched: true });
+const abhishekStyle = player("abhishek-style", 93, { isOpener: true, hasBattedAt3: true });
+const kishanStyle = player("kishan-style", 90, { role: "WK-Batsman", isOpener: true, hasBattedAt3: true, wicketkeepingRating: 85 });
+const headSquad = [headStyle, abhishekStyle, kishanStyle, finisher, flexible, reserve, ...bowlers];
+const headPlan = ai.buildAiMatchLineups(headSquad, { useProvisionalCaptain: false }).battingFirst;
+assert.ok(headPlan.startingXI.slice(0, 2).includes(headStyle.id), "an elite opening-only batter should open when a flexible opener can bat at three");
+assert.ok(headPlan.startingXI.slice(0, 2).includes(abhishekStyle.id));
+assert.ok(headPlan.startingXI.indexOf(kishanStyle.id) >= 2, "the flexible keeper should stay in the XI below the openers");
+assert.equal(ai.validateLineupPlan(headPlan, headSquad, "battingFirst"), true);
 const ordered = ai.orderStartingXI([captain, keeper, star, flexible, young, finisher, reserve, ...bowlers.slice(0, 4)], [star, keeper]);
 assert.ok(ordered.findIndex(p => p.id === flexible.id) < ordered.findIndex(p => p.id === finisher.id), "stronger core batter should precede the finisher");
 const bowl = plans.bowlingFirst;
@@ -83,6 +92,10 @@ const { addAiBowlingPlans } = require("../lib/logic/aiBowlingPlans.ts");
 const { createTeamTactics } = require("../lib/logic/teamTactics.ts");
 const matchPlan = { teamId: "test", isUserControlled: false, tactics: createTeamTactics(), battingFirst: { startingXI: fourBowlerPlan.startingXI, impactSubs: [bowlers[3].id], plannedImpactPlayerId: bowlers[3].id, plannedOutgoingPlayerId: finisher.id }, bowlingFirst: { startingXI: plans.bowlingFirst.startingXI, impactSubs: [] } };
 const generated = addAiBowlingPlans(matchPlan, Object.fromEntries(squad.map(p => [p.id, p])));
+const vulnerableOpponent = player("opposition-threat", 85, { currentBatting: 85, paceRating: 20, spinRating: 95 });
+const tailored = addAiBowlingPlans(matchPlan, Object.fromEntries(squad.map(p => [p.id, p])), [vulnerableOpponent]);
+assert.deepEqual(tailored.tactics.matchPlans, generated.tactics.matchPlans, "opponent-specific preferences do not replace general batting or bowling plans");
+assert.ok(tailored.tactics.oppositionTargetBowlers[vulnerableOpponent.id], "a clear matchup can add an opponent-specific bowling preference");
 for (const mode of ["battingFirst", "bowlingFirst"]) {
   const overs = generated.tactics.matchPlans[mode].overs;
   const battingCoverage = generated.tactics.matchPlans[mode].battingCoverage;
@@ -96,6 +109,26 @@ for (const mode of ["battingFirst", "bowlingFirst"]) {
 }
 assert.ok(generated.tactics.matchPlans.battingFirst.overs.some(slot => slot.playerId === bowlers[3].id), "bat-first plan must include projected bowling Impact player");
 assert.equal(matchPlan.tactics.matchPlans, undefined, "generation must not mutate saved tactics");
+{
+  const { appointAiTeamLeadership } = require("../lib/logic/aiLeadership.ts");
+  const { reconcileCaptaincyDevelopment } = require("../lib/logic/captaincyDevelopment.ts");
+  const { initializePlayerCareerState } = require("../lib/logic/careerLifecycle.ts");
+  const common = plans.battingFirst.startingXI.filter(id => plans.bowlingFirst.startingXI.includes(id));
+  const emergingId = common.find(id => squad.find(p => p.id === id).currentBatting >= 82);
+  assert.ok(emergingId);
+  const candidates = squad.map(p => {
+    if (p.id !== emergingId) return { ...p, captaincy: 60 };
+    const experienced = { ...p, captaincy: 50, iplStats: { ...p.iplStats, matches: 100 } };
+    return reconcileCaptaincyDevelopment({ ...experienced,
+      careerState: { ...initializePlayerCareerState(experienced, 2030), captaincyAptitude: 1 } });
+  });
+  const team = { id: "test", squad: candidates.map(p => p.id), retainedPlayers: [] };
+  assert.equal(appointAiTeamLeadership(team, candidates, 2031).captainId, emergingId,
+    "An experienced non-captain can become the best AI captain candidate");
+  const incumbent = common.find(id => id !== emergingId);
+  assert.equal(appointAiTeamLeadership({ ...team, captainContinuityId: incumbent }, candidates, 2031).captainId, incumbent,
+    "The new ratings do not remove established captain continuity");
+}
 const { tailorAiBattingMindset } = require("../lib/logic/aiBowlingPlans.ts");
 const veryAggressive = player("very-aggressive", 80, { battingAggression: 99, middleOversBatting: 49 });
 for (const phase of ["powerplay", "earlyMiddle", "lateMiddle", "death"]) assert.equal(tailorAiBattingMindset(veryAggressive, phase, "steady", createTeamTactics()), "all-out", "extreme aggression should take precedence over a weak phase rating");
@@ -157,12 +190,13 @@ assert.ok(pitchCondition(baselinePitch, preparedOnce, "2028-04-03").sliders.mois
 assert.ok(pitchCondition(baselinePitch, preparedOnce, "2028-04-03").sliders.compaction > pitchCondition(baselinePitch, preparedOnce, "2028-04-01").sliders.compaction);
 assert.ok(pitchCondition(baselinePitch, { rolling: 2, watering: 1, cutting: 1 }).sliders.compaction > pitchCondition(baselinePitch).sliders.compaction, "old preparations retain their effects");
 assert.equal(baselinePitch.expectedFirstInningsScore.min, 170, "preparation must not mutate the original pitch");
-const floaterXI = Array.from({ length: 11 }, (_, i) => player(`floater-${i}`, 70, { canFloat: i === 5, spinRating: 85, paceRating: 60 }));
+const floaterXI = Array.from({ length: 11 }, (_, i) => player(`floater-${i}`, i === 5 ? 85 : 70, { canFloat: i === 5, spinRating: 85, paceRating: 60, battingAggression: i === 5 ? 85 : 60, deathBatting: i === 5 ? 85 : 50 }));
 const floaterRules = generateAiFloaterRules(floaterXI);
 assert.equal(floaterRules.length, 1);
 assert.equal(floaterRules[0].playerId, floaterXI[5].id);
-assert.equal(floaterRules[0].trigger, "spin");
-assert.equal(chooseFloater(floaterRules, floaterXI.map(p => p.id), 3, floaterXI.map(p => p.id), 48, 20, "spin", undefined, 2), floaterXI[5].id);
+assert.equal(floaterRules[0].kind, "finisher");
+assert.equal(floaterRules[0].preferredBowling, "spin");
+assert.equal(chooseFloater(floaterRules, floaterXI.map(p => p.id), 3, floaterXI.map(p => p.id), 84, 20, "spin", undefined, 2, { players: Object.fromEntries(floaterXI.map(p => [p.id, p])), recentWickets: 0 }), floaterXI[5].id);
 assert.equal(generateAiFloaterRules(floaterXI.map(p => ({ ...p, canFloat: undefined }))).length, 0, "unassessed players are never automatically selected");
 assert.equal(generateAiFloaterRules(floaterXI.map(p => ({ ...p, canFloat: false }))).length, 0, "players marked unsuitable are never automatically selected");
 assert.equal(generateAiFloaterRules(floaterXI.map(p => ({ ...p, onlyOpensOrBenched: p.canFloat }))).length, 0, "opening-only batters cannot be promoted from the middle order");

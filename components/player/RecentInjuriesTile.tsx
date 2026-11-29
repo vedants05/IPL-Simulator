@@ -29,18 +29,18 @@ function daysOut(injury: PlayerInjury): number {
   return Number.isFinite(start) && Number.isFinite(end) ? Math.max(1, Math.round((end - start) / DAY_MS)) : 0;
 }
 
-export function RecentInjuriesTile({ playerId, currentDate }: { playerId: string; currentDate: string }) {
+export function RecentInjuriesTile({ playerId, currentDate, previewInjuries }: { playerId: string; currentDate: string; previewInjuries?: PlayerInjury[] }) {
   const activeInjury = useGameStore((state) => state.activeInjuries[playerId]);
   const injuryHistory = useGameStore((state) => state.injuryHistory);
   const injuries = useMemo(() => {
     const cutoff = Date.parse(`${currentDate}T00:00:00Z`) - 365 * DAY_MS;
     const unique = new Map<string, PlayerInjury>();
-    for (const injury of injuryHistory) {
+    for (const injury of previewInjuries ?? injuryHistory) {
       if (injury.playerId === playerId && Date.parse(`${injury.startedOn}T00:00:00Z`) >= cutoff) unique.set(injury.id, injury);
     }
     if (activeInjury) unique.set(activeInjury.id, activeInjury);
     return Array.from(unique.values()).sort((a, b) => b.startedOn.localeCompare(a.startedOn)).slice(0, 3);
-  }, [activeInjury, currentDate, injuryHistory, playerId]);
+  }, [activeInjury, currentDate, injuryHistory, playerId, previewInjuries]);
 
   return (
     <section className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded border border-border bg-bg p-2.5" aria-label="Recent injuries">

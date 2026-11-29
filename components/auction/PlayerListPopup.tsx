@@ -1,13 +1,16 @@
 "use client";
+import { MatchAvailabilityMarker } from "@/components/shared/MatchAvailabilityMarker";
+
 import { useEffect, useState } from "react";
 import { Target, X } from "lucide-react";
 import { useGameStore } from "@/lib/store/gameStore";
 import { useShallow } from "zustand/react/shallow";
 import { AuctionTargetPriority, Player } from "@/lib/types";
 import { getMaxAuctionTargets, canTeamAffordBid, canTeamBidOnPlayer } from "@/lib/logic/auctionRules";
+import { getIplAvailability, iplAvailabilityWindow } from "@/lib/logic/matchAvailability";
 import PlayerCard from "./PlayerCard";
 
-type PopupType = "sold" | "unsold" | "left";
+type PopupType = "sold" | "unsold" | "left" | "unavailable";
 
 function crore(lakhs: number) {
   return `₹${(lakhs / 100).toFixed(2)} Cr`;
@@ -54,6 +57,11 @@ function PlayerRow({
   const players = useGameStore((state) => state.players);
   const userTeam = useGameStore((state) => state.teams[state.userTeamId]);
   const auctionTargets = useGameStore((state) => state.auctionTargets);
+  const availabilitySeason = useGameStore(state => state.auction?.season ?? state.currentSeason);
+  const availabilityPeriods = useGameStore(state => state.availabilityPeriods);
+  const withdrawal = type === "unavailable"
+    ? getIplAvailability(player.id, availabilitySeason, undefined, availabilityPeriods)
+    : undefined;
   const [isOpen, setIsOpen] = useState(false);
   const [showTargetEditor, setShowTargetEditor] = useState(false);
   const [maxBidCrore, setMaxBidCrore] = useState(
@@ -95,6 +103,7 @@ function PlayerRow({
               <span className="truncate font-barlow text-[13px] font-semibold text-text-primary">
                 {player.name}
               </span>
+              <MatchAvailabilityMarker playerId={player.id} season={availabilitySeason} auction details={isOpen && !withdrawal} />
               {type === "left" && isPlannerShortlisted && (
                 <span
                   className="shrink-0 rounded-[2px] border px-1.5 py-0.5 font-space-mono text-[7px] font-bold tracking-[.08em]"
@@ -124,6 +133,13 @@ function PlayerRow({
           </div>
         </div>
 
+        {withdrawal && (
+          <div className="ml-3 w-[55%] min-w-0 shrink-0 break-words border-l border-border/40 pl-3 text-left font-barlow text-xs leading-snug text-text-primary">
+            <div className="font-bold">{withdrawal.reason}</div>
+            {withdrawal.detail && <div>{withdrawal.detail}</div>}
+            <div className="mt-0.5 text-[11px] text-text-secondary">{iplAvailabilityWindow(withdrawal)}</div>
+          </div>
+        )}
         <div className="flex items-center gap-3 shrink-0 ml-4">
           {type === "left" && (
             <button
@@ -169,14 +185,14 @@ function PlayerRow({
               <span className="font-space-mono text-[9px] text-text-secondary font-bold">{buyerTeamName}</span>
             </div>
           )}
-          <span
+          {type !== "unavailable" && <span
             className="font-barlow-condensed font-bold text-[14px]"
             style={{ color: type === "sold" ? "#1f9d57" : type === "unsold" ? "#d6492f" : "var(--ink)" }}
           >
             {type === "sold" && soldPrice != null
               ? crore(soldPrice)
               : crore(player.basePrice)}
-          </span>
+          </span>}
           <span className="font-space-mono text-[9px] text-text-secondary shrink-0">
             {isOpen ? "▲" : "▼"}
           </span>
@@ -288,9 +304,11 @@ function PlayerRow({
 export default function PlayerListPopup({
   type,
   onClose,
+  unavailablePlayerIds = [],
 }: {
   type: PopupType;
   onClose: () => void;
+  unavailablePlayerIds?: string[];
 }) {
   const { auction, players, teams, userTeamId, playerShortlist, auctionTargets, auctionTargetPriorities, setAuctionTarget, removeAuctionTarget } = useGameStore(useShallow((state) => ({
     auction: state.auction, players: state.players, teams: state.teams, userTeamId: state.userTeamId,
@@ -311,6 +329,8 @@ export default function PlayerListPopup({
       ? auction.soldPlayerIds
       : type === "unsold"
       ? auction.unsoldPlayerIds
+      : type === "unavailable"
+      ? unavailablePlayerIds
       : auction.allPlayerIds.filter(
           (id) =>
             !auction.soldPlayerIds.includes(id) &&
@@ -333,6 +353,7 @@ export default function PlayerListPopup({
     sold: "SOLD PLAYERS",
     unsold: "UNSOLD PLAYERS",
     left: "UPCOMING PLAYERS",
+    unavailable: "UNAVAILABLE PLAYERS",
   };
 
   return (
@@ -344,7 +365,7 @@ export default function PlayerListPopup({
       <div
         className="w-full flex flex-col rounded-[8px] overflow-hidden shadow-2xl transition-colors duration-200 bg-surface"
         style={{
-          maxWidth: "680px",
+          maxWidth: type === "unavailable" ? "820px" : "680px",
           border: "2px solid var(--ink)",
           maxHeight: "calc(var(--app-viewport-height) - 80px)",
         }}

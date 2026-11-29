@@ -167,6 +167,17 @@ export interface StaffNewsEvent {
   sourceTeamId?: string | null;
   staffId: string | null;
   publishedOn: string;
+  appointmentContext?: {
+    endSeason: number | null;
+    internal: boolean;
+    supportStaff?: { name: string; roles: string[] }[];
+    additionalRoles?: string[];
+  };
+  dismissalContext?: {
+    startSeason: number | null;
+    endSeason: number | null;
+    candidates: string[];
+  };
 }
 
 export const emptyCareerStaffState = (): CareerStaffState => ({
@@ -674,10 +685,29 @@ export function releaseCareerStaff(
     ...financesByTeam[previousTeamId],
     compensationPaid: (financesByTeam[previousTeamId]?.compensationPaid ?? 0) + compensation,
   };
+  const dismissal: StaffNewsEvent | undefined = reason === "club_sacked" && previousTeamId && contract.roles.includes("head_coach")
+    ? {
+      id: `staff-news:head-sacked:${previousTeamId}:${effectiveOn}:${staffId}`,
+      kind: "head_coach_sacked",
+      teamId: previousTeamId,
+      staffId,
+      publishedOn: effectiveOn,
+      dismissalContext: {
+        startSeason: contract.startSeason,
+        endSeason: contract.endSeason,
+        candidates: Object.values(state.contracts)
+          .filter(candidate => candidate.status === "free_agent" && (candidate.roleRatings.head_coach ?? 0) >= 75)
+          .sort((a, b) => b.roleRatings.head_coach - a.roleRatings.head_coach
+            || b.reputation - a.reputation || a.staffId.localeCompare(b.staffId))
+          .slice(0, 3).map(candidate => candidate.fullName),
+      },
+    }
+    : undefined;
   return {
     ...state,
     contracts: nextContracts,
     financesByTeam,
+    newsEvents: dismissal ? [...state.newsEvents, dismissal] : state.newsEvents,
     employmentHistory: [...state.employmentHistory, {
       id: `${staffId}:${season}:${reason}:${state.employmentHistory.length}`,
       staffId,

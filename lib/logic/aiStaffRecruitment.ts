@@ -2,6 +2,8 @@ import { addDaysToDateKey } from "./careerCalendar";
 import {
   AI_CORE_STAFF_ROLES,
   ensureAIStaffBudgets,
+  hasBetterHeadCoachOnMarket,
+  delegatedHeadCoachSalaryLimit,
   getAITeamStaffRoleTargets,
   isEligibleForAIRole,
 } from "./aiStaffMarket";
@@ -72,6 +74,9 @@ export function reconcileAIMidseasonRecruitment(input: {
   let state = ensureAIStaffBudgets(normalizeCareerStaffState(input.state), aiTeams);
   let searches = [...state.recruitmentSearches];
   let newsEvents = [...state.newsEvents];
+  const appointmentSupport = (teamId: string, staffId: string) => Object.values(state.contracts)
+    .filter(member => member.teamId === teamId && member.staffId !== staffId && member.status === "contracted")
+    .map(member => ({ name: member.fullName, roles: member.roles }));
   let searchesStarted = 0;
   let appointments = 0;
   let retries = 0;
@@ -95,7 +100,9 @@ export function reconcileAIMidseasonRecruitment(input: {
         .filter((candidate) => candidate.rating >= (role === "head_coach" ? 75 : 80))
         .filter((candidate) => isEligibleForAIRole(candidate.contract, role, candidate.rating))
         .sort((left, right) => right.rating - left.rating || left.contract.staffId.localeCompare(right.contract.staffId))[0];
-      if (internal) {
+      if (internal && !(input.delegateUserTeam && teamId === input.userTeamId && role === "head_coach"
+        && hasBetterHeadCoachOnMarket(state, teamId, internal.rating, input.currentSeason, input.currentSeason)
+        && (activeIndex < 0 || searches[activeIndex].attempts === 1))) {
         const roles = role === "head_coach" ? [role] : [...internal.contract.roles, role];
         const primaryRole = role === "head_coach" ? role : internal.contract.primaryRole;
         const annualSalary = calculateStaffSalaryDemand({
@@ -112,7 +119,9 @@ export function reconcileAIMidseasonRecruitment(input: {
           incumbentRenewal: true,
           currentRoleCount: internal.contract.roles.length,
         });
-        const next = renewCareerStaffContract(state, {
+        const withinBudget = !input.delegateUserTeam || teamId !== input.userTeamId || role !== "head_coach"
+          || annualSalary <= delegatedHeadCoachSalaryLimit(state, teamId, internal.contract, roles, input.currentSeason);
+        const next = withinBudget ? renewCareerStaffContract(state, {
           staffId: internal.contract.staffId,
           endSeason: internal.contract.endSeason,
           annualSalary,
@@ -120,7 +129,7 @@ export function reconcileAIMidseasonRecruitment(input: {
           effectiveOn: input.currentDate,
           roles,
           primaryRole,
-        });
+        }) : state;
         if (next !== state) {
           state = next;
           if (activeIndex >= 0) searches[activeIndex] = { ...searches[activeIndex], status: "cancelled" };
@@ -130,6 +139,10 @@ export function reconcileAIMidseasonRecruitment(input: {
             teamId,
             staffId: internal.contract.staffId,
             publishedOn: input.currentDate,
+            appointmentContext: {
+              endSeason: internal.contract.endSeason, internal: true,
+              supportStaff: appointmentSupport(teamId, internal.contract.staffId),
+            },
           });
           return;
         }
@@ -169,6 +182,9 @@ export function reconcileAIMidseasonRecruitment(input: {
 
   searches.forEach((search, index) => {
     if (search.status !== "active" || search.decisionOn > input.currentDate) return;
+    if (input.delegateUserTeam && search.teamId === input.userTeamId && search.role !== "head_coach"
+      && searches.some(other => other.teamId === search.teamId && other.role === "head_coach"
+        && other.status === "active" && other.attempts === 1)) return;
     const alreadyFilled = Object.values(state.contracts).some((contract) => (
       contract.status === "contracted" && contract.teamId === search.teamId && contract.roles.includes(search.role)
     ));
@@ -233,6 +249,8 @@ export function reconcileAIMidseasonRecruitment(input: {
         currentPrimaryRole: candidate.contract.primaryRole,
         offeredPrimaryRole: search.role,
       });
+      if (input.delegateUserTeam && search.teamId === input.userTeamId && search.role === "head_coach"
+        && annualSalary > delegatedHeadCoachSalaryLimit(state, search.teamId, candidate.contract, offeredRoles, input.currentSeason)) continue;
       if (candidate.contract.status === "contracted") {
         const remainingContractSeasons = candidate.contract.endSeason == null
           ? 1 : Math.max(0, candidate.contract.endSeason - input.currentSeason + 1);
@@ -304,6 +322,11 @@ export function reconcileAIMidseasonRecruitment(input: {
         teamId: search.teamId,
         staffId: appointed.staffId,
         publishedOn: input.currentDate,
+        appointmentContext: {
+          endSeason: appointed.endSeason, internal: false,
+          supportStaff: appointmentSupport(search.teamId, appointed.staffId),
+          additionalRoles: appointed.roles.filter(role => role !== "head_coach"),
+        },
       };
       newsEvents.push(event);
     }

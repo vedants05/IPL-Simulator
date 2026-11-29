@@ -30,3 +30,9 @@ export function formatDisplayDateTime(value: string | Date | null | undefined): 
 export function formatDateKeysInText(value: string): string {
   return value.replace(/\b\d{4}-\d{2}-\d{2}\b/g, (dateKey) => formatDisplayDate(dateKey));
 }
+
+export function formatLongDatesInText(text: string): string {
+  return text.replace(/\b(?:(\d{4})-(\d{2})-(\d{2})|(\d{2})-(\d{2})-(\d{4}))\b/g,
+    (value, isoYear, isoMonth, isoDay, day, month, year) =>
+      formatLongDisplayDate(new Date(`${isoYear ?? year}-${isoMonth ?? month}-${isoDay ?? day}T12:00:00`)) || value);
+}

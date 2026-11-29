@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type DragEvent } from "react";
+import { useMemo, useState, type DragEvent, type ReactNode } from "react";
 import { useGameStore } from "@/lib/store/gameStore";
 import {
   Check,
@@ -30,6 +30,8 @@ import {
   type AutomaticLineupSelection,
 } from "@/lib/logic/automaticLineupBuilder";
 import { type PlayerInjury } from "@/lib/logic/injuries";
+import { isPlayerUnavailableForIpl } from "@/lib/logic/matchAvailability";
+import { MatchAvailabilityMarker } from "@/components/shared/MatchAvailabilityMarker";
 import { InjuryStatusMarker } from "./InjuryStatusMarker";
 import type { Player, Team } from "@/lib/types";
 
@@ -49,6 +51,8 @@ interface TacticsLineupBuilderProps {
   captainId?: string | null;
   viceCaptainId?: string | null;
   activeInjuries?: Record<string, PlayerInjury>;
+  availabilitySeason: number;
+  availabilityDate: string;
   onChangePlan: (plan: LineupPlan, lineup: string[], impactSubs: string[]) => void;
   onChangeBothPlans: (
     battingFirstXI: string[],
@@ -71,6 +75,7 @@ interface TacticsLineupBuilderProps {
     entryPosition: number | null,
   ) => void;
   onOpenPlayer: (playerId: string) => void;
+  renderPlayerMinipreview: (player: Player) => ReactNode;
 }
 
 type DragSource = "pool" | "lineup" | "impact";
@@ -135,11 +140,15 @@ export default function TacticsLineupBuilder({
   captainId,
   viceCaptainId,
   activeInjuries = {},
+  availabilitySeason,
+  availabilityDate,
   onChangePlan,
   onChangeBothPlans,
   onChangeImpactStrategy,
   onOpenPlayer,
+  renderPlayerMinipreview,
 }: TacticsLineupBuilderProps) {
+  const availabilityPeriods = useGameStore(state => state.availabilityPeriods);
   const [activePlan, setActivePlan] = useState<LineupPlan>("battingFirst");
   const [draggedPlayer, setDraggedPlayer] = useState<DraggedPlayer | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
@@ -162,10 +171,10 @@ export default function TacticsLineupBuilder({
     [players, team.squad],
   );
   const selectableSquad = useMemo(
-    () => squad.filter((player) => activeInjuries[player.id]?.category !== "major"),
-    [activeInjuries, squad],
+    () => squad.filter((player) => !isPlayerUnavailableForIpl(activeInjuries, player.id, availabilitySeason, availabilityDate, availabilityPeriods)),
+    [activeInjuries, availabilityDate, availabilityPeriods, availabilitySeason, squad],
   );
-  const candidates = useMemo(() => squad.map(playerToLineupCandidate), [squad]);
+  const candidates = useMemo(() => selectableSquad.map(playerToLineupCandidate), [selectableSquad]);
   const playerById = useMemo(() => new Map(squad.map((player) => [player.id, player])), [squad]);
   const activeXI = activePlan === "battingFirst" ? battingFirstXI : bowlingFirstXI;
   const otherXI = activePlan === "battingFirst" ? bowlingFirstXI : battingFirstXI;
@@ -206,7 +215,7 @@ export default function TacticsLineupBuilder({
   const setActivePlanState = (lineup: string[], impactSubs: string[]) => onChangePlan(activePlan, lineup, impactSubs);
 
   const beginPlayerDrag = (event: DragEvent<HTMLDivElement>, playerId: string, source: DragSource) => {
-    if (source === "pool" && activeInjuries[playerId]?.category === "major") {
+    if (source === "pool" && isPlayerUnavailableForIpl(activeInjuries, playerId, availabilitySeason, availabilityDate, availabilityPeriods)) {
       event.preventDefault();
       return;
     }
@@ -284,7 +293,7 @@ export default function TacticsLineupBuilder({
   const partTimeKeepers = activePlayers.filter((player) => player.isPartTimeWk);
 
   const handleQuickSubIntoXI = (player: Player) => {
-    if (activeXI.includes(player.id) || activeInjuries[player.id]?.category === "major") return;
+    if (activeXI.includes(player.id) || isPlayerUnavailableForIpl(activeInjuries, player.id, availabilitySeason, availabilityDate, availabilityPeriods)) return;
     const targetPos = activeXI.length < 11 ? activeXI.length : 10;
     const next = dropPlayerIntoLineup(activeXI, activeImpactSubs, player.id, targetPos, "swap");
     setActivePlanState(next.lineup, next.impactSubs);
@@ -342,7 +351,7 @@ export default function TacticsLineupBuilder({
               const isImpact = activeImpactSubs.includes(player.id);
               const keeper = keeperLabel(player, activePlayers);
               const injury = activeInjuries[player.id];
-              const isUnavailable = injury?.category === "major";
+              const isUnavailable = isPlayerUnavailableForIpl(activeInjuries, player.id, availabilitySeason, availabilityDate, availabilityPeriods);
               return (
                 <div
                   key={player.id}
@@ -360,10 +369,13 @@ export default function TacticsLineupBuilder({
                   }`}
                 >
                   <GripVertical size={16} className="text-text-secondary/55" />
-                  <button type="button" onClick={() => onOpenPlayer(player.id)} className="min-w-0 text-left">
-                    <span className="flex min-h-4 items-center gap-1.5 leading-none"><span className="truncate text-[14px] font-bold leading-none text-text-primary hover:underline">{player.name}</span>{player.nationality === "Overseas" && <OverseasMarker />}<InjuryStatusMarker injury={injury} />{keeper && <span className={`inline-flex items-center px-1.5 py-0.5 font-space-mono text-[10px] font-bold leading-none ${keeper === "PT WK" ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-success/15 text-success"}`}>{keeper}</span>}</span>
+                  <div className="min-w-0 text-left">
+                    <span className="flex min-h-4 items-center gap-1.5 leading-none text-[14px]">
+                      {renderPlayerMinipreview(player)}
+                      <button type="button" onClick={() => onOpenPlayer(player.id)} className="min-w-0 text-left truncate text-[14px] font-bold leading-none text-text-primary hover:underline">{player.name}</button>
+                      {player.nationality === "Overseas" && <OverseasMarker />}<InjuryStatusMarker injury={injury} /><MatchAvailabilityMarker playerId={player.id} season={availabilitySeason} date={availabilityDate} />{keeper && <span className={`inline-flex items-center px-1.5 py-0.5 font-space-mono text-[10px] font-bold leading-none ${keeper === "PT WK" ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-success/15 text-success"}`}>{keeper}</span>}</span>
                     <span className="mt-0.5 block font-space-mono text-[12px] font-bold uppercase text-text-secondary">{roleLabel(player.role)}</span>
-                  </button>
+                  </div>
                   <span className="text-center font-space-mono text-[13px] font-bold text-text-primary" title="Batting rating">{player.currentBatting}</span>
                   <span className="text-center font-space-mono text-[13px] font-bold text-text-primary" title="Bowling rating">{player.currentBowling}</span>
                   <div className="flex flex-col items-center justify-center gap-1 min-w-0">
@@ -413,7 +425,6 @@ export default function TacticsLineupBuilder({
                     completePlayerDrop(index, placement);
                   }}
                   onDragEnd={finishPlayerDrag}
-                  title="Drop in the centre to swap positions, or on the top/bottom edge to insert"
                   className={`relative grid min-h-0 cursor-grab grid-cols-[1.5rem_2.25rem_minmax(8rem,1fr)] items-center gap-2 overflow-visible border bg-surface px-2.5 shadow-sm transition-[border-color,background-color,opacity,box-shadow] active:cursor-grabbing ${
                     preview?.placement === "swap"
                       ? "border-accent bg-accent/[0.09] ring-2 ring-inset ring-accent"
@@ -442,10 +453,13 @@ export default function TacticsLineupBuilder({
                   <span className="flex h-[min(2rem,calc(100%_-_0.25rem))] aspect-square shrink-0 items-center justify-center self-center rounded-full bg-black/[0.05] font-anton text-[16px] leading-none text-text-primary dark:bg-white/[0.06]">
                     {index + 1}
                   </span>
-                  <button type="button" onClick={() => onOpenPlayer(player.id)} className="flex h-full min-h-0 min-w-0 flex-col justify-center self-center overflow-visible text-left">
-                    <span className="flex min-h-4 items-center gap-1.5 leading-none"><span className="truncate text-[14px] font-bold leading-none text-text-primary hover:underline">{player.name}</span>{player.nationality === "Overseas" && <OverseasMarker />}<InjuryStatusMarker injury={injury} />{keeper && <span className={`inline-flex items-center px-1.5 py-0.5 font-space-mono text-[10px] font-bold leading-none ${keeper === "PT WK" ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-success/15 text-success"}`}>{keeper}</span>}</span>
+                  <div className="flex h-full min-h-0 min-w-0 flex-col justify-center self-center overflow-visible text-left">
+                    <span className="flex min-h-4 items-center gap-1.5 leading-none text-[14px]">
+                      {renderPlayerMinipreview(player)}
+                      <button type="button" onClick={() => onOpenPlayer(player.id)} className="min-w-0 text-left truncate text-[14px] font-bold leading-none text-text-primary hover:underline">{player.name}</button>
+                      {player.nationality === "Overseas" && <OverseasMarker />}<InjuryStatusMarker injury={injury} /><MatchAvailabilityMarker playerId={player.id} season={availabilitySeason} date={availabilityDate} />{keeper && <span className={`inline-flex items-center px-1.5 py-0.5 font-space-mono text-[10px] font-bold leading-none ${keeper === "PT WK" ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-success/15 text-success"}`}>{keeper}</span>}</span>
                     <span className="mt-1 block truncate font-space-mono text-[10px] font-bold uppercase leading-none text-text-secondary [@media(max-height:650px)]:hidden">{roleLabel(player.role)}{player.isOpener ? " · Opener" : ""} · BAT {player.currentBatting} · BOWL {player.currentBowling}</span>
-                  </button>
+                  </div>
                 </div>
               ) : (
                 <div
@@ -515,8 +529,15 @@ export default function TacticsLineupBuilder({
                     )}
                     <GripVertical size={14} className="shrink-0 text-text-secondary/55 [@media(max-height:650px)]:hidden" />
                     <span className={`flex h-[min(1.5rem,calc(100%_-_0.125rem))] aspect-square shrink-0 items-center justify-center rounded-full font-anton text-[12px] leading-none [@media(max-height:650px)]:text-[10px] ${isPlayerIneligibleOS ? "bg-red-500 text-white" : "bg-accent text-[#16130f]"}`}>{index + 1}</span>
-                    <button type="button" onClick={() => onOpenPlayer(player.id)} className="flex h-full min-h-0 min-w-0 flex-1 flex-col justify-center overflow-visible text-left"><span className="flex items-center gap-1 text-[13px] font-bold leading-none text-text-primary"><span className="truncate hover:underline">{player.name}</span>{player.nationality === "Overseas" && <OverseasMarker />}</span><span className="mt-0.5 font-space-mono text-[9px] font-bold uppercase leading-none text-text-primary/75 [@media(max-height:800px)]:hidden">{roleLabel(player.role)}{keeper ? ` · ${keeper}` : ""}</span></button>
-                    <InjuryStatusMarker injury={injury} />
+                    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col justify-center overflow-visible text-left">
+                      <span className="flex items-center gap-1 text-[13px] font-bold leading-none text-text-primary">
+                        {renderPlayerMinipreview(player)}
+                        <button type="button" onClick={() => onOpenPlayer(player.id)} className="min-w-0 truncate text-left hover:underline">{player.name}</button>
+                        {player.nationality === "Overseas" && <OverseasMarker />}
+                      </span>
+                      <span className="mt-0.5 font-space-mono text-[9px] font-bold uppercase leading-none text-text-primary/75 [@media(max-height:800px)]:hidden">{roleLabel(player.role)}{keeper ? ` · ${keeper}` : ""}</span>
+                    </div>
+                    <InjuryStatusMarker injury={injury} /><MatchAvailabilityMarker playerId={player.id} season={availabilitySeason} date={availabilityDate} />
                     {isPlayerIneligibleOS && (
                       <span className="shrink-0 rounded border border-red-500/30 bg-red-500/15 px-1.5 py-0.5 font-space-mono text-[7px] font-bold text-red-600 dark:text-red-400" title={`Starting XI already has ${maxOverseasInXI} Overseas players; this player cannot be subbed in`}>
                         Ineligible (4 OS)

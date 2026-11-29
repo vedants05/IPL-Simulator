@@ -1,8 +1,27 @@
+import { isIplAuctionWithdrawn, type AvailabilityPeriod } from "./matchAvailability";
+import { calculateInjuryAbsenceShares, type PlayerInjury } from "./injuries";
 import type { Player, Team } from "@/lib/types";
 import { getTopSevenBattingPositions } from "./playerBattingPositions";
 import { worldRules } from "./worldRules";
+import { OPENING_MINI_CAP, OPENING_MINI_SEASON, OPENING_RETENTIONS } from "../data/openingRetentionLists";
 
-export const getMiniAuctionPurseLakhs = () => worldRules().miniAuctionPurseLakhs;
+export function hasOfficialOpeningRetentions(team: Team, season: number): boolean {
+  return season === OPENING_MINI_SEASON && team.openingRetentionDeduction !== undefined;
+}
+
+export function getMiniAuctionPurseLakhs(team?: Team, season?: number): number {
+  return team && season !== undefined && hasOfficialOpeningRetentions(team, season)
+    ? OPENING_MINI_CAP : worldRules().miniAuctionPurseLakhs;
+}
+
+export function getMiniRetentionDeduction(team: Team, season: number): number {
+  return hasOfficialOpeningRetentions(team, season) ? team.openingRetentionDeduction ?? 0 : 0;
+}
+
+export function getOfficialMiniAuctionKeeps(team: Team, season: number): string[] | undefined {
+  if (!hasOfficialOpeningRetentions(team, season)) return undefined;
+  return OPENING_RETENTIONS[team.id]?.kept.map(([id]) => id);
+}
 
 export interface MiniRetentionValidation {
   valid: boolean;
@@ -40,6 +59,7 @@ interface SeasonPerformance {
   balls: number;
   wickets: number;
   oversBowled: number;
+  runsConceded?: number;
 }
 
 interface RoleCategory {
@@ -115,8 +135,9 @@ export function validateMiniAuctionRetentions(input: { team: Team; keptIds: stri
   if (overseasCount > maximumOverseas) errors.push(`Kept squad exceeds the ${maximumOverseas}-player overseas limit.`);
 
   const totalSalary = calculateMiniAuctionKeptSalary(uniqueIds, team.id, players, season);
-  if (totalSalary > getMiniAuctionPurseLakhs()) errors.push("Kept-player salaries exceed the mini-auction purse.");
-  return { valid: errors.length === 0, totalSalary, remainingPurse: Math.max(0, getMiniAuctionPurseLakhs() - totalSalary), errors };
+  const remainingPurse = getMiniAuctionPurseLakhs(team, season) - getMiniRetentionDeduction(team, season) - totalSalary;
+  if (remainingPurse < 0) errors.push("Kept-player salaries and retention deductions exceed the mini-auction purse.");
+  return { valid: errors.length === 0, totalSalary, remainingPurse: Math.max(0, remainingPurse), errors };
 }
 
 function abilityAdjustment(rating: number): number {
@@ -179,9 +200,10 @@ function seasonPerformances(player: Player, auctionSeason: number): SeasonPerfor
       balls: entry.seasonStats.balls ?? 0,
       wickets: entry.seasonStats.wickets ?? 0,
       oversBowled: entry.seasonStats.oversBowled ?? 0,
+      runsConceded: entry.seasonStats.runsConceded,
     }];
   });
-  const bySeason = new Map(fromHistory.map((performance) => [performance.season, performance]));
+  const bySeason = new Map<number, SeasonPerformance>(fromHistory.map((performance) => [performance.season, performance]));
   const fallbackSeason = player.careerState?.lastDevelopmentSeason;
   if (fallbackSeason && fallbackSeason < auctionSeason && !bySeason.has(fallbackSeason)) {
     bySeason.set(fallbackSeason, {
@@ -389,20 +411,101 @@ export function enforceMiniAuctionRetentionLimits(
 
   while (
     ranked.length > 0
-    && calculateMiniAuctionKeptSalary(ranked.map(({ player }) => player.id), team.id, players, season) > getMiniAuctionPurseLakhs()
+    && calculateMiniAuctionKeptSalary(ranked.map(({ player }) => player.id), team.id, players, season)
+      > getMiniAuctionPurseLakhs(team, season) - getMiniRetentionDeduction(team, season)
   ) releaseLowest(() => true);
 
   return ranked.map(({ player }) => player.id);
 }
 
-export function selectAIMiniAuctionKeeps(team: Team, players: Record<string, Player>, season: number): string[] {
-  const candidates = team.squad.map((playerId) => players[playerId]).filter((player): player is Player => Boolean(player && player.currentTeamId === team.id));
-  const kept = candidates
-    .map((player) => ({ player, evaluation: evaluateMiniAuctionRetention(player, team, players, season) }))
-    .filter(({ evaluation }) => evaluation.shouldKeep)
-    .sort((left, right) => Number(right.evaluation.mandatory) - Number(left.evaluation.mandatory) || right.evaluation.value - left.evaluation.value || left.player.id.localeCompare(right.player.id));
+function severelyUnderperformed(player: Player, performance: SeasonPerformance | undefined, minimumMatches: number): boolean {
+  if (!performance || performance.matches < minimumMatches) return false;
+  const rating = Math.max(player.currentBatting, player.currentBowling);
+  const battingPoor = performance.runs <= 200 && performance.balls >= 65
+    && performance.runs * 100 / performance.balls < (player.isFinisher ? 112 : 105)
+    && performance.runs / performance.matches < (rating >= 82 ? 17 : 14);
+  const bowlingPoor = performance.wickets < 10 && performance.oversBowled >= 14
+    && performance.runsConceded != null && performance.runsConceded / performance.oversBowled >= 9.5
+    && performance.wickets / performance.oversBowled < 0.24;
+  if (player.role.includes("Bowler")) return bowlingPoor;
+  if (player.role !== "All-Rounder") return battingPoor;
+  return (battingPoor && (bowlingPoor || performance.oversBowled < 14))
+    || (bowlingPoor && performance.balls < 65);
+}
 
-  return enforceMiniAuctionRetentionLimits(team, kept.map(({ player }) => player.id), players, season);
+export function reviewAIMiniAuctionRetentions(team: Team, players: Record<string, Player>, season: number,
+  availabilityPeriods?: readonly AvailabilityPeriod[], injuries: readonly PlayerInjury[] = []) {
+  const candidates = team.squad.map((playerId) => players[playerId]).filter((player): player is Player => Boolean(player && player.currentTeamId === team.id));
+  const majorInjuries = injuries.filter(injury => injury.category === "major");
+  const missed = calculateInjuryAbsenceShares(majorInjuries, `${season - 1}-03-20`, `${season - 1}-06-01`);
+  const earlierMissed = calculateInjuryAbsenceShares(majorInjuries, `${season - 2}-03-20`, `${season - 2}-06-01`);
+  const releases: Record<string, string> = {};
+  const estimatedKeepers = candidates.filter(player => !player.setForRelease && !isIplAuctionWithdrawn(player.id, season, availabilityPeriods)
+    && evaluateMiniAuctionRetention(player, team, players, season).shouldKeep);
+  const kept = candidates.filter(player => {
+    const evaluation = evaluateMiniAuctionRetention(player, team, players, season);
+    const committed = evaluation.mandatoryReasons.includes("traded in for the upcoming season");
+    const previous = seasonPerformances({ ...player, iplHistory: player.iplHistory.filter(entry => entry.teamId === team.id) }, season)
+      .find(row => row.season === season - 1);
+    const context = availabilityPeriods?.filter(period => period.playerId === player.id) ?? [];
+    const pastAbsence = context.some(period => period.season === season - 1 && period.status === "confirmed");
+    const partialAbsence = context.some(period => period.season === season && period.status === "confirmed" && Boolean(period.startsOn || period.endsOn));
+    const potential = Math.max(player.potentialBatting, player.potentialBowling);
+    const young = player.age <= 24 && potential >= 78;
+    const rating = Math.max(player.currentBatting, player.currentBowling);
+    const protectedProspect = young && (rating >= 80 || potential >= 86);
+    const applicable = ROLE_CATEGORIES.filter(category => category.qualifies(player));
+    const specialists = applicable.filter(category => category.key !== "top-seven batter" && category.key !== "bowling option");
+    const roles = specialists.length ? specialists : applicable;
+    const cover = roles.length > 0 && roles.every(category => estimatedKeepers.filter(other => other.id !== player.id && category.qualifies(other)).length >= category.target);
+    const blocked = cover && roles.every(category => estimatedKeepers.filter(other =>
+      other.id !== player.id && category.qualifies(other) && Math.max(other.currentBatting, other.currentBowling) > rating).length >= Math.max(2, Math.min(3, category.target - 1)));
+    const severe = severelyUnderperformed(player, previous, young ? 5 : 7);
+    const history = player.careerState?.ratingHistory ?? [];
+    const oldRating = history.find(entry => entry.season === season - 3);
+    const recentRating = history.find(entry => entry.season === season - 1);
+    const stalled = young && oldRating && recentRating
+      && Math.max(recentRating.batting, recentRating.bowling) <= Math.max(oldRating.batting, oldRating.bowling) + 1;
+    const availableLastYear = !pastAbsence && (missed.get(player.id) ?? 0) < 0.3;
+    const earlierSeason = protectedProspect && severe && availableLastYear && blocked
+      ? seasonPerformances(player, season).find(row => row.season === season - 2)
+      : undefined;
+    const struggledInBothSeasons = earlierSeason
+      && (earlierMissed.get(player.id) ?? 0) < 0.3
+      && !context.some(period => period.season === season - 2 && period.status === "confirmed")
+      && severelyUnderperformed(player, earlierSeason, 5);
+    const unused = previous && previous.matches <= 2 && availableLastYear && blocked;
+    const expensive = evaluation.components.salaryValue <= -4;
+    const salary = getMiniAuctionContractPrice(player, team.id, season);
+    const affordableAlternative = expensive && Object.values(players).some(other => other.currentTeamId === null
+      && (player.nationality === "Overseas" || other.nationality !== "Overseas")
+      && !isIplAuctionWithdrawn(other.id, season, availabilityPeriods)
+      && roles.length > 0 && roles.every(category => category.qualifies(other))
+      && Math.max(other.currentBatting, other.currentBowling) >= rating - 4 && other.basePrice < salary);
+    const reason = player.setForRelease ? "Marked for release."
+      : committed ? undefined
+      : isIplAuctionWithdrawn(player.id, season, availabilityPeriods) ? "Confirmed to miss the entire upcoming IPL season."
+      : struggledInBothSeasons ? `Struggled across two seasons with regular opportunities. ${stalled ? "Their ability also barely improved. " : ""}Stronger options are ahead in their role.`
+      : previous && severe && cover && (young ? availableLastYear && !protectedProspect : expensive || rating < 86)
+        ? `${young ? "Struggled when given chances" : "Severely underperformed"} in ${previous.matches} appearances. The squad has cover in their role.`
+      : unused && (!young || expensive) ? `Made ${previous.matches} appearances while available and remains behind stronger options in their role.`
+      : partialAbsence && expensive && blocked && evaluation.value < 68 ? "A confirmed partial absence reduced the value of keeping an expensive reserve."
+      : affordableAlternative && blocked && evaluation.value < 65 ? "The role is covered and a comparable free agent has a lower starting price."
+      : !evaluation.shouldKeep ? "The club’s review found insufficient value for the salary and squad role."
+      : undefined;
+    if (reason) releases[player.id] = reason;
+    return !reason;
+  });
+  const keptIds = enforceMiniAuctionRetentionLimits(team, kept.map(player => player.id), players, season);
+  kept.forEach(player => {
+    if (!keptIds.includes(player.id)) releases[player.id] = "Released to meet purse or squad limits.";
+  });
+  return { keptIds, releases };
+}
+
+export function selectAIMiniAuctionKeeps(team: Team, players: Record<string, Player>, season: number,
+  availabilityPeriods?: readonly AvailabilityPeriod[], injuries?: readonly PlayerInjury[]): string[] {
+  return reviewAIMiniAuctionRetentions(team, players, season, availabilityPeriods, injuries).keptIds;
 }
 
 /** Normalize a retention-phase save created by older builds into a legal state. */

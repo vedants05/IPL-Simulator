@@ -1,8 +1,11 @@
 import { supabase } from "./client";
+import { applyOpeningRetentionContracts, OPENING_PLAYER_PROFILES } from "../data/openingRetentionRoster";
+import { isRemovedPlayingProfile } from "../data/removedPlayingProfiles";
+import { correctIplCareerStats } from "../data/iplCareerCorrections";
 import { sourceT20IRetirement } from '../data/t20iRetirementStatus';
 import { Player, Nationality, Role, Potential, BowlingType, IPLStats, T20IStats } from "../types";
 import { calculateBasePrice } from "../logic/playerBasePrice";
-import { enforceBattingPositionEligibility } from "../logic/playerBattingPositions";
+import { correctNarineBattingPosition, correctWillJacksOpeningRole, enforceBattingPositionEligibility } from "../logic/playerBattingPositions";
 
 export { calculateBasePrice } from "../logic/playerBasePrice";
 
@@ -67,10 +70,10 @@ function readBoolean(value: unknown): boolean {
 }
 
 export function mapRowsToPlayers(data: any[]): Player[] {
+  const openingProfiles = new Map(OPENING_PLAYER_PROFILES.map(profile => [profile.name, profile]));
   const seenIds = new Set<string>();
 
-  return data
-    .filter((row: any) => String(row.name ?? "").trim().toLocaleLowerCase("en-GB") !== "ajinkya rahane")
+  const players = data
     .map((row: any) => {
     const rawTeam = row.team || "";
     const teamId = TEAM_MAP[rawTeam] || null;
@@ -78,10 +81,10 @@ export function mapRowsToPlayers(data: any[]): Player[] {
     const age = parseInt(row.age) || 0;
     const openingContractPrice = Math.round((parseFloat(row.ipl_2026_salary) || 0) * 100);
     const nat = row.overseas_status === "Overseas" ? "Overseas" : "Indian";
-    const isCapped = name !== "MS Dhoni" && (row.status === "Capped"
+    const isCapped = row.status === "Capped"
       || Boolean(typeof row.international_debut_date === "string" && row.international_debut_date.trim())
       || (parseInt(row.t20i_matches) || 0) > 0
-      || name === "Yash Thakur");
+      || name === "Yash Thakur";
     const role = (ROLE_MAP[row.primary_role] ?? "Batsman") as Role;
     const bowlType = row.bowling_type || "NA";
     const batHand = (row.batting_hand || "").includes("LHB") || (row.batting_hand || "").toLowerCase().includes("left") ? "Left-hand" : "Right-hand";
@@ -106,8 +109,8 @@ export function mapRowsToPlayers(data: any[]): Player[] {
     const onlyOpensOrBenched = name === "Finn Allen" ? true : row.only_opener === true;
     const captaincy = parseInt(row.captaincy) || 50;
     // The source field is a positive desire flag. A false value means that the
-    // player must not be offered IPL captaincy. Dhoni is explicitly unavailable.
-    const isIplCaptaincyUnavailable = name === "MS Dhoni" || row.ipl_captain_desire === false;
+    // player must not be offered IPL captaincy.
+    const isIplCaptaincyUnavailable = row.ipl_captain_desire === false;
     const setForRelease = row.set_for_release === true;
     const battingAggression = name === "Vaibhav Suryavanshi"
       ? 99
@@ -130,16 +133,17 @@ export function mapRowsToPlayers(data: any[]): Player[] {
     }
     seenIds.add(id);
 
-    // Historical rows come only from the paired team_YYYY / salary_YYYY
-    // columns. The live 2026 contract is intentionally stored separately so
-    // it can seed the opening 2027 mini auction without rewriting history.
+    // The opening roster can fill verified historical gaps in older database rows.
+    const historyFallback = openingProfiles.get(name);
     const iplHistory: { teamId: string; season: string; price: number }[] = [];
     const seasons = [
       "2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019", "2018", "2017", "2016", "2015", "2014", "2013", "2012", "2011", "2010", "2009", "2008"
     ];
     for (const season of seasons) {
-      const teamVal = row[`team_${season}`];
-      const salaryVal = row[`salary_${season}`];
+      const fallback = historyFallback?.[`team_${season}` as keyof typeof historyFallback];
+      const useFallback = Number(season) < 2026 && fallback && (!row[`team_${season}`] || row[`team_${season}`] === "UNSOLD");
+      const teamVal = useFallback ? fallback : row[`team_${season}`];
+      const salaryVal = useFallback ? historyFallback?.[`salary_${season}` as keyof typeof historyFallback] : row[`salary_${season}`];
       if (teamVal) {
         iplHistory.push({
           teamId: teamVal,
@@ -246,7 +250,7 @@ export function mapRowsToPlayers(data: any[]): Player[] {
       bestFigures: `${Math.min(6, Math.floor(2 + (curBowl / 100) * 4))}/${15 + Math.floor((100 - curBowl) / 10) * 2}`,
     };
 
-      return enforceBattingPositionEligibility({
+      return correctWillJacksOpeningRole(enforceBattingPositionEligibility({
         id,
         name,
         age,
@@ -326,8 +330,20 @@ export function mapRowsToPlayers(data: any[]): Player[] {
         paceSpeedBand: typeof row.pace_speed_band === "string" ? row.pace_speed_band as any : undefined,
         spinStyle: typeof row.spin_style === "string" ? row.spin_style as any : undefined,
         t20iStats,
-      });
+      }));
     });
+  return players.map(correctNarineBattingPosition);
+}
+
+export function withOpeningRoster(players: Player[]): Player[] {
+  const ids = new Set(players.map(player => player.id));
+  const missing = OPENING_PLAYER_PROFILES.filter(profile => !ids.has(toSlug(profile.name)));
+  return applyOpeningRetentionContracts(
+    [...players, ...mapRowsToPlayers(missing)]
+      .filter(player => !isRemovedPlayingProfile(player.id, player.name))
+      .map(correctIplCareerStats)
+      .map(correctNarineBattingPosition),
+  );
 }
 let serverCachedPlayers: Player[] | null = null;
 let clientCachedPlayers: Player[] | null = null;
@@ -350,8 +366,8 @@ export async function fetchPlayersFromSupabase(forceRefresh = false): Promise<Pl
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data) && data.length > 0) {
-            clientCachedPlayers = data;
-            return data;
+            clientCachedPlayers = (data as Player[]).map(correctWillJacksOpeningRole);
+            return clientCachedPlayers;
           }
         }
       } catch (e) {
@@ -370,7 +386,7 @@ export async function fetchPlayersFromSupabase(forceRefresh = false): Promise<Pl
       .order("name", { ascending: true });
 
     if (error || !data) throw error || new Error("No data returned from Supabase");
-    serverCachedPlayers = mapRowsToPlayers(data);
+    serverCachedPlayers = withOpeningRoster(mapRowsToPlayers(data));
     return serverCachedPlayers;
   } catch (err) {
     return serverCachedPlayers ?? [];

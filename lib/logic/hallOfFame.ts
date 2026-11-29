@@ -35,7 +35,7 @@ type HallOfFameCandidateSource = Pick<Player, "id" | "name" | "role" | "iplStats
 const normalizeName = (name: string) => name.toLocaleLowerCase("en-GB").replace(/[^a-z0-9]/g, "");
 const foundingMemberNames = new Set(LEAGUE_HALL_OF_FAME.map((member) => normalizeName(member.name)));
 
-function evaluateHallOfFameSource(
+export function evaluateHallOfFameSource(
   source: HallOfFameCandidateSource,
   isRetired: boolean,
   leagueHistory: LeagueHistorySeason[],

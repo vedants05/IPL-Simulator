@@ -1,37 +1,34 @@
 "use client";
-import { advanceBusiness, contractPayroll, executeCommand, loadBusiness, saveBusiness, subscribeBusiness, type BusinessContext, type BusinessState, type Command, type FixturePlan } from "@/lib/logic/commercial/engine";
-import type { TeamSupporterView } from "@/lib/logic/supporters";
-import { useGameStore } from "@/lib/store/gameStore";
+import { storageKey, syncCommercialOffice, executeCommand, loadBusiness, saveBusiness, subscribeBusiness, type BusinessContext, type BusinessState, type Command } from "@/lib/logic/commercial/engine";
 import type { Player } from "@/lib/types";
 import { Settings2, Wallet } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import DelegationPanel from "./pages/DelegationPanel";
-import Finance from "./pages/Finance";
-import Matchday from "./pages/Matchday";
+import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import Office from "./pages/Office";
-import Operations from "./pages/Operations";
-import Partnerships from "./pages/Partnerships";
-import Retail from "./pages/Retail";
 import { names, Panel, Modal, type PageProps } from "./shared/CommercialUI";
+
+const DelegationPanel = dynamic(() => import("./pages/DelegationPanel"));
+const Finance = dynamic(() => import("./pages/Finance"));
+const Matchday = dynamic(() => import("./pages/Matchday"));
+const Operations = dynamic(() => import("./pages/Operations"));
+const Partnerships = dynamic(() => import("./pages/Partnerships"));
+const Retail = dynamic(() => import("./pages/Retail"));
+
 export interface CommercialMainPageProps {
     saveId: string;
     teamId: string;
     season: number;
-    stadiumCapacity?: number;
+    context: BusinessContext;
     stadiumName?: string;
     squadPlayers?: Player[];
-    supporterView?: TeamSupporterView;
     onNavigateToSupporters?: () => void;
     activeSubTab?: string;
     onSelectSubTab?: (tab: string) => void;
-    fixtures?: FixturePlan[];
 }
 export default function CommercialMainPage(props: CommercialMainPageProps) {
-    const currentDate = useGameStore(g => g.currentDate), capacity = props.stadiumCapacity ?? 45000;
-    const staff = useGameStore(g => g.careerStaff);
-    const context: BusinessContext = { date: currentDate, capacity, fixtures: props.fixtures, supporters: props.supporterView ? { overallHappiness: props.supporterView.overallHappiness, squadApproval: props.supporterView.categoryApproval.squad, homeAtmosphere: props.supporterView.homeAtmosphere, topPlayerApproval: props.supporterView.popularPlayers[0]?.approval } : undefined, playerPayroll: props.squadPlayers?.length ? contractPayroll(props.squadPlayers, props.teamId, props.season) : undefined, staffPayroll: staff.initialized ? Object.values(staff.contracts).filter(c => c.teamId === props.teamId && c.status === "contracted").reduce((sum, c) => sum + Math.round(c.annualSalary), 0) : undefined };
-    const signature = JSON.stringify(context), key = `${props.saveId}:${props.teamId}:${props.season}`, contextRef = useRef(context);
-    contextRef.current = context;
+    const { context } = props;
+    const { date: currentDate, capacity } = context;
+    const key = `${props.saveId}:${props.teamId}:${props.season}`;
     const [s, setState] = useState<BusinessState | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [source, setSource] = useState<string | undefined>(), [delegating, setDelegating] = useState(false);
     const [information, setInformation] = useState(false);
     const aliases: Record<string, string> = { ticketing: "matchday", hospitality: "matchday", matchdayops: "matchday", sponsorships: "partnerships", merchandising: "retail", marketing: "retail", facilities: "operations", broadcast: "finance", operatingcosts: "finance" };
@@ -47,10 +44,7 @@ export default function CommercialMainPage(props: CommercialMainPageProps) {
             }
         };
         try {
-            const original = loadBusiness(props.saveId, props.teamId, props.season, capacity, props.squadPlayers, currentDate);
-            const next = advanceBusiness(original, contextRef.current);
-            if (JSON.stringify(original) !== JSON.stringify(next) || !localStorage.getItem(`ipl_commercial_state_${props.saveId}_${props.teamId.toLowerCase()}_${props.season}`))
-                saveBusiness(props.saveId, next, original.experience.revision);
+            const next = syncCommercialOffice(props.saveId, props.teamId, props.season, context, props.squadPlayers);
             setState(next);
             setError("");
         }
@@ -58,10 +52,13 @@ export default function CommercialMainPage(props: CommercialMainPageProps) {
             setError(e instanceof Error ? e.message : "Commercial data could not be saved.");
         }
         const unsub = subscribeBusiness(reload);
-        window.addEventListener("storage", reload);
-        return () => { unsub(); window.removeEventListener("storage", reload); };
+        const onStorage = (event: StorageEvent) => {
+            if (!event.key || event.key === storageKey(props.saveId, props.teamId, props.season)) reload();
+        };
+        window.addEventListener("storage", onStorage);
+        return () => { unsub(); window.removeEventListener("storage", onStorage); };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [key, signature]);
+    }, [key, context, props.squadPlayers]);
     const navigate = (target: string, id?: string) => { setSource(id); props.onSelectSubTab?.(target); };
     const send = (cmd: Command) => {
         if (!s)

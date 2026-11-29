@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Check } from "lucide-react";
 import BattingRuleMarkers from "./BattingRuleMarkers";
@@ -15,6 +15,32 @@ import {
 } from "@/lib/logic/tacticalMatchPlan";
 
 type GridPhase = Exclude<BattingCoveragePhase, "chase">;
+
+function FittedPlayerName({ player, developer, onOpen }: { player: Player; developer: boolean; onOpen: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const text = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const target = button.current;
+    const label = text.current;
+    if (!target || !label) return;
+    const fit = () => {
+      if (!target.clientWidth) return;
+      const base = parseFloat(getComputedStyle(target.parentElement!).fontSize);
+      label.style.fontSize = `${base}px`;
+      const width = label.scrollWidth;
+      label.style.fontSize = `${Math.min(base, base * target.clientWidth / Math.max(1, width))}px`;
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(target);
+    fit();
+    void document.fonts.ready.then(fit);
+    return () => observer.disconnect();
+  }, [player.name]);
+  return <button ref={button} type="button" className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-left leading-none hover:text-accent hover:underline"
+    data-developer-tooltip={developer ? developerPlayerRatings(player) : undefined} aria-label={`Open ${player.name} profile`} onClick={onOpen}>
+    <span ref={text} className="inline-block whitespace-nowrap">{player.name}</span>
+  </button>;
+}
 const coverageLabels: Record<GridPhase, string> = {
   powerplay: "Powerplay", earlyMiddle: "Early middle", lateMiddle: "Late middle", death: "Death overs",
 };
@@ -291,7 +317,7 @@ export default function BattingPlanEditor({ plan, otherPlan, players, order, tac
     onChange({ roles: {}, battingCoverage: next });
   };
 
-  const grid = "xl:grid-cols-[minmax(9rem,11rem)_2.25rem_repeat(4,minmax(0,11rem))_minmax(61px,1fr)_max-content_max-content] min-[1440px]:grid-cols-[minmax(9rem,11rem)_2.25rem_repeat(4,minmax(0,11rem))_minmax(61px,1fr)_max-content_max-content_10rem]";
+  const grid = "xl:grid-cols-[minmax(12rem,14rem)_2.25rem_repeat(4,minmax(0,11rem))_minmax(61px,1fr)_max-content_max-content] min-[1440px]:grid-cols-[minmax(12rem,14rem)_2.25rem_repeat(4,minmax(0,11rem))_minmax(61px,1fr)_max-content_max-content_10rem]";
   const rowGrid = "xl:col-start-1 xl:col-span-9 xl:[grid-template-columns:subgrid]";
 
   return <section className="rounded-lg border border-border bg-surface p-3 xl:shrink-0 [--batting-grid-line:color-mix(in_srgb,var(--ink)_46%,var(--surface))]">
@@ -353,9 +379,8 @@ export default function BattingPlanEditor({ plan, otherPlan, players, order, tac
         return <div key={player.id} className={`grid grid-cols-1 items-center gap-1 border-b py-0.5 sm:grid-cols-2 lg:grid-cols-3 xl:items-stretch xl:gap-0 xl:py-0 ${gridBorder} ${rowGrid}`}>
           <div className="flex min-w-0 items-center gap-2">
             <span className="w-4 shrink-0 font-space-mono text-xs text-accent">{position || "IP"}</span>
-            <div className={`flex min-w-0 items-center gap-1 ${playerText}`}>
-              <button type="button" className="min-w-0 text-left hover:text-accent hover:underline"
-                data-developer-tooltip={developerToolsEnabled ? developerPlayerRatings(player) : undefined} aria-label={`Open ${player.name} profile`} onClick={() => onOpenPlayer(player.id)}>{player.name}</button>
+            <div className={`flex min-w-0 flex-1 items-center gap-1 whitespace-nowrap ${playerText}`}>
+              <FittedPlayerName player={player} developer={developerToolsEnabled} onOpen={() => onOpenPlayer(player.id)} />
               {impact?.incoming === player.id && (
                 <span title={`Replaces ${impact.outgoing}`}
                   className="shrink-0 rounded-sm bg-accent/15 px-1 py-px font-space-mono text-[8px] font-bold leading-none text-accent">

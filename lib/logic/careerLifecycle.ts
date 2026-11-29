@@ -1,3 +1,5 @@
+import { calculateCaptaincyDevelopment, captaincyAptitude, captaincyExperienceFloor, recordedCaptaincyExperience, reconcileCaptaincyDevelopment } from "./captaincyDevelopment";
+export { calculateCaptaincyDevelopment, type CaptaincyDevelopmentInput } from "./captaincyDevelopment";
 import type {
   AuctionType,
   Player,
@@ -12,7 +14,6 @@ import {
   getAuctionRoleGroup,
   getRawAuctionPotential,
   getRawAuctionRating,
-  hasOpeningSeasonDhoniRetirementGrace,
   isPlayerAuctionEligible,
   roleForGeneratedPlayer,
   type AuctionMarketProfile,
@@ -182,6 +183,7 @@ export interface CareerRetirementRecord {
 }
 
 export interface HistoricalPlayerSnapshot {
+  faceRecipe?: PlayerCareerState["faceRecipe"];
   id: string;
   name: string;
   role: Player["role"];
@@ -467,6 +469,10 @@ function generatedBowlingSubtype(player: Pick<Player, "id" | "bowlingStyle" | "b
   return {};
 }
 
+export function normalizeRegenName(name: string): string {
+  return name.replace(/\s*\(R\)\s*$/i, "").replace(/-\d+\s*$/, "");
+}
+
 export function initializeCareerPlayers(
   players: Record<string, Player>,
   baselineSeason: number,
@@ -592,10 +598,13 @@ export function initializeCareerPlayers(
     const reputationCareerState = reputation > startingReputation
       ? { ...careerState, reputationDevelopmentBank: Math.max(0, careerState.reputationDevelopmentBank) }
       : careerState;
-    return [id, enforceBattingPositionEligibility({
+    return [id, enforceBattingPositionEligibility(reconcileCaptaincyDevelopment({
       ...normalizedPlayer,
+      name: player.careerState?.origin === "generated" || id.startsWith("regen-")
+        ? normalizeRegenName(player.name)
+        : player.name,
       careerState: reputationCareerState,
-    })];
+    }))];
   }));
 }
 
@@ -642,145 +651,6 @@ export function normalizeCareerSeasonPerformance(value: unknown): Record<string,
       teamMatches: number(stat.teamMatches),
     }]];
   }));
-}
-
-export interface CaptaincyDevelopmentInput {
-  captaincy: number;
-  age: number;
-  ability: number;
-  matches: number;
-  teamMatches: number;
-  matchesCaptained?: number;
-  matchesViceCaptained?: number;
-  variation?: number;
-}
-
-/**
- * Captaincy is learned primarily through regular high-level cricket. Formal
- * leadership accelerates that learning, but is deliberately not required for
- * a player to develop into a credible future captain.
- */
-export function calculateCaptaincyDevelopment(input: CaptaincyDevelopmentInput): number {
-  const captaincy = clamp(input.captaincy, 0, 95);
-  const rawMatches = Math.max(0, input.matches);
-  // If match logs are unrecorded or 0, fallback to baseline 7 matches for contracted squad players
-  const matches = rawMatches > 0 ? rawMatches : (input.ability >= 65 || input.age <= 28 ? 7 : 0);
-  if (matches <= 0 || captaincy >= 95) return 0;
-
-  const teamMatches = Math.max(matches, input.teamMatches, 1);
-  const appearanceShare = clamp(matches / teamMatches, 0, 1);
-
-  const matchesCaptained = input.matchesCaptained ?? 0;
-  const matchesViceCaptained = input.matchesViceCaptained ?? 0;
-
-  // RULE 2: Ratings 80+ ONLY develop with genuine captaincy or vice-captaincy experience
-  if (captaincy >= 80 && matchesCaptained <= 0 && matchesViceCaptained <= 0) {
-    return 0;
-  }
-
-  const experienceBonus = appearanceShare >= 0.75
-    ? 2
-    : appearanceShare >= 0.5
-      ? 1.25
-      : appearanceShare >= 0.25
-        ? 0.5
-        : 0.1;
-
-  let abilityBonus = input.ability >= 90
-    ? 2.5
-    : input.ability >= 85
-      ? 2
-      : input.ability >= 82
-        ? 1.25
-        : input.ability >= 78
-          ? 0.75
-          : input.ability >= 70
-            ? 0.3
-            : 0;
-
-  // RULE 1: Development past 75 is heavily stifled
-  if (captaincy >= 85) abilityBonus *= 0.05;
-  else if (captaincy >= 80) abilityBonus *= 0.1;
-  else if (captaincy >= 75) abilityBonus *= 0.25;
-  else if (captaincy >= 70) abilityBonus *= 0.5;
-
-  const ageBonus = input.age <= 20
-    ? 0.75
-    : input.age <= 24
-      ? 1.25
-      : input.age <= 33
-        ? 1
-        : input.age <= 36
-          ? 0.5
-          : 0.2;
-  const foundationBonus = captaincy < 60 ? 1 : captaincy < 70 ? 0.3 : 0;
-
-  const captainShare = clamp(matchesCaptained / teamMatches, 0, appearanceShare);
-  const viceCaptainShare = clamp(matchesViceCaptained / teamMatches, 0, appearanceShare);
-  let leadershipBonus = captainShare * 1.5 + viceCaptainShare * 0.75;
-  let leadershipLimitBonus = captainShare * 1.2 + viceCaptainShare * 0.5;
-
-  let acceleratedCandidateLimitBonus = (
-    input.ability >= 90
-      ? 0.75
-      : input.ability >= 85
-        ? 0.5
-        : input.ability >= 82
-          ? 0.25
-          : 0
-  ) + (input.age <= 24 ? 0.5 : input.age <= 27 ? 0.25 : 0);
-
-  if (captaincy >= 80) {
-    leadershipBonus *= 0.35;
-    leadershipLimitBonus *= 0.35;
-    acceleratedCandidateLimitBonus *= 0.1;
-  } else if (captaincy >= 75) {
-    leadershipBonus *= 0.6;
-    leadershipLimitBonus *= 0.5;
-    acceleratedCandidateLimitBonus *= 0.25;
-  }
-
-  // Rating growth limit per season - heavily stifled past 75
-  const ratingLimit = captaincy < 60
-    ? 6
-    : captaincy < 70
-      ? 4.5
-      : captaincy < 75
-        ? 2.5
-        : captaincy < 80
-          ? 0.8
-          : captaincy < 85
-            ? 0.4
-            : captaincy < 90
-              ? 0.25
-              : 0.15;
-
-  const growthMultiplier = captaincy >= 85
-    ? 0.15
-    : captaincy >= 80
-      ? 0.25
-      : captaincy >= 75
-        ? 0.35
-        : 1.0;
-
-  const appearanceLimit = appearanceShare >= 0.75
-    ? Number.POSITIVE_INFINITY
-    : appearanceShare >= 0.5
-      ? 4
-      : appearanceShare >= 0.25
-        ? 2
-        : 0.5;
-  const variation = clamp(input.variation ?? 1, 0.9, 1.1);
-
-  const rawGrowth = (foundationBonus + experienceBonus + abilityBonus + ageBonus + leadershipBonus) * variation * growthMultiplier;
-  const capLimit = ratingLimit + leadershipLimitBonus + acceleratedCandidateLimitBonus;
-
-  return Math.max(0, Math.min(
-    rawGrowth,
-    capLimit,
-    appearanceLimit,
-    95 - captaincy,
-  ));
 }
 
 export interface ReputationDevelopmentInput {
@@ -1756,7 +1626,13 @@ export function developPlayerAfterSeason(
   }).finalDelta;
   const batting = applyAbilityBank(player.currentBatting, state.battingDevelopmentBank, battingDelta, potentialBatting.potential);
   const bowling = applyAbilityBank(player.currentBowling, state.bowlingDevelopmentBank, bowlingDelta, potentialBowling.potential);
-  const captaincyRating = player.captaincy ?? 50;
+  const captaincyMatchesPlayed = (state.captaincyMatchesPlayed ?? 0) + Math.max(0, stats.matches);
+  const captaincyMatchesLed = (state.captaincyMatchesLed ?? state.lastSeasonMatchesCaptained ?? 0) + Math.max(0, stats.matchesCaptained ?? 0);
+  const captaincyViceMatches = (state.captaincyViceMatches ?? state.lastSeasonMatchesViceCaptained ?? 0) + Math.max(0, stats.matchesViceCaptained ?? 0);
+  const leadershipAptitude = state.captaincyAptitude ?? captaincyAptitude(player.id);
+  const careerMatches = Math.max(captaincyMatchesPlayed, recordedCaptaincyExperience(player));
+  const captaincyRating = Math.max(player.captaincy ?? 50,
+    captaincyExperienceFloor(Math.max(player.currentBatting, player.currentBowling), careerMatches));
   const captaincyRandom = seededRandom(`${seed}:${season}:${player.id}:captaincy-development`);
   const captaincyDelta = calculateCaptaincyDevelopment({
     captaincy: captaincyRating,
@@ -1766,6 +1642,10 @@ export function developPlayerAfterSeason(
     teamMatches: stats.teamMatches ?? stats.matches,
     matchesCaptained: stats.matchesCaptained,
     matchesViceCaptained: stats.matchesViceCaptained,
+    careerMatches,
+    careerMatchesCaptained: captaincyMatchesLed,
+    careerMatchesViceCaptained: captaincyViceMatches,
+    aptitude: leadershipAptitude,
     variation: 0.9 + captaincyRandom() * 0.2,
   });
   const captaincy = applyBank(
@@ -1913,6 +1793,11 @@ export function developPlayerAfterSeason(
       potentialBattingBank: potentialBatting.bank,
       potentialBowlingBank: potentialBowling.bank,
       captaincyDevelopmentBank: captaincy.bank,
+      captaincyDevelopmentVersion: 1,
+      captaincyAptitude: leadershipAptitude,
+      captaincyMatchesPlayed,
+      captaincyMatchesLed,
+      captaincyViceMatches,
       reputationDevelopmentBank: reputation.bank,
       wicketkeepingDevelopmentBank: wicketkeeping.bank,
       fieldingDevelopmentBank: fielding.bank,
@@ -2418,7 +2303,6 @@ export function processPostAuctionCareer(input: {
     if (player.currentTeamId) return;
     if (
       isMandatoryVeteranRetirement(player)
-      && !hasOpeningSeasonDhoniRetirementGrace(player)
     ) {
       mandatory.push({ player, record: retirementRecord(player, input.season, player.age, "natural", input.announcementDate) });
       return;
@@ -3388,7 +3272,7 @@ function createGeneratedPlayer(input: {
         Object.values(input.players).map((player) => player.name),
       )
       : generateRegenName(country, seededRandom(`${input.seed}:${input.season}:regen:${input.index}:name`)));
-  const name = `${generatedName} (R)`;
+  const name = normalizeRegenName(generatedName);
   const bowlingTypeBattingRatings = generatedBowlingTypeBattingRatings(
     skills.currentBatting,
     seededRandom(`${input.seed}:${input.season}:regen:${input.index}:bowling-type-batting`),
@@ -3658,6 +3542,7 @@ export function prepareRetentionPlayerPool(input: {
   seed: string;
   baselineMarketProfile?: AuctionMarketProfile;
   initialSeason?: number;
+  preserveContractedPlayers?: boolean;
   previousEmergingWinnerNames?: Iterable<string>;
 }): CareerLifecycleResult & { generatedPlayers: Player[]; marketProfile: AuctionMarketProfile } {
   const initialized = initializeCareerPlayers(input.players, input.season - 1);
@@ -3668,10 +3553,12 @@ export function prepareRetentionPlayerPool(input: {
   }));
   // Preserve the existing hard veteran rule before squad construction. Every
   // discretionary retirement is deferred to the single post-auction pass.
+  const openingContracts = new Set(input.preserveContractedPlayers
+    ? Object.values(input.teams).flatMap(team => team.squad) : []);
   const mandatoryVeterans = Object.values(aged).flatMap((player) => {
     if (
       isMandatoryVeteranRetirement(player)
-      && !hasOpeningSeasonDhoniRetirementGrace(player)
+      && !openingContracts.has(player.id)
     ) {
       return [{ player, record: retirementRecord(player, input.season, player.age, "natural", input.announcementDate) }];
     }

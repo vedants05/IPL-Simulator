@@ -1,25 +1,30 @@
 "use client";
 import { formatDisplayDate } from "@/lib/logic/displayDate";
+import ProfileLoading from "@/components/shared/ProfileLoading";
+import { useTeamProfileNavigation } from "@/components/team/TeamProfileNavigationShell";
 
 import { Children, cloneElement, isValidElement, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { ArrowDown, ArrowUp, ArrowUpDown, Bot, BriefcaseBusiness, Lock, Pencil, RefreshCw, Settings2, UserMinus, UserPlus, UsersRound, X } from "lucide-react";
 
-import { StaffEditorModal } from "@/components/club/StaffEditorModal";
+import ExpandableProfileTile from "@/components/player/ExpandableProfileTile";
 import { useEditorAccess } from "@/lib/store/editorAccessStore";
 import type { Team } from "@/lib/types";
 import { useGameStore } from "@/lib/store/gameStore";
 import { calculateInitialStaffNegotiationPatience, calculateStaffMoveInterest, calculateStaffRecruitmentInterest, calculateStaffRenewalInterest, calculateStaffSalaryDemand, createStaffNegotiationSession, evaluateStaffNegotiationRound, matchesStaffCounterPackage } from "@/lib/logic/staffNegotiations";
-import { getStaffClubAffinity, type StaffAffinityProfile } from "@/lib/data/staffAffinities";
+import { getStaffClubAffinity, type StaffAffinityProfile, type StaffClubAffinity } from "@/lib/data/staffAffinities";
 import { addDaysToDateKey } from "@/lib/logic/careerCalendar";
-import { loadStaffDirectory } from "@/lib/logic/staffDirectoryClient";
-import { relationshipLabel, relationshipsForPerson } from "@/lib/logic/careerRelationships";
+import { getCachedStaffDirectory, loadStaffDirectory, loadStaffMember } from "@/lib/logic/staffDirectoryClient";
+import { describeCareerRelationship, relationshipProfileLabel, relationshipsForPerson } from "@/lib/logic/careerRelationships";
 import { getStaffPreferenceColor, getStaffRatingColor } from "@/lib/theme/staffRatingColors";
+import { NationalTeamFlag } from "@/components/shared/NationalTeamFlag";
 import { internationalTeamName } from "@/lib/logic/international";
 import { staffContractOfferIssue, staffPoachingCompensation, type CareerStaffContract } from "@/lib/logic/staffContracts";
 import { staffRolesAreCompatible } from "@/lib/logic/staffRoleRules";
 import type { ProfileModalMatch } from "@/components/player/PlayerProfileModal";
+
+const StaffEditorModal = dynamic(() => import("@/components/club/StaffEditorModal").then(module => module.StaffEditorModal));
 
 const nationalEmployer = (contract?: CareerStaffContract) => contract?.nationalTeamId
   ? `${internationalTeamName(contract.nationalTeamId)} ${contract.nationalFormat === "test" ? "Test" : "T20"}`
@@ -64,7 +69,7 @@ interface PersonnelRelationship {
   story: string | null;
 }
 
-const LinkedPlayerProfile = dynamic(() => import("@/components/player/PlayerProfileModal").then((module) => module.PlayerProfileModal), { ssr: false });
+import { PlayerProfileEntry as LinkedPlayerProfile } from "@/components/player/PlayerProfileEntry";
 
 interface StaffManagementPageProps {
   teams: Team[];
@@ -175,7 +180,28 @@ const formatFieldValue = (value: unknown, field?: string): string => {
   return String(value);
 };
 
-function StaffProfileModal({
+function StaffProfileRedirect({ staffId, onClose }: { staffId: string; onClose: () => void }) {
+  const openProfile = useTeamProfileNavigation();
+  const openProfileRef = useRef(openProfile);
+  openProfileRef.current = openProfile;
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    const origin = new URL(window.location.href);
+    origin.searchParams.delete("staffProfile");
+    const returnTo = origin.pathname + origin.search;
+    closeRef.current();
+    openProfileRef.current(`/game/staff/${encodeURIComponent(staffId)}?returnTo=${encodeURIComponent(returnTo)}`);
+  }, [staffId]);
+  return <ProfileLoading kind="staff" />;
+}
+
+function StaffProfileModal(props: Parameters<typeof StaffProfileContent>[0]) {
+  return props.page ? <StaffProfileContent {...props} /> : <StaffProfileRedirect staffId={props.member.id} onClose={props.onClose} />;
+}
+
+function StaffProfileContent({
+  page = false,
   member,
   assignment,
   team,
@@ -183,6 +209,7 @@ function StaffProfileModal({
   customFixtures,
   onClose,
 }: {
+  page?: boolean;
   member: StaffMember;
   assignment: StartingAssignment;
   team?: Team;
@@ -190,6 +217,7 @@ function StaffProfileModal({
   customFixtures?: ProfileModalMatch[];
   onClose: () => void;
 }) {
+  const teams = useGameStore((state) => state.teams);
   const careerStaff = useGameStore((state) => state.careerStaff);
   const careerRelationships = useGameStore((state) => state.careerRelationships);
   const players = useGameStore((state) => state.players);
@@ -214,20 +242,20 @@ function StaffProfileModal({
   const { enabled: editorEnabled } = useEditorAccess();
   useEffect(() => { if (!editorEnabled) setIsEditing(false); }, [editorEnabled]);
   const relationshipSlug = careerContract?.staffSlug ?? String(member.slug ?? member.id);
-  const relationships: PersonnelRelationship[] = relationshipsForPerson(
+  const relationships = useMemo<PersonnelRelationship[]>(() => relationshipsForPerson(
     careerRelationships, players, careerStaff,
     { kind: "staff", id: relationshipSlug, name: String(member.full_name ?? relationshipSlug) },
   ).map(({ record, partner }, index) => ({
     dynamic_id: index,
-    dynamic_type_name: relationshipLabel(record.type),
+    dynamic_type_name: relationshipProfileLabel(record),
     rating: record.rating,
     partner_name: partner.name,
     partner_type: partner.kind,
     partner_id: partner.kind === "staff" ? Object.values(careerStaff.contracts).find((contract) => contract.staffSlug === partner.id)?.staffId ?? "" : partner.id,
     partner_role: partner.kind === "staff" ? "Staff" : "Player",
-    subject_reason: `${record.source === "documented" ? "Documented starting relationship" : "Formed in this career"}. ${record.status === "active" ? "" : `${record.status === "historical" ? "Historical" : "Dormant"} relationship. `}${record.reason}`,
+    subject_reason: describeCareerRelationship(record, players),
     story: null,
-  }));
+  })), [careerRelationships, players, careerStaff, relationshipSlug, member.full_name]);
   const negotiationCooldownUntil = careerStaff.negotiationCooldowns[member.id];
   const negotiationCoolingDown = Boolean(negotiationCooldownUntil && currentDate < negotiationCooldownUntil);
   const isFreeAgent = careerContract?.status === "free_agent";
@@ -553,21 +581,35 @@ function StaffProfileModal({
     ["Strategy", member.preferred_team_strategy, "preferred_team_strategy"],
     ["Philosophy", member.coaching_philosophy, "coaching_philosophy"],
   ];
-  const clubAffinities = (member.affinity_profile?.clubs ?? []).filter((c) => Boolean(c.teamId) && c.teamId !== "UNSOLD");
+  const activeClubId = careerContract
+    ? (careerContract.status === "contracted" ? careerContract.teamId : null)
+    : member.current_real_team_id;
+  const clubAffinities: StaffClubAffinity[] = (careerContract?.affinityProfile?.clubs ?? member.affinity_profile?.clubs ?? [])
+    .filter((club) => Boolean(club.teamId) && club.teamId !== "UNSOLD")
+    .map((club) => ({
+      ...club,
+      reasons: [
+        ...club.reasons.filter((reason) => reason !== "current_club"),
+        ...(club.teamId === activeClubId ? ["current_club" as const] : []),
+      ],
+    }));
+  if (activeClubId && teams[activeClubId] && !clubAffinities.some((club) => club.teamId === activeClubId)) {
+    clubAffinities.push({ teamId: activeClubId, strength: 68, reasons: ["current_club"] });
+  }
 
   if (linkedStaffId) return <LinkedStaffProfile staffId={linkedStaffId} customFixtures={customFixtures} onClose={() => setLinkedStaffId(null)} />;
   if (linkedPlayerId) return <LinkedPlayerProfile playerId={linkedPlayerId} customFixtures={customFixtures} onClose={() => setLinkedPlayerId(null)} />;
 
   return (
     <div
-      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-5"
-      onMouseDown={onClose}
+      className={page ? "flex h-full min-h-0 w-full" : "fixed inset-0 z-[130] flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-5"}
+      onMouseDown={page ? undefined : onClose}
     >
       <div
-        role="dialog"
-        aria-modal="true"
+        role={page ? "region" : "dialog"}
+        aria-modal={page ? undefined : true}
         aria-label={`${member.full_name} staff profile`}
-        className="flex h-[calc(100vh-1.5rem)] max-h-[97vh] w-full max-w-[96vw] 2xl:max-w-7xl flex-col overflow-hidden rounded-lg border-2 border-border bg-surface shadow-2xl sm:h-[calc(100vh-2.5rem)]"
+        className={page ? "flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface" : "flex h-[calc(100vh-1.5rem)] max-h-[97vh] w-full max-w-[96vw] 2xl:max-w-7xl flex-col overflow-hidden rounded-lg border-2 border-border bg-surface shadow-2xl sm:h-[calc(100vh-2.5rem)]"}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b-2 border-border px-5 py-4 sm:px-6">
@@ -606,7 +648,70 @@ function StaffProfileModal({
           </div>
 
           <div className="flex w-full min-w-0 items-start gap-2 xl:w-auto">
-            <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 md:flex-none md:grid-cols-[12rem_20rem]">
+            <div className={`grid min-w-0 flex-1 grid-cols-1 gap-2 md:flex-none ${allowContractActions && (isFreeAgent || isUserStaff || isOtherClubStaff) ? "md:grid-cols-[18rem_12rem_20rem]" : "md:grid-cols-[12rem_20rem]"}`}>
+            {allowContractActions && (isFreeAgent || isUserStaff || isOtherClubStaff) && (
+              <div className="min-h-[3.75rem] rounded-lg border border-border bg-bg px-2 py-1">
+                <p className="font-space-mono text-[9px] font-bold uppercase leading-tight tracking-wider text-text-secondary">Contract actions</p>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {isFreeAgent && (
+                    <button type="button" onClick={() => {
+                      setOfferRoles([member.primary_role]);
+                      setOfferPrimaryRole(member.primary_role);
+                      setContractAction("hire");
+                      setContractMessage(null);
+                      setStaffCounterOffer(null);
+                      setNegotiationPatience(negotiationPatienceFor("hire"));
+                      setNegotiationEnded(false);
+                      setNegotiationHasStarted(false);
+                    }} disabled={negotiationCoolingDown} className="flex items-center gap-1.5 rounded bg-accent px-2 py-1 font-space-mono text-[8.5px] font-bold uppercase text-white hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
+                      <UserPlus size={13} /> {negotiationCoolingDown ? `Available ${negotiationCooldownUntil}` : "Offer contract"}
+                    </button>
+                  )}
+                  {isUserStaff && (
+                    <>
+                      <button type="button" onClick={() => {
+                        setOfferEndSeason(String(Math.max(currentSeason + 1, careerContract?.endSeason ?? currentSeason + 2)));
+                        setOfferSalary(String((careerContract?.annualSalary ?? 10_000_000) / 10_000_000));
+                        setOfferRoles(careerContract?.roles?.slice(0, 2) ?? [member.primary_role]);
+                        setOfferPrimaryRole(careerContract?.primaryRole ?? member.primary_role);
+                        setContractAction("renew");
+                        setContractMessage(null);
+                        setStaffCounterOffer(null);
+                        setNegotiationPatience(negotiationPatienceFor("renew"));
+                        setNegotiationEnded(false);
+                        setNegotiationHasStarted(false);
+                      }} disabled={negotiationCoolingDown} className="rounded bg-accent px-2 py-1 font-space-mono text-[8.5px] font-bold uppercase text-white hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
+                        {negotiationCoolingDown ? `Available ${negotiationCooldownUntil}` : "Renew contract"}
+                      </button>
+                      <button type="button" onClick={() => {
+                        setContractAction(null);
+                        setContractMessage(null);
+                        setShowTerminationConfirm(true);
+                      }} className="flex items-center gap-1.5 rounded border border-danger/40 bg-danger/10 px-2 py-1 font-space-mono text-[8.5px] font-bold uppercase text-danger hover:bg-danger/20">
+                        <UserMinus size={13} /> Terminate
+                      </button>
+                    </>
+                  )}
+                  {isOtherClubStaff && (
+                    <button type="button" onClick={() => {
+                      const existingRoles = careerContract?.roles?.slice(0, 2) ?? [member.primary_role];
+                      setOfferRoles(existingRoles);
+                      setOfferPrimaryRole(existingRoles.includes(careerContract?.primaryRole ?? "") ? careerContract!.primaryRole : existingRoles[0]);
+                      setContractAction("poach");
+                      setContractMessage(null);
+                      setStaffCounterOffer(null);
+                      setNegotiationPatience(negotiationPatienceFor("poach"));
+                      setNegotiationEnded(false);
+                      setNegotiationHasStarted(false);
+                    }} disabled={negotiationCoolingDown} className="flex items-center gap-1.5 rounded bg-accent px-2 py-1 font-space-mono text-[8.5px] font-bold uppercase text-white hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
+                      <UserPlus size={13} /> {negotiationCoolingDown ? `Available ${negotiationCooldownUntil}` : "Approach staff"}
+                    </button>
+                  )}
+                </div>
+
+              </div>
+            )}
+
               <div className="flex h-[3.75rem] min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-bg px-3 py-2">
                 <div className="min-w-0">
                   <p className="-translate-y-1.5 font-space-mono text-[9px] font-bold uppercase leading-tight tracking-wider text-text-secondary">Ability</p>
@@ -654,50 +759,58 @@ function StaffProfileModal({
               <X size={17} />
             </button>
           </div>
-          <div ref={traitsRowRef} className="w-full min-w-0 overflow-hidden border-t border-border/60 pt-3">
+          <div ref={traitsRowRef} className="w-full min-w-0 overflow-hidden border-t border-[var(--ink)] pt-3">
             <div ref={traitsContentRef} className="flex w-max flex-nowrap items-center gap-2" style={{ transform: `scale(${traitsScale})`, transformOrigin: "left center" }}>
               {traits.map((trait) => (
-                <span key={trait} className="shrink-0 whitespace-nowrap rounded border border-accent/40 bg-accent/10 px-2.5 py-1 font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-primary">
+                <span key={trait} className="shrink-0 whitespace-nowrap rounded border border-accent/40 !bg-white px-2.5 py-1 font-space-mono text-[8px] font-bold uppercase tracking-wider !text-slate-900">
                   {fieldLabel(trait)}
                 </span>
               ))}
             </div>
           </div>
         </header>
-        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden bg-bg/40 p-3 sm:p-4 lg:grid-cols-[21rem_minmax(0,1fr)] lg:gap-4">
+        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden bg-bg/40 gap-2 p-2 lg:grid-cols-[21.5rem_minmax(0,1fr)] lg:gap-2">
           {/* LEFT SIDEBAR: Club Connections, Contract Actions */}
-          <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pr-1">
-            <div className="rounded-lg border border-border bg-surface p-3">
-              <div className="grid grid-cols-3 gap-1">
+          <div className="flex min-h-0 flex-col gap-2 overflow-y-auto lg:overflow-hidden">
+            <div className="grid min-h-[4.5rem] min-w-0 grid-cols-3 gap-1 rounded border border-border bg-surface p-3">
                 {traitProfileFacts.map(([label, value, field]) => (
                   <div key={field} className="min-w-0 rounded border border-border bg-bg p-1.5">
                     <p className="font-space-mono text-[7px] font-bold uppercase leading-tight text-text-secondary">{label}</p>
                     <p className="mt-0.5 break-words text-[9px] font-semibold leading-tight text-text-primary">{formatFieldValue(value, field)}</p>
                   </div>
                 ))}
-              </div>
             </div>
-            <div className="rounded-lg border border-border bg-surface p-4">
-              <h3 className="mb-2 font-anton text-xs uppercase text-text-primary">Club connections</h3>
+            <div className="flex h-[200px] shrink-0 flex-col overflow-hidden rounded border border-border bg-surface p-4">
+              <h3 className="mb-2 shrink-0 font-space-mono text-[13px] font-extrabold uppercase tracking-wide text-text-primary">Club connections</h3>
+              <div className="min-h-0 flex-1 overflow-y-auto">
               {clubAffinities.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap content-start gap-1">
                   {clubAffinities.map((affinity) => (
-                    <span key={affinity.teamId} className="rounded border border-border bg-bg px-2.5 py-1 font-space-mono text-[8px] font-bold uppercase text-text-primary">
+                    <span key={affinity.teamId} className="max-w-full rounded border border-border bg-bg px-2 py-0.5 font-space-mono text-[8px] font-bold uppercase leading-snug text-text-primary">
                       {affinity.teamId}{" \u00B7 "}{affinity.strength}<span className="ml-1 text-text-secondary">{affinity.reasons.map(fieldLabel).join("\u00B7")}</span>
                     </span>
                   ))}
                 </div>
               ) : <p className="text-xs text-text-secondary">No specific IPL club connection recorded.</p>}
+              </div>
             </div>
 
-            <div className="rounded-lg border border-border bg-surface p-4">
-              <h3 className="mb-2 font-anton text-xs uppercase text-text-primary">Personnel relationships</h3>
-              {relationships.length === 0 && (
+            <ExpandableProfileTile label="personnel relationships" className="h-[294px] w-full shrink-0 lg:h-auto lg:min-h-0 lg:flex-1" expandedWidthMultiplier={1.8} expansionScale={1.9}>
+              {(expanded) => (
+            <div className="flex h-full min-h-0 flex-col overflow-hidden rounded border border-border bg-surface p-5">
+              <h3 className="mb-2 shrink-0 font-space-mono text-[13px] font-extrabold uppercase tracking-wide text-text-primary">Personnel relationships</h3>
+              {relationships.length === 0 && !expanded && (
                 <p className="text-xs text-text-secondary">No personnel relationships recorded.</p>
               )}
-              {relationships.length > 0 && (
-                <div className="space-y-1">
-                  {relationships.map((relationship) => {
+              {(relationships.length > 0 || expanded) && (
+                <div className={`flex min-h-0 flex-1 gap-3 ${expanded ? "flex-row" : "flex-col"}`}>
+                  {(expanded ? ["player", "staff"] : ["all"]).map((kind) => {
+                    const entries = kind === "all" ? relationships : relationships.filter((relationship) => relationship.partner_type === kind);
+                    return <div key={kind} className="flex min-h-0 min-w-0 flex-1 flex-col">
+                      {expanded && <h4 className="mb-1 shrink-0 border-b border-border pb-1 font-space-mono text-[9px] font-bold uppercase text-text-secondary">{kind === "player" ? "Player relationships" : "Staff relationships"}</h4>}
+                      <div className="min-h-0 flex-1 space-y-1 overflow-y-auto">
+                      {entries.length === 0 && <p className="text-xs text-text-secondary">No {kind} relationships recorded.</p>}
+                  {entries.map((relationship) => {
                     const targetPlayerId = relationship.partner_type === "player"
                       ? players[relationship.partner_id]?.id
                         ?? Object.values(players).find((player) => player.name === relationship.partner_name)?.id
@@ -721,90 +834,34 @@ function StaffProfileModal({
                         onFocus={(event) => showRelationshipTooltip(event.currentTarget, relationship.subject_reason || "No reason recorded.")}
                         onBlur={() => setRelationshipTooltip(null)}
                       >
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-accent/70 bg-accent/10 font-anton text-[10px] leading-none text-accent" aria-label={`Relationship strength ${relationship.rating}`}>
+                        <span className={expanded ? "flex w-8 shrink-0 items-center justify-center font-anton text-[24px] leading-none text-accent" : "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-accent/70 bg-accent/10 font-anton text-[10px] leading-none text-accent"} aria-label={`Relationship strength ${relationship.rating}`}>
                           {relationship.rating}
                         </span>
                         <span className="flex min-w-0 flex-col leading-tight">
                           <span className="truncate font-space-mono text-[10px] font-bold text-text-primary">{relationship.partner_name}</span>
-                          <span className="truncate font-space-mono text-[8px] uppercase text-accent">{relationship.dynamic_type_name}</span>
+                          <span className={`truncate font-space-mono uppercase text-accent ${expanded ? "text-[11px]" : "text-[8px]"}`}>{relationship.dynamic_type_name}</span>
                         </span>
                       </button>
                     );
                   })}
+                      </div>
+                    </div>;
+                  })}
                 </div>
               )}
             </div>
+              )}
+            </ExpandableProfileTile>
 
-            {allowContractActions && (isFreeAgent || isUserStaff || isOtherClubStaff) && (
-              <div className="rounded-lg border-2 border-accent/40 bg-accent/5 p-4">
-                <p className="font-space-mono text-[7.5px] font-bold uppercase tracking-[0.2em] text-accent">Contract actions</p>
-                <div className="mt-2.5 flex flex-wrap gap-2">
-                  {isFreeAgent && (
-                    <button type="button" onClick={() => {
-                      setOfferRoles([member.primary_role]);
-                      setOfferPrimaryRole(member.primary_role);
-                      setContractAction("hire");
-                      setContractMessage(null);
-                      setStaffCounterOffer(null);
-                      setNegotiationPatience(negotiationPatienceFor("hire"));
-                      setNegotiationEnded(false);
-                      setNegotiationHasStarted(false);
-                    }} disabled={negotiationCoolingDown} className="flex items-center gap-1.5 rounded bg-accent px-3 py-2 font-space-mono text-[8.5px] font-bold uppercase text-white hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
-                      <UserPlus size={13} /> {negotiationCoolingDown ? `Available ${negotiationCooldownUntil}` : "Offer contract"}
-                    </button>
-                  )}
-                  {isUserStaff && (
-                    <>
-                      <button type="button" onClick={() => {
-                        setOfferEndSeason(String(Math.max(currentSeason + 1, careerContract?.endSeason ?? currentSeason + 2)));
-                        setOfferSalary(String((careerContract?.annualSalary ?? 10_000_000) / 10_000_000));
-                        setOfferRoles(careerContract?.roles?.slice(0, 2) ?? [member.primary_role]);
-                        setOfferPrimaryRole(careerContract?.primaryRole ?? member.primary_role);
-                        setContractAction("renew");
-                        setContractMessage(null);
-                        setStaffCounterOffer(null);
-                        setNegotiationPatience(negotiationPatienceFor("renew"));
-                        setNegotiationEnded(false);
-                        setNegotiationHasStarted(false);
-                      }} disabled={negotiationCoolingDown} className="rounded bg-accent px-3 py-2 font-space-mono text-[8.5px] font-bold uppercase text-white hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
-                        {negotiationCoolingDown ? `Available ${negotiationCooldownUntil}` : "Renew contract"}
-                      </button>
-                      <button type="button" onClick={() => {
-                        setContractAction(null);
-                        setContractMessage(null);
-                        setShowTerminationConfirm(true);
-                      }} className="flex items-center gap-1.5 rounded border border-danger/40 bg-danger/10 px-3 py-2 font-space-mono text-[8.5px] font-bold uppercase text-danger hover:bg-danger/20">
-                        <UserMinus size={13} /> Terminate
-                      </button>
-                    </>
-                  )}
-                  {isOtherClubStaff && (
-                    <button type="button" onClick={() => {
-                      const existingRoles = careerContract?.roles?.slice(0, 2) ?? [member.primary_role];
-                      setOfferRoles(existingRoles);
-                      setOfferPrimaryRole(existingRoles.includes(careerContract?.primaryRole ?? "") ? careerContract!.primaryRole : existingRoles[0]);
-                      setContractAction("poach");
-                      setContractMessage(null);
-                      setStaffCounterOffer(null);
-                      setNegotiationPatience(negotiationPatienceFor("poach"));
-                      setNegotiationEnded(false);
-                      setNegotiationHasStarted(false);
-                    }} disabled={negotiationCoolingDown} className="flex items-center gap-1.5 rounded bg-accent px-3 py-2 font-space-mono text-[8.5px] font-bold uppercase text-white hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
-                      <UserPlus size={13} /> {negotiationCoolingDown ? `Available ${negotiationCooldownUntil}` : "Approach staff"}
-                    </button>
-                  )}
-                </div>
 
-              </div>
-            )}
           </div>
 
           {/* RIGHT MAIN COLUMN: Top Roles, 3-Column Attributes & Preferences */}
-          <div className="flex min-h-0 flex-col gap-3 overflow-y-auto pl-1 pr-1">
+          <div className="flex min-h-0 flex-col gap-2 overflow-hidden">
             {topRoleRatings.length > 0 && (
-              <section className="rounded-lg border border-border bg-surface p-4">
+              <section className="flex shrink-0 flex-col rounded border border-border bg-surface p-5 [@media(max-height:800px)]:p-4">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
-                  <h3 className="font-anton text-xs uppercase text-text-primary">Top coaching positions</h3>
+                  <h3 className="font-space-mono text-[13px] font-extrabold uppercase tracking-wide text-text-primary">Top coaching positions</h3>
                   <span className="font-space-mono text-[7px] uppercase text-text-secondary">Suitability rating</span>
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -863,22 +920,22 @@ function StaffProfileModal({
                 "fielding_coaching",
                 "wicketkeeping",
                 "wicketkeeping_coaching",
-                "technical",
-                "technical_coaching",
               ];
 
               const knowledgeKeys = [
                 "tactical_knowledge",
                 "tactical",
+                "technical",
+                "technical_coaching",
                 "judging_ability",
                 "judging_potential",
-                "youth_development",
               ];
 
               const managerialKeys = [
                 "man_management",
                 "motivation",
                 "player_development",
+                "youth_development",
               ];
 
               const renderAttributeRow = (key: string) => {
@@ -888,7 +945,7 @@ function StaffProfileModal({
                 return (
                   <div key={key} className="grid grid-cols-[9.5rem_minmax(0,1fr)_1.75rem] items-center gap-2">
                     <span className="font-space-mono text-[8.5px] font-bold uppercase text-text-secondary whitespace-nowrap" title={fieldLabel(key)}>
-                      {fieldLabel(key).replace(" Coaching", "")}
+                      {key === "tactical_knowledge" ? "Tactical" : fieldLabel(key).replace(" Coaching", "")}
                       {frozenStaffAttributes && `attr:${key}` in frozenStaffAttributes && (
                         <Lock size={8} className="ml-1 inline-block align-middle text-accent" aria-label="Frozen" />
                       )}
@@ -913,27 +970,28 @@ function StaffProfileModal({
               };
 
               const classifiedKeys = new Set([...coachingKeys, ...knowledgeKeys, ...managerialKeys]);
-              const otherKeys = Array.from(attrMap.keys()).filter((k) => !classifiedKeys.has(k));
+              const otherKeys = Array.from(attrMap.keys()).filter((k) => !classifiedKeys.has(k) && k !== "reputation");
 
               return (
-                <section className="rounded-lg border border-border bg-surface p-4">
+                <section className="flex shrink-0 flex-col rounded border border-border bg-surface p-5 pt-2 [@media(max-height:800px)]:p-4 [@media(max-height:800px)]:pt-2">
+                  <h3 className="mb-2 font-space-mono text-[13px] font-extrabold uppercase tracking-wide text-text-primary">Skills</h3>
                   <div className="grid grid-cols-3 gap-5">
-                    <div className="flex flex-col gap-2.5">
-                      <h4 className="border-b border-border/60 pb-1 font-space-mono text-[8.5px] font-bold uppercase tracking-wider text-accent">
+                    <div className="flex flex-col justify-between gap-2 [@media(max-height:800px)]:gap-2">
+                      <h4 className="border-b border-border/60 pb-1 font-space-mono text-[12px] font-extrabold uppercase tracking-wider text-accent">
                         Domains
                       </h4>
                       {coachingKeys.map(renderAttributeRow)}
                     </div>
 
-                    <div className="flex flex-col gap-2.5">
-                      <h4 className="border-b border-border/60 pb-1 font-space-mono text-[8.5px] font-bold uppercase tracking-wider text-gold">
+                    <div className="flex flex-col gap-2 [@media(max-height:800px)]:gap-2">
+                      <h4 className="border-b border-border/60 pb-1 font-space-mono text-[12px] font-extrabold uppercase tracking-wider text-gold">
                         Knowledge
                       </h4>
                       {knowledgeKeys.map(renderAttributeRow)}
                     </div>
 
-                    <div className="flex flex-col gap-2.5">
-                      <h4 className="border-b border-border/60 pb-1 font-space-mono text-[8.5px] font-bold uppercase tracking-wider text-success">
+                    <div className="flex flex-col gap-2 [@media(max-height:800px)]:gap-2">
+                      <h4 className="border-b border-border/60 pb-1 font-space-mono text-[12px] font-extrabold uppercase tracking-wider text-success">
                         Managerial
                       </h4>
                       {managerialKeys.map(renderAttributeRow)}
@@ -945,9 +1003,9 @@ function StaffProfileModal({
             })()}
 
             {traitPreferences.length > 0 && (
-              <section className="rounded-lg border border-border bg-surface p-3">
-                <h3 className="mb-2 font-anton text-xs uppercase text-text-primary">Behavioural preferences</h3>
-                <div className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
+              <section className="flex min-h-0 flex-1 flex-col rounded border border-border bg-surface p-3">
+                <h3 className="mb-2 font-space-mono text-[13px] font-extrabold uppercase tracking-wide text-text-primary">Behavioural preferences</h3>
+                <div className="grid min-h-0 flex-1 grid-cols-1 content-between gap-x-4 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-3">
                   {traitPreferences.map(([preference, value]) => {
                     const boundedValue = Math.max(0, Math.min(100, value));
                     const preferenceColor = getStaffPreferenceColor(boundedValue);
@@ -1119,17 +1177,30 @@ function StaffProfileModal({
   );
 }
 
-export function LinkedStaffProfile({ staffId, customFixtures, onClose }: { staffId: string; customFixtures?: ProfileModalMatch[]; onClose: () => void }) {
-  const [directory, setDirectory] = useState<StaffResponse | null>(null);
+export function LinkedStaffProfile(props: { staffId: string; customFixtures?: ProfileModalMatch[]; onClose: () => void; page?: boolean }) {
+  return props.page ? <StaffProfilePageContent {...props} /> : <StaffProfileRedirect staffId={props.staffId} onClose={props.onClose} />;
+}
+
+function StaffProfilePageContent({ staffId, customFixtures, onClose }: { staffId: string; customFixtures?: ProfileModalMatch[]; onClose: () => void }) {
+  const [directory, setDirectory] = useState<StaffResponse | null>(() => getCachedStaffDirectory() as unknown as StaffResponse | null);
+  const [profile, setProfile] = useState<{ id: string; member: StaffMember | null } | null>(null);
   const [error, setError] = useState(false);
   const careerStaff = useGameStore((state) => state.careerStaff);
   const teams = useGameStore((state) => state.teams);
   const initializeCareerStaff = useGameStore((state) => state.initializeCareerStaff);
+  const delegated = useGameStore((state) => state.delegateStaffToCeo);
   const generatedMember = careerStaff.generatedProfiles[staffId];
 
   useEffect(() => {
-    if (generatedMember) return;
+    if (generatedMember || (directory && careerStaff.initialized)) return;
     let active = true;
+    setError(false);
+    if (careerStaff.initialized) {
+      loadStaffMember(staffId).then(member => {
+        if (active) setProfile({ id: staffId, member: member as unknown as StaffMember | null });
+      }).catch(() => { if (active) setError(true); });
+      return () => { active = false; };
+    }
     loadStaffDirectory().then((result) => {
       if (!active) return;
       const data = result as unknown as StaffResponse;
@@ -1137,23 +1208,61 @@ export function LinkedStaffProfile({ staffId, customFixtures, onClose }: { staff
       setDirectory(data);
     }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
-  }, [generatedMember, initializeCareerStaff]);
+  }, [staffId, generatedMember, directory, careerStaff.initialized, initializeCareerStaff]);
 
-  const member = generatedMember
+  let member: StaffMember | undefined = generatedMember
     ? { ...generatedMember, current_ability: generatedMember.current_ability ?? null, potential_ability: generatedMember.potential_ability ?? null }
-    : directory?.members.find((entry) => entry.id === staffId);
+    : directory?.members.find((entry) => entry.id === staffId) ?? (profile?.id === staffId ? profile.member ?? undefined : undefined);
   const contract = careerStaff.contracts[staffId];
-  const assignment = directory?.assignments.find((entry) => entry.staff_id === staffId && entry.role === member?.primary_role)
-    ?? directory?.assignments.find((entry) => entry.staff_id === staffId)
-    ?? (member ? { staff_id: staffId, team_id: contract?.teamId ?? "Free agent", role: member.primary_role, start_season: 2026 } : undefined);
-
-  if (member && assignment) {
-    return <StaffProfileModal member={member} assignment={assignment} team={teams[assignment.team_id]} allowContractActions={false} customFixtures={customFixtures} onClose={onClose} />;
+  if (member && contract) {
+    member = {
+        ...member,
+        coaching_attributes: contract.coachingAttributes,
+        ...contract.coachingAttributes,
+        current_real_team_id: contract.teamId,
+        full_name: contract.fullName,
+        country: contract.country,
+        date_of_birth: contract.dateOfBirth ?? member.date_of_birth,
+        loyalty: contract.loyalty,
+        ambition: contract.ambition,
+        adaptability: contract.adaptability,
+        coaching_philosophy: contract.coachingPhilosophy ?? member.coaching_philosophy,
+        preferred_team_strategy: contract.preferredTeamStrategy ?? member.preferred_team_strategy,
+        secondary_roles: contract.roles.filter((role) => role !== contract.primaryRole),
+        primary_role: contract.primaryRole,
+        role_ratings: contract.roleRatings,
+        current_ability: contract.currentAbility,
+        potential_ability: contract.potentialAbility,
+        reputation: contract.reputation,
+        experience_years: contract.experienceYears,
+        development_phase: contract.developmentPhase,
+        retirement_age: contract.retirementAge,
+        learning_rate: contract.learningRate,
+        is_available: contract.status === "free_agent",
+        contract_start_year: contract.startSeason,
+        contract_end_year: contract.endSeason,
+        contract_status: contract.status === "free_agent"
+          ? "uncontracted"
+          : contract.contractType === "rolling" ? "rolling" : "fixed_term",
+        annual_salary: contract.annualSalary,
+        traits: (contract as any).traits ?? member.traits,
+        trait_preferences: (contract as any).traitPreferences ?? member.trait_preferences,
+      };
   }
+  const assignment = member ? {
+    staff_id: staffId,
+    team_id: contract?.teamId ?? member.current_real_team_id ?? "Free agent",
+    role: contract?.primaryRole ?? member.primary_role,
+    start_season: contract?.startSeason ?? 2026,
+  } : undefined;
+  if (member && assignment) {
+    return <StaffProfileModal page member={member} assignment={assignment} team={teams[assignment.team_id]} allowContractActions={!delegated} customFixtures={customFixtures} onClose={onClose} />;
+  }
+  if (!error && !directory && profile?.id !== staffId) return <ProfileLoading kind="staff" />;
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-4" onMouseDown={onClose}>
+    <div className="flex h-full items-center justify-center p-4">
       <div className="rounded border border-border bg-surface p-5 text-sm text-text-primary" onMouseDown={(event) => event.stopPropagation()}>
-        {error || directory ? "Staff profile unavailable." : "Loading staff profile..."}
+        Staff profile unavailable.
         <button type="button" className="ml-4 text-accent" onClick={onClose}>Close</button>
       </div>
     </div>
@@ -1161,7 +1270,7 @@ export function LinkedStaffProfile({ staffId, customFixtures, onClose }: { staff
 }
 
 export default function StaffManagementPage({ teams, mode = "club", initialStaffSlug = null, customFixtures }: StaffManagementPageProps) {
-  const [data, setData] = useState<StaffResponse | null>(null);
+  const [data, setData] = useState<StaffResponse | null>(() => getCachedStaffDirectory() as unknown as StaffResponse | null);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [selectedStaffId, setSelectedStaffId] = useState<string | null>(null);
@@ -1605,7 +1714,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
                   <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-h-[68px] items-center gap-3 border-b border-r border-hairline px-4 py-2.5 text-left hover:bg-black/[0.025] dark:hover:bg-white/[0.025]">
                     <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent/10 font-space-mono text-[9px] font-bold text-text-primary">{initials(member.full_name)}</div>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-bold text-text-primary group-hover:underline">{member.full_name}</p>
+                      <p className="truncate text-sm font-bold text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</p>
                       <p className="mt-0.5 truncate font-space-mono text-[7px] font-bold uppercase text-text-secondary">Primary · {roleLabel(primaryAssignment.role)} {ratingForRole(member, primaryAssignment.role) ?? "–"}</p>
                       {secondaryAssignments[0] && <p className="truncate font-space-mono text-[7px] font-bold uppercase text-accent">Secondary · {roleLabel(secondaryAssignments[0].role)} {ratingForRole(member, secondaryAssignments[0].role) ?? "–"}</p>}
                     </div>
@@ -1742,7 +1851,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
               return (
                 <button type="button" key={member.id} style={recruitmentGridStyle} onClick={() => setSelectedStaffId(member.id)} className={`grid w-full min-w-0 ${recruitmentMarketColumns} items-center gap-1.5 border-b border-hairline px-3 py-2 text-left hover:bg-accent/[0.04]`}>
                   <StaffMarketCells order={visibleStaffColumns}>
-                  <span className="min-w-0"><span className="block truncate text-xs font-bold text-text-primary">{member.full_name}</span><span className="block truncate font-space-mono text-[6px] uppercase text-text-secondary">{String(member.country ?? "Unknown")} · Age {ageFromDateOfBirth(member.date_of_birth) ?? "–"}</span></span>
+                  <span className="min-w-0"><span className="block truncate text-xs font-bold text-text-primary">{member.known_as?.trim() || member.full_name}</span><span className="block truncate font-space-mono text-[6px] uppercase text-text-secondary">{String(member.country ?? "Unknown")} · Age {ageFromDateOfBirth(member.date_of_birth) ?? "–"}</span></span>
                   <span className="min-w-0 truncate font-space-mono text-[7px] font-bold uppercase text-text-primary">{roleLabel(displayRole)} <strong className="text-accent">{ratingForRole(member, displayRole) ?? "–"}</strong></span>
                   <span className="text-center font-anton text-sm text-text-primary">{member.current_ability ?? "–"}</span><span className="text-center font-anton text-sm text-text-primary">{member.potential_ability ?? "–"}</span>
                   <span className="flex min-w-0 flex-wrap gap-1 overflow-hidden font-space-mono text-[7px] font-bold uppercase text-text-secondary">
@@ -1856,7 +1965,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
               <div className="grid min-h-0 flex-1 grid-cols-2 content-start overflow-y-auto">
                 {activeStaff.map(({ member, primary, secondary }) => {
                   const contract = careerStaff.contracts[member.id];
-                  return <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-h-[66px] items-center gap-3 border-b border-r border-hairline px-4 py-2.5 text-left hover:bg-accent/5"><span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-black/[0.055] font-space-mono text-[8px] font-bold text-text-primary dark:bg-white/[0.08]">{initials(member.full_name)}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-text-primary group-hover:underline">{member.full_name}</span><span className="mt-1 block truncate font-space-mono text-[7px] font-bold uppercase text-text-secondary">{roleLabel(primary.role)}{secondary ? ` · ${roleLabel(secondary.role)}` : ""}</span></span><span className="text-right"><span className="block font-anton text-lg leading-none text-text-primary">{ratingForRole(member, primary.role) ?? "–"}</span><span className="mt-1 block font-space-mono text-[6px] uppercase text-text-secondary">{contract?.endSeason ?? "Rolling"}</span></span></button>;
+                  return <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-h-[66px] items-center gap-3 border-b border-r border-hairline px-4 py-2.5 text-left hover:bg-accent/5"><span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-black/[0.055] font-space-mono text-[8px] font-bold text-text-primary dark:bg-white/[0.08]">{initials(member.full_name)}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</span><span className="mt-1 block truncate font-space-mono text-[7px] font-bold uppercase text-text-secondary">{roleLabel(primary.role)}{secondary ? ` · ${roleLabel(secondary.role)}` : ""}</span></span><span className="text-right"><span className="block font-anton text-lg leading-none text-text-primary">{ratingForRole(member, primary.role) ?? "–"}</span><span className="mt-1 block font-space-mono text-[6px] uppercase text-text-secondary">{contract?.endSeason ?? "Rolling"}</span></span></button>;
                 })}
                 {activeVacancySearches.map((search) => {
                   const interim = search.interimStaffId ? memberById.get(search.interimStaffId) : null;
@@ -1889,7 +1998,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
             <div className="grid min-h-0 flex-1 grid-cols-3 content-start overflow-y-auto">
               {directory.map((member) => {
                 const contract = careerStaff.contracts[member.id]; const club = teams.find((team) => team.id === contract?.teamId); const role = contract?.primaryRole ?? member.primary_role;
-                return <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-w-0 items-center gap-3 border-b border-r border-hairline px-4 py-2 text-left hover:bg-accent/5"><span className="flex size-8 shrink-0 items-center justify-center rounded font-anton text-[9px]" style={{ backgroundColor: marketScope === "contracted" ? club?.primaryColor ?? "var(--border)" : "var(--border)", color: marketScope === "contracted" ? club?.textColor ?? "#fff" : "var(--text-primary)" }}>{marketScope === "contracted" ? club?.shortName ?? contract?.nationalTeamId ?? "?" : initials(member.full_name)}</span><span className="min-w-0 flex-1"><span className="block truncate text-xs font-bold text-text-primary group-hover:underline">{member.full_name}</span><span className="mt-0.5 block truncate font-space-mono text-[7px] font-bold uppercase text-text-secondary">{roleLabel(role)}{club ? ` · ${club.shortName}` : nationalEmployer(contract) ? ` · ${nationalEmployer(contract)}` : ""}</span></span><span className="font-anton text-base text-text-primary">{ratingForRole(member, role) ?? "–"}</span></button>;
+                return <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-w-0 items-center gap-3 border-b border-r border-hairline px-4 py-2 text-left hover:bg-accent/5">{marketScope === "contracted" && !club && contract?.nationalTeamId ? <NationalTeamFlag teamId={contract.nationalTeamId} className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded border border-black/10 text-xs" /> : <span className="flex size-8 shrink-0 items-center justify-center rounded font-anton text-[9px]" style={{ backgroundColor: marketScope === "contracted" ? club?.primaryColor ?? "var(--border)" : "var(--border)", color: marketScope === "contracted" ? club?.textColor ?? "#fff" : "var(--text-primary)" }}>{marketScope === "contracted" ? club?.shortName ?? contract?.nationalTeamId ?? "?" : initials(member.full_name)}</span>}<span className="min-w-0 flex-1"><span className="block truncate text-xs font-bold text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</span><span className="mt-0.5 block truncate font-space-mono text-[7px] font-bold uppercase text-text-secondary">{roleLabel(role)}{club ? ` · ${club.shortName}` : nationalEmployer(contract) ? ` · ${nationalEmployer(contract)}` : ""}</span></span><span className="font-anton text-base text-text-primary">{ratingForRole(member, role) ?? "–"}</span></button>;
               })}
             </div>
           </section>
@@ -1950,7 +2059,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
                     <div className="min-h-0 flex-1 overflow-y-auto">
                       {staffEntries.map(({ member, primaryAssignment, secondaryAssignment }) => (
                         <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b border-hairline px-2.5 py-1.5 text-left hover:bg-accent/5">
-                          <div className="min-w-0"><p className="truncate text-[11px] font-bold leading-tight text-text-primary group-hover:underline">{member.full_name}</p><p className="truncate font-space-mono text-[6px] font-bold uppercase text-text-secondary">{roleLabel(primaryAssignment.role)}{secondaryAssignment ? ` + ${roleLabel(secondaryAssignment.role)}` : ""}</p></div>
+                          <div className="min-w-0"><p className="truncate text-[11px] font-bold leading-tight text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</p><p className="truncate font-space-mono text-[6px] font-bold uppercase text-text-secondary">{roleLabel(primaryAssignment.role)}{secondaryAssignment ? ` + ${roleLabel(secondaryAssignment.role)}` : ""}</p></div>
                           <div className="text-right"><span className="font-anton text-sm leading-none text-text-primary">{ratingForRole(member, primaryAssignment.role) ?? "–"}</span>{secondaryAssignment && <span className="ml-1 font-space-mono text-[6px] font-bold text-accent">/{ratingForRole(member, secondaryAssignment.role) ?? "–"}</span>}</div>
                         </button>
                       ))}
@@ -1969,7 +2078,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
                 {freeAgents.map((member) => (
                   <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-w-0 items-center gap-2 border-b border-r border-hairline px-3 py-1.5 text-left hover:bg-accent/5">
                     <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent/10 font-space-mono text-[6px] font-bold text-text-primary">{initials(member.full_name)}</span>
-                    <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-bold text-text-primary group-hover:underline">{member.full_name}</span><span className="block truncate font-space-mono text-[6px] font-bold uppercase text-text-secondary">{roleLabel(member.primary_role)}</span></span>
+                    <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-bold text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</span><span className="block truncate font-space-mono text-[6px] font-bold uppercase text-text-secondary">{roleLabel(member.primary_role)}</span></span>
                     <span className="font-anton text-sm text-text-primary">{ratingForRole(member, member.primary_role) ?? "–"}</span>
                   </button>
                 ))}
@@ -1985,8 +2094,8 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
                   const club = teams.find((team) => team.id === contract?.teamId);
                   return (
                     <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-w-0 items-center gap-2 border-b border-r border-hairline px-3 py-1.5 text-left hover:bg-gold/5">
-                      <span className="flex size-6 shrink-0 items-center justify-center rounded font-anton text-[7px]" style={{ backgroundColor: club?.primaryColor ?? "var(--border)", color: club?.textColor ?? "#fff" }}>{club?.shortName ?? contract?.nationalTeamId ?? "?"}</span>
-                      <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-bold text-text-primary group-hover:underline">{member.full_name}</span><span className="block truncate font-space-mono text-[6px] font-bold uppercase text-text-secondary">{roleLabel(contract?.primaryRole ?? member.primary_role)}</span></span>
+                      {!club && contract?.nationalTeamId ? <NationalTeamFlag teamId={contract.nationalTeamId} className="flex size-6 shrink-0 items-center justify-center overflow-hidden rounded border border-black/10 text-xs" /> : <span className="flex size-6 shrink-0 items-center justify-center rounded font-anton text-[7px]" style={{ backgroundColor: club?.primaryColor ?? "var(--border)", color: club?.textColor ?? "#fff" }}>{club?.shortName ?? contract?.nationalTeamId ?? "?"}</span>}
+                      <span className="min-w-0 flex-1"><span className="block truncate text-[11px] font-bold text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</span><span className="block truncate font-space-mono text-[6px] font-bold uppercase text-text-secondary">{roleLabel(contract?.primaryRole ?? member.primary_role)}</span></span>
                       <span className="font-anton text-sm text-text-primary">{ratingForRole(member, contract?.primaryRole ?? member.primary_role) ?? "–"}</span>
                     </button>
                   );
@@ -2160,14 +2269,14 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
                       key={member.id}
                       onClick={() => setSelectedStaffId(member.id)}
                       className="group w-full px-4 py-3 text-left transition-colors hover:bg-black/[0.025] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent dark:hover:bg-white/[0.025]"
-                      aria-label={`View ${member.full_name}'s staff profile`}
+                      aria-label={`View ${member.known_as?.trim() || member.full_name}'s staff profile`}
                     >
                       <div className="flex items-center gap-3">
                         <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-black/[0.06] font-space-mono text-[9px] font-bold text-text-primary dark:bg-white/[0.08]">
                           {initials(member.full_name)}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate font-barlow text-sm font-bold text-text-primary underline-offset-2 group-hover:underline">{member.full_name}</p>
+                          <p className="truncate font-barlow text-sm font-bold text-text-primary underline-offset-2 group-hover:underline">{member.known_as?.trim() || member.full_name}</p>
                           <p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.14em] text-text-secondary">{roleLabel(primaryAssignment.role)}</p>
                         </div>
                         {ratingForRole(member, primaryAssignment.role) !== null && (
@@ -2235,7 +2344,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
               >
                 <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent/10 font-space-mono text-[9px] font-bold text-text-primary">{initials(member.full_name)}</div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-text-primary group-hover:underline">{member.full_name}</p>
+                  <p className="truncate text-sm font-bold text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</p>
                   <p className="font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-secondary">{roleLabel(member.primary_role)}</p>
                 </div>
                 <span className="font-anton text-lg text-text-primary">{ratingForRole(member, member.primary_role) ?? "–"}</span>
@@ -2264,7 +2373,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
               <button type="button" key={member.id} onClick={() => setSelectedStaffId(member.id)} className="group flex items-center gap-3 border-b border-r border-hairline px-4 py-3 text-left transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.025]">
                 <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-gold/10 font-space-mono text-[9px] font-bold text-text-primary">{initials(member.full_name)}</div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-text-primary group-hover:underline">{member.full_name}</p>
+                  <p className="truncate text-sm font-bold text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</p>
                   <p className="font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-secondary">{club?.shortName ?? nationalEmployer(contract) ?? contract?.teamId} · {roleLabel(contract?.primaryRole ?? member.primary_role)}</p>
                 </div>
                 <span className="font-anton text-lg text-text-primary">{ratingForRole(member, contract?.primaryRole ?? member.primary_role) ?? "–"}</span>

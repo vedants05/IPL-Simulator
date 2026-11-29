@@ -1,14 +1,15 @@
 "use client";
 import { isT20IRetiredOn, t20iRetirementDescription } from "@/lib/logic/internationalRetirements";
+import { internationalMilestonesForSeason } from "@/lib/data/internationalMilestones";
 import { formatDisplayDate } from "@/lib/logic/displayDate";
 import { useEffect,useMemo,useState } from "react";
-import { ChevronLeft,ChevronRight,Globe2,Search,Trophy } from "lucide-react";
+import { ChevronLeft,ChevronRight,Search,Trophy } from "lucide-react";
 import { getInternationalLeaders,INTERNATIONAL_TEAMS,internationalProfileName,internationalProgrammePreview,internationalTeamName,type InternationalCareerState,type InternationalFixture,type InternationalPlayerProfile,type InternationalPlayerStats,type InternationalSeries } from "@/lib/logic/international";
 import { useGameStore } from "@/lib/store/gameStore";
 import type { CareerStaffContract } from "@/lib/logic/staffContracts";
 
-type View="overview"|"fixtures"|"teams"|"rankings"|"stats"|"worldcup"|"history";
-const VIEWS:View[]=["overview","fixtures","teams","rankings","stats","worldcup","history"];
+type View="overview"|"fixtures"|"teams"|"rankings"|"stats"|"worldcup"|"history"|"events";
+const VIEWS:View[]=["overview","fixtures","events","teams","rankings","stats","worldcup","history"];
 const CORE=new Set(["IND","AUS","ENG","SA","NZ","WI","SL"]);
 const bowler=(p?:InternationalPlayerProfile)=>p?.role==="Pace Bowler"||p?.role==="Spin Bowler"||p?.role==="All-Rounder";
 const team=(id:string)=>INTERNATIONAL_TEAMS.find(t=>t.id===id);
@@ -17,6 +18,7 @@ const overs=(b:number)=>`${Math.floor(b/6)}.${b%6}`;
 
 export default function InternationalPage({career,onOpenFullPlayer}:{career:InternationalCareerState;onOpenFullPlayer?:(id:string)=>void}){
  const [view,setView]=useState<View>("overview"),[teamId,setTeamId]=useState<string|null>(null),[match,setMatch]=useState<InternationalFixture|null>(null),[light,setLight]=useState<string|null>(null),[query,setQuery]=useState("");
+ const currentDate=useGameStore(state=>state.currentDate);
  const preview=useMemo(()=>internationalProgrammePreview(career.season+1),[career.season]);
  const programmeCareer=useMemo<InternationalCareerState>(()=>({...career,series:[...career.series,...preview.series],fixtures:[...career.fixtures,...preview.fixtures]}),[career,preview]);
  const played=useMemo(()=>career.fixtures.filter(f=>f.played).sort((a,b)=>b.date.localeCompare(a.date)),[career.fixtures]);
@@ -25,16 +27,50 @@ export default function InternationalPage({career,onOpenFullPlayer}:{career:Inte
  const openPlayer=(id:string)=>{const p=career.profiles[id];if(p?.fullPlayerId&&onOpenFullPlayer)onOpenFullPlayer(p.fullPlayerId);else if(p)setLight(id)};
  const nav=(v:View)=>{setView(v);setTeamId(null)};
  return <div className="mx-auto flex h-full min-h-0 w-full min-w-0 max-w-[1560px] flex-col overflow-hidden p-2 sm:p-3">
-  <header className="z-30 shrink-0 overflow-hidden rounded-xl border border-border bg-surface/95 shadow-sm backdrop-blur">
-   <div className="flex flex-wrap items-center gap-3 px-3 py-2.5 sm:px-4"><div className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent text-white"><Globe2 size={18}/></div><div className="min-w-40 flex-1"><p className="font-space-mono text-[6px] font-bold uppercase tracking-[.2em] text-accent">Global T20 circuit · {career.season}</p><h1 className="font-anton text-xl uppercase">International T20</h1></div><HeadFact label="Next match" value={upcoming[0]?`${internationalTeamName(upcoming[0].teamA)} v ${internationalTeamName(upcoming[0].teamB)}`:"Season complete"}/><label className="relative w-full shrink-0 sm:w-56"><Search className="absolute left-3 top-2 text-text-secondary" size={13}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search teams or players" className="h-8 w-full rounded-lg border border-border bg-bg pl-9 pr-3 text-[9px] outline-none focus:border-accent"/></label></div>
-   <nav className="flex overflow-x-auto border-t border-border px-2">{VIEWS.map(v=><button key={v} onClick={()=>nav(v)} className={`relative min-w-max flex-1 px-4 py-2 font-space-mono text-[7px] font-bold uppercase ${view===v?"text-accent":"text-text-secondary"}`}>{v}{view===v&&<span className="absolute inset-x-3 bottom-0 h-0.5 bg-accent"/>}</button>)}</nav>
-  </header>
-  <main className="mt-3 min-h-0 min-w-0 flex-1 overflow-hidden">{query?<SearchView q={query} career={career} team={id=>{setTeamId(id);setView("teams");setQuery("")}} player={openPlayer}/>:view==="overview"?<Overview career={programmeCareer} played={played} upcoming={upcoming} leaders={leaders} match={setMatch} nav={nav} team={id=>{setTeamId(id);setView("teams")}} player={openPlayer}/>:view==="fixtures"?<Fixtures career={programmeCareer} match={setMatch}/>:view==="teams"?(teamId?<Country career={programmeCareer} id={teamId} back={()=>setTeamId(null)} player={openPlayer} match={setMatch}/>:<Teams career={career} select={setTeamId}/>):view==="rankings"?<Rankings career={career} select={id=>{setTeamId(id);setView("teams")}}/>:view==="stats"?<Stats career={career} player={openPlayer}/>:view==="worldcup"?<WorldCup career={career} match={setMatch}/>:<Archive career={career}/>}</main>
+  <div className="flex shrink-0 flex-wrap items-center gap-x-2 rounded-xl border border-border bg-surface px-2">
+   <nav aria-label="International pages" className="flex min-w-0 flex-1 overflow-x-auto">
+    {VIEWS.map(v=>(
+     <button key={v} type="button" onClick={()=>{nav(v);setQuery("")}} aria-pressed={!query&&view===v}
+      className={`relative min-w-max flex-1 px-3 py-3 font-space-mono text-[9px] font-bold uppercase hover:text-accent ${!query&&view===v?"text-accent":"text-text-secondary"}`}>
+      {v==="worldcup"?"World Cup":v}
+      {!query&&view===v&&<span className="absolute inset-x-2 bottom-0 h-0.5 bg-accent"/>}
+     </button>
+    ))}
+   </nav>
+   <label className="relative my-1 w-full shrink-0 sm:w-44">
+    <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-2 text-text-secondary" size={12}/>
+    <input type="search" aria-label="Search international teams or players" value={query} onChange={e=>setQuery(e.target.value)}
+     placeholder="Search teams or players" className="h-7 w-full rounded border border-border bg-bg pl-7 pr-2 text-[9px] outline-none focus:border-accent"/>
+   </label>
+  </div>
+  <main className="mt-3 min-h-0 min-w-0 flex-1 overflow-hidden">{query?<SearchView q={query} career={career} team={id=>{setTeamId(id);setView("teams");setQuery("")}} player={openPlayer}/>:view==="overview"?<Overview career={programmeCareer} played={played} upcoming={upcoming} leaders={leaders} match={setMatch} nav={nav} team={id=>{setTeamId(id);setView("teams")}} player={openPlayer}/>:view==="events"?<InternationalEvents date={currentDate}/>:view==="fixtures"?<Fixtures career={programmeCareer} match={setMatch}/>:view==="teams"?(teamId?<Country career={programmeCareer} id={teamId} back={()=>setTeamId(null)} player={openPlayer} match={setMatch}/>:<Teams career={career} select={setTeamId}/>):view==="rankings"?<Rankings career={career} select={id=>{setTeamId(id);setView("teams")}}/>:view==="stats"?<Stats career={career} player={openPlayer}/>:view==="worldcup"?<WorldCup career={career} match={setMatch}/>:<Archive career={career}/>}</main>
   {match&&<Scorecard fixture={match} career={career} close={()=>setMatch(null)} player={openPlayer}/>} {light&&<LightProfile p={career.profiles[light]} s={career.careerStats[light]} close={()=>setLight(null)}/>} 
  </div>
 }
 
-function HeadFact({label,value}:{label:string;value:string}){return <div className="hidden max-w-56 lg:block"><p className="font-space-mono text-[6px] uppercase text-text-secondary">{label}</p><p className="truncate text-[10px] font-bold">{value}</p></div>}
+function InternationalEvents({date}:{date:string}) {
+ const year = Number(date.slice(0, 4));
+ const events = Array.from({length: 6}, (_, offset) => year + offset - 1)
+  .flatMap(internationalMilestonesForSeason)
+  .filter(event => (event.endsOn ?? event.startsOn) >= date);
+ return (
+  <Panel className="h-full overflow-y-auto p-4">
+   <Title title="Upcoming international events"/>
+   <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+    {events.map(event => (
+     <article key={event.name + event.startsOn} className="rounded-lg border border-border bg-bg px-3 py-2">
+      <p className="flex items-center justify-between gap-2 font-space-mono text-[9px] font-bold uppercase text-accent">
+       {event.format}<span className="text-text-secondary">{event.projected ? "Projected" : "Scheduled"}</span>
+      </p>
+      <h3 className="mt-1 font-barlow-condensed text-lg font-bold">{event.name}</h3>
+      <p className="text-xs">{event.window}</p>
+      <p className="mt-1 text-xs text-text-secondary">Host · {event.hosts.length ? event.hosts.join(" · ") : "To be confirmed"}</p>
+     </article>
+    ))}
+   </div>
+  </Panel>
+ );
+}
 function Panel({children,className=""}:{children:React.ReactNode;className?:string}){return <section className={`rounded-xl border border-border bg-surface ${className}`}>{children}</section>}
 function Title({over,title,action}:{over?:string;title:string;action?:React.ReactNode}){return <div className="flex items-end justify-between gap-3"><div>{over&&<p className="font-space-mono text-[7px] font-bold uppercase text-accent">{over}</p>}<h2 className="font-anton text-xl uppercase">{title}</h2></div>{action}</div>}
 function Metric({v,l}:{v:string|number;l:string}){return <div className="rounded-lg border border-border bg-bg p-3"><b className="font-anton text-xl">{v}</b><p className="font-space-mono text-[6px] uppercase text-text-secondary">{l}</p></div>}
@@ -65,7 +101,7 @@ function rank(c:InternationalCareerState,id:string){return Object.entries(c.rank
 function LeaderBox({l,n}:{l:string;n:string}){return <div className="min-w-0 rounded border border-white/15 bg-white/10 px-3 py-2 sm:w-36"><small className="text-[8px] text-white/60">{l}</small><p className="truncate text-[9px] font-bold">{n}</p></div>}
 function Squad({squad,career,st,player}:{squad:InternationalPlayerProfile[];career:InternationalCareerState;st:InternationalCareerState["teams"][string];player:(id:string)=>void}){
  const groups:[string,(p:InternationalPlayerProfile)=>boolean][]=[
-  ["Openers",p=>!!p.isOpener],
+  ["Openers",p=>!!p.isOpener&&(p.role==="Batsman"||p.role==="WK-Batsman")],
   ["Top & middle order",p=>!p.isOpener&&(p.role==="Batsman"||p.role==="WK-Batsman")],
   ["All-rounders",p=>p.role==="All-Rounder"],
   ["Pace bowlers",p=>p.role==="Pace Bowler"],

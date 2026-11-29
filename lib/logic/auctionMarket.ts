@@ -76,18 +76,11 @@ export function getAuctionPotentialRating(player: Player): number {
   return player.auctionPotentialRating ?? getRawAuctionPotential(player);
 }
 
-export function hasOpeningSeasonDhoniRetirementGrace(player: Player): boolean {
-  return player.name === "MS Dhoni"
-    && player.careerState?.lastAgedSeason === 2027
-    && player.careerState.lastDevelopmentSeason === undefined;
-}
-
 export function isPlayerAuctionEligible(player: Player): boolean {
   if (calibrationMode === "legacy") return true;
   if (
     player.age >= 40
     && Math.max(player.currentBatting ?? 0, player.currentBowling ?? 0) < 80
-    && !hasOpeningSeasonDhoniRetirementGrace(player)
   ) return false;
   return getRawAuctionRating(player) >= 67;
 }

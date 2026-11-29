@@ -1,4 +1,6 @@
 "use client";
+import { MatchAvailabilityMarker } from "@/components/shared/MatchAvailabilityMarker";
+
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useGameStore } from "@/lib/store/gameStore";
@@ -6,6 +8,9 @@ import { formatPrice } from "@/lib/logic/auctionRules";
 import {
   getMiniAuctionPurseLakhs,
   getMiniAuctionContractPrice,
+  getMiniRetentionDeduction,
+  getOfficialMiniAuctionKeeps,
+  hasOfficialOpeningRetentions,
   selectAIMiniAuctionKeeps,
   validateMiniAuctionRetentions,
 } from "@/lib/logic/miniAuctionRetention";
@@ -14,6 +19,9 @@ export default function MiniRetentionPhase() {
   const teams = useGameStore((state) => state.teams);
   const players = useGameStore((state) => state.players);
   const userTeamId = useGameStore((state) => state.userTeamId);
+  const injuryHistory = useGameStore(state => state.injuryHistory);
+  const activeInjuries = useGameStore(state => state.activeInjuries);
+  const availabilityPeriods = useGameStore(state => state.availabilityPeriods);
   const currentSeason = useGameStore((state) => state.currentSeason);
   const retainPlayer = useGameStore((state) => state.retainPlayer);
   const releaseRetention = useGameStore((state) => state.releaseRetention);
@@ -27,6 +35,7 @@ export default function MiniRetentionPhase() {
   const [isVerifyingContracts, setIsVerifyingContracts] = useState(currentSeason === 2027);
   const [contractError, setContractError] = useState<string | null>(null);
   const team = teams[userTeamId];
+  const officialOpening = Boolean(team && hasOfficialOpeningRetentions(team, currentSeason));
 
   const verifyOpeningContracts = useCallback(async () => {
     setIsVerifyingContracts(true);
@@ -55,6 +64,10 @@ export default function MiniRetentionPhase() {
   }, [currentSeason, initNewGame, team, userTeamId]);
 
   useEffect(() => {
+    if (officialOpening) {
+      setIsVerifyingContracts(false);
+      return;
+    }
     if (
       currentSeason !== 2027
       || !team
@@ -63,11 +76,11 @@ export default function MiniRetentionPhase() {
     ) return;
     contractRefreshAttempted.current = true;
     void verifyOpeningContracts();
-  }, [currentSeason, team, verifyOpeningContracts]);
+  }, [currentSeason, officialOpening, team, verifyOpeningContracts]);
 
   const aiValidationErrors = useMemo(() => Object.values(teams).flatMap((aiTeam) => {
     if (aiTeam.id === userTeamId) return [];
-    const aiKeptIds = selectAIMiniAuctionKeeps(aiTeam, players, currentSeason);
+    const aiKeptIds = getOfficialMiniAuctionKeeps(aiTeam, currentSeason) ?? selectAIMiniAuctionKeeps(aiTeam, players, currentSeason, availabilityPeriods, [...injuryHistory, ...Object.values(activeInjuries)]);
     const aiValidation = validateMiniAuctionRetentions({
       team: aiTeam,
       keptIds: aiKeptIds,
@@ -75,7 +88,7 @@ export default function MiniRetentionPhase() {
       season: currentSeason,
     });
     return aiValidation.errors.map((error) => `${aiTeam.shortName ?? aiTeam.id}: ${error}`);
-  }), [currentSeason, players, teams, userTeamId]);
+  }), [activeInjuries, availabilityPeriods, currentSeason, injuryHistory, players, teams, userTeamId]);
   const squadPlayers = useMemo(() => (team?.squad ?? [])
     .map((playerId) => players[playerId])
     .filter(Boolean)
@@ -101,6 +114,8 @@ export default function MiniRetentionPhase() {
 
   const keptIds = team.retainedPlayers;
   const validation = validateMiniAuctionRetentions({ team, keptIds, players, season: currentSeason });
+  const salaryCap = getMiniAuctionPurseLakhs(team, currentSeason);
+  const deduction = getMiniRetentionDeduction(team, currentSeason);
 
   return (
     <div className="app-theme-background flex h-[calc(100vh-3rem)] flex-col overflow-hidden bg-bg text-text-primary">
@@ -110,7 +125,9 @@ export default function MiniRetentionPhase() {
         </div>
         <h1 className="font-anton text-[44px] uppercase leading-none">Keep or Release</h1>
         <p className="mt-2 font-barlow text-[13px] text-text-secondary">
-          Kept players retain their existing salary. Your auction purse is {formatPrice(getMiniAuctionPurseLakhs())} minus kept-player salaries. Mini auctions have no retention limits, slabs or RTM cards.
+          {officialOpening
+            ? "Choose who to keep from your squad after the confirmed trades. Other clubs follow their official 2027 decisions."
+            : `Kept players retain their existing salary. Your auction purse is ${formatPrice(salaryCap)} minus kept-player salaries.`}
         </p>
       </div>
 
@@ -122,7 +139,7 @@ export default function MiniRetentionPhase() {
             return (
               <div key={player.id} className={`flex items-center justify-between border-b border-border/60 px-6 py-4 ${isKept ? "bg-marquee" : ""}`}>
                 <div>
-                  <div className="font-barlow text-[14px] font-semibold">{player.name}</div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-barlow text-[14px] font-semibold">{player.name}<MatchAvailabilityMarker playerId={player.id} season={currentSeason} /></div>
                   <div className="mt-0.5 font-space-mono text-[9px] uppercase tracking-wider text-text-secondary">
                     {player.role} · Age {player.age} · Rating {Math.max(player.currentBatting, player.currentBowling)}
                   </div>
@@ -154,8 +171,9 @@ export default function MiniRetentionPhase() {
             <div className="space-y-3 border-b border-border pb-4 font-barlow text-[13px]">
               <div className="flex justify-between"><span>Players kept</span><strong>{keptIds.length}</strong></div>
               <div className="flex justify-between"><span>Players released</span><strong>{squadPlayers.length - keptIds.length}</strong></div>
-              <div className="flex justify-between"><span>Salary cap</span><strong>{formatPrice(getMiniAuctionPurseLakhs())}</strong></div>
+              <div className="flex justify-between"><span>Salary cap</span><strong>{formatPrice(salaryCap)}</strong></div>
               <div className="flex justify-between"><span>Kept salaries</span><strong className="text-danger">-{formatPrice(validation.totalSalary)}</strong></div>
+              {deduction > 0 && <div className="flex justify-between"><span>Retention deduction</span><strong className="text-danger">-{formatPrice(deduction)}</strong></div>}
             </div>
             <div className="mt-4 flex items-center justify-between">
               <span className="font-barlow font-semibold">Auction purse</span>
@@ -182,7 +200,7 @@ export default function MiniRetentionPhase() {
             <p className="mt-4 font-space-mono text-[9px] leading-relaxed text-text-secondary">RTM cards: 0 · Existing contract salaries are carried into the new season.</p>
           </div>
           <div className="space-y-2 border-t-2 border-border bg-surface p-4">
-            <button onClick={autoRetainPlayers} className="w-full rounded border border-border py-2.5 font-space-mono text-[10px] font-bold">AUTO-SELECT RELEASES</button>
+            <button onClick={autoRetainPlayers} className="w-full rounded border border-border py-2.5 font-space-mono text-[10px] font-bold">{officialOpening ? "RESET TO OFFICIAL RETENTIONS" : "AUTO-SELECT RELEASES"}</button>
             <button
               onClick={confirmRetentions}
               disabled={!validation.valid || aiValidationErrors.length > 0 || isVerifyingContracts || Boolean(contractError)}

@@ -423,8 +423,8 @@ export function executeCommand(source: BusinessState, command: Command, context:
     x.revision++;
     return { ok: true, state: reconcile(s), message };
 }
-export function advanceBusiness(source: BusinessState, context: BusinessContext): BusinessState {
-    const s = copy(source), x = s.experience;
+export function advanceBusiness(source: BusinessState, context: BusinessContext, serializedSource = JSON.stringify(source)): BusinessState {
+    const s: BusinessState = JSON.parse(serializedSource), x = s.experience;
     if (context.supporters)
         x.supporters = copy(context.supporters);
     if (context.fixtures) {
@@ -480,7 +480,7 @@ export function advanceBusiness(source: BusinessState, context: BusinessContext)
                 if (revenue)
                     post(s, { id: `retail-${date}`, date, amount: revenue, category: "merchandise", description: "Daily retail sales and cost of goods sold", sourceId: `sales-${date}`, revenue, expense: cost });
                 const active = x.campaigns.filter(c => c.status === "active" && c.objective === "sales" && c.start <= date && c.end >= date);
-                const baseline = retailForecast({ ...s, experience: { ...x, campaigns: [] } }, context);
+                const baseline = active.length ? retailForecast({ ...s, experience: { ...x, campaigns: [] } }, context) : rows;
                 const incremental = rows.reduce((sum, r, i) => sum + Math.max(0, Math.min(r.daily, r.stock) - Math.min(baseline[i].daily, r.stock)), 0);
                 const weight = active.reduce((sum, c) => sum + Math.sqrt(cr(c.spent)) * audienceEffect(c.audience, c.objective), 0);
                 active.forEach(c => { c.attributedUnits += Math.floor(incremental * Math.sqrt(cr(c.spent)) * audienceEffect(c.audience, c.objective) / Math.max(.0001, weight)); });
@@ -491,7 +491,7 @@ export function advanceBusiness(source: BusinessState, context: BusinessContext)
         }
         x.date = context.date;
     }
-    if (JSON.stringify(s) !== JSON.stringify(source))
+    if (JSON.stringify(s) !== serializedSource)
         s.experience.revision++;
     if (x.seasonClosed) {
         const statement = x.history.find(h => h.season === s.season);
@@ -507,10 +507,13 @@ function automate(s: BusinessState, context: BusinessContext) {
     for (const desk of desks) {
         const current = s.experience;
         const d = current.delegation[desk];
-        const totals = summary(s, context);
-        const withinLimits = (cost: number) => cost <= d.cap && current.cash - cost - totals.near - totals.campaignCost >= d.reserve;
         if (d.mode !== "auto" || current.seasonClosed || current.processed.includes(`auto-${desk}-${current.date}`))
             continue;
+        const withinLimits = (cost: number) => {
+            if (cost > d.cap) return false;
+            const totals = summary(s, context);
+            return current.cash - cost - totals.near - totals.campaignCost >= d.reserve;
+        };
         let cmd: Command | undefined;
         if (desk === "retail" && !current.orders.some(o => o.status === "transit") && current.date >= `${s.season}-03-01` && current.date <= `${s.season}-05-24`) {
             const rows = retailForecast(s, context);
@@ -718,6 +721,26 @@ export function loadBusiness(saveId: string, team: string, season: number, capac
     }
     return defaults();
 }
+// Overview and the commercial office share the same current-day projection.
+let lastProjection: { key: string; raw: string; signature: string; state: BusinessState } | undefined;
+export function syncCommercialOffice(saveId: string, teamId: string, season: number, context: BusinessContext, squad?: Player[], createIfMissing = true) {
+    const key = storageKey(saveId, teamId, season);
+    const raw = localStorage.getItem(key);
+    const signature = JSON.stringify(context);
+    if (lastProjection?.key === key && lastProjection.raw === raw && lastProjection.signature === signature) {
+        return lastProjection.state;
+    }
+    const original = loadBusiness(saveId, teamId, season, context.capacity, squad, context.date);
+    const serializedSource = JSON.stringify(original);
+    const next = advanceBusiness(original, context, serializedSource);
+    if ((!raw && createIfMissing) || original.experience.revision !== next.experience.revision || serializedSource !== JSON.stringify(next)) {
+        saveBusiness(saveId, next, original.experience.revision);
+    }
+    const stored = localStorage.getItem(key);
+    if (stored !== null) lastProjection = { key, raw: stored, signature, state: next };
+    return next;
+}
+
 export function saveBusiness(saveId: string, state: BusinessState, expectedRevision?: number) {
     if (typeof localStorage === "undefined")
         return;

@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo } from "react";
-import { getPlayerCompetition } from "@/lib/logic/playerCompetition";
+import { useMemo, useState } from "react";
+import ExpandableProfileTile from "./ExpandableProfileTile";
+import { applicableCompetitionRoles, competitionRoleLabels, getPlayerCompetition, type CompetitionRole } from "@/lib/logic/playerCompetition";
 import { useGameStore } from "@/lib/store/gameStore";
 import type { Player, Team } from "@/lib/types";
 
@@ -13,19 +14,29 @@ interface Props {
 }
 
 export function PlayerCompetitionTile({ player, players, teams, onSelectPlayer }: Props) {
+  const roles = applicableCompetitionRoles(player);
+  const [selection, setSelection] = useState<{ playerId: string; role: CompetitionRole } | null>(null);
+  const selectedRole = selection?.playerId === player.id && roles.includes(selection.role) ? selection.role : roles[0];
   const userTeamId = useGameStore((state) => state.userTeamId);
   const currentSeason = useGameStore((state) => state.currentSeason);
   const activeInjuries = useGameStore((state) => state.activeInjuries);
   const competition = useMemo(() => getPlayerCompetition(
-    player, players, teams, userTeamId, currentSeason, activeInjuries,
-  ), [player, players, teams, userTeamId, currentSeason, activeInjuries]);
+    player, players, teams, userTeamId, currentSeason, activeInjuries, selectedRole,
+  ), [player, players, teams, userTeamId, currentSeason, activeInjuries, selectedRole]);
 
-  return <section className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded border border-border bg-bg p-2" aria-label="Player competition">
-    <div className="flex shrink-0 items-baseline gap-1 border-b border-border pb-1 whitespace-nowrap">
+  return <ExpandableProfileTile label="player competition">{(expanded) => <section className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded border border-border bg-bg p-2" aria-label="Player competition">
+    <div className="flex shrink-0 items-baseline gap-1 border-b border-border pb-1 pr-5 whitespace-nowrap">
       <h4 className="shrink-0 font-space-mono text-[9px] font-bold uppercase text-text-primary">Player Competition</h4>
-      <span className="min-w-0 truncate font-space-mono text-[10px] text-text-secondary" title={`${competition.team?.shortName ?? "No team"} ${competition.roleLabel}`}>
-        · {competition.team?.shortName ?? "No team"} {competition.roleLabel}
-      </span>
+      <span className="shrink-0 font-space-mono text-[10px] text-text-secondary">· {competition.team?.shortName ?? "No team"}</span>
+      {expanded ? <select
+        aria-label="Competition role"
+        value={selectedRole}
+        onChange={(event) => setSelection({ playerId: player.id, role: event.target.value as CompetitionRole })}
+        className="min-w-0 flex-1 rounded border border-border bg-bg px-1 font-space-mono !text-[7px] text-text-primary"
+        title={competition.roleLabel}
+      >
+        {roles.map((role) => <option key={role} value={role} style={{ fontSize: 13 }}>{competitionRoleLabels[role]}</option>)}
+      </select> : <span className="min-w-0 truncate font-space-mono text-[10px] text-text-secondary" title={competition.roleLabel}>{competition.roleLabel}</span>}
     </div>
     <div className="min-h-0 flex-1 space-y-1 overflow-y-auto py-1.5 pr-0.5">
       {competition.order.map(({ player: candidate, rank, reason }) => {
@@ -55,5 +66,5 @@ export function PlayerCompetitionTile({ player, players, teams, onSelectPlayer }
         <span className="shrink-0 font-space-mono text-[7px] font-bold uppercase text-accent">{competition.leagueRivalTeam?.shortName ?? "League"}</span>
       </button> : <p className="font-space-mono text-[8px] text-text-secondary">No comparable player signed</p>}
     </div>
-  </section>;
+  </section>}</ExpandableProfileTile>;
 }

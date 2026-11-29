@@ -1,5 +1,6 @@
 import { OtherLeagueRecord } from "@/lib/data/leagueRecords";
 import type { Player, Team } from "@/lib/types";
+import { isUninterruptedTwentyOverMatch, type RecordMatchWeatherSource } from "./recordMatchEligibility";
 
 export interface FixtureRecordSource {
   id: string;
@@ -21,6 +22,7 @@ export interface FixtureRecordSource {
     };
   };
   simulation?: {
+    conditions?: NonNullable<RecordMatchWeatherSource["simulation"]>["conditions"];
     battingFirstTeamId?: string;
     innings?: Array<{
       battingTeamId: string;
@@ -131,7 +133,7 @@ export function computeDynamicLeagueRecords(
           detail: `vs ${teamBShort} · ${matchYear}`,
         };
       }
-      if (fixture.scoreA.wickets === 10 && fixture.scoreA.runs < lowestTotal.runs) {
+      if (isUninterruptedTwentyOverMatch(fixture) && fixture.scoreA.wickets === 10 && fixture.scoreA.runs < lowestTotal.runs) {
         lowestTotal = {
           runs: fixture.scoreA.runs,
           wickets: 10,
@@ -153,7 +155,7 @@ export function computeDynamicLeagueRecords(
           detail: `vs ${teamAShort} · ${matchYear}`,
         };
       }
-      if (fixture.scoreB.wickets === 10 && fixture.scoreB.runs < lowestTotal.runs) {
+      if (isUninterruptedTwentyOverMatch(fixture) && fixture.scoreB.wickets === 10 && fixture.scoreB.runs < lowestTotal.runs) {
         lowestTotal = {
           runs: fixture.scoreB.runs,
           wickets: 10,
@@ -175,7 +177,7 @@ export function computeDynamicLeagueRecords(
           runs: chasingScore.runs,
           wickets: chasingScore.wickets,
           holder: chasingTeamName,
-          detail: `vs ${teamAShort} · ${matchYear}`,
+          detail: `vs ${defendingTeamShort} · ${matchYear}`,
         };
       }
     }

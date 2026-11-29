@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useRef } from 'react';
 import { useGameStore } from '@/lib/store/gameStore';
-import { internationalCareerNeedsReconcile, internationalStorageKey, reconcileInternationalCareer, type InternationalCareerState } from '@/lib/logic/international';
+import { internationalCareerNeedsReconcile, internationalStorageKey, internationalTeamName, reconcileInternationalCareer, type InternationalCareerState } from '@/lib/logic/international';
 import { loadInternationalCareer, saveInternationalCareer } from '@/lib/storage/internationalStorage';
 import { progressInternationalRelationships } from '@/lib/logic/careerRelationships';
+import { internationalRetirementActivities, internationalSelectionActivities, mergeDeveloperActivity } from '@/lib/logic/developerActivity';
 
 /** One game-wide owner: calendar progression works on every career screen. */
 export default function InternationalLifecycle() {
@@ -27,8 +28,10 @@ export default function InternationalLifecycle() {
       useGameStore.setState(state => {
         const nextPlayers = Object.keys(result.playerUpdates).length ? { ...state.players, ...result.playerUpdates } : state.players;
         const careerRelationships = progressInternationalRelationships({ state: state.careerRelationships,
-          fixtures: result.state.fixtures, players: nextPlayers, staff: state.careerStaff, season: result.state.season });
-        return nextPlayers === state.players && careerRelationships === state.careerRelationships ? state : { players: nextPlayers, careerRelationships };
+          fixtures: result.state.fixtures, players: nextPlayers, staff: state.careerStaff, season: result.state.season, teamName: internationalTeamName });
+        const events = [...internationalRetirementActivities(result.playerUpdates), ...internationalSelectionActivities(saved, result.state, nextPlayers)];
+        const developerActivity = events.length ? mergeDeveloperActivity(state.developerActivity, events) : state.developerActivity;
+        return nextPlayers === state.players && careerRelationships === state.careerRelationships && developerActivity === state.developerActivity ? state : { players: nextPlayers, careerRelationships, developerActivity };
       });
       await saveInternationalCareer(key, result.state);
     })().catch(error => console.error('Unable to progress international career:', error));

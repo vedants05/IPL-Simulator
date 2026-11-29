@@ -15,6 +15,7 @@ interface TournamentLeaderboardModalProps {
   teams: Record<string, Team>;
   onClose: () => void;
   onOpenPlayer: (playerId: string) => void;
+  renderMinipreviewIcon?: (id: string) => React.ReactNode;
 }
 
 function getLegalBalls(overs: number): number {
@@ -140,6 +141,7 @@ export default function TournamentLeaderboardModal({
   teams,
   onClose,
   onOpenPlayer,
+  renderMinipreviewIcon,
 }: TournamentLeaderboardModalProps) {
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -417,6 +419,8 @@ export default function TournamentLeaderboardModal({
                       {teams[leader.teamId]?.name ?? leader.teamId}
                     </span>
                   </div>
+                  <div className="flex min-w-0 items-center gap-1 font-anton text-base sm:text-lg">
+                  {renderMinipreviewIcon?.(leader.id)}
                   <button
                     type="button"
                     onClick={() => onOpenPlayer(leader.id)}
@@ -424,6 +428,7 @@ export default function TournamentLeaderboardModal({
                   >
                     {leader.name}
                   </button>
+                  </div>
                 </div>
               </div>
 
@@ -822,8 +827,9 @@ export default function TournamentLeaderboardModal({
                             style={getTeamColorStyle(teams[player.teamId], themeColor)}
                           />
                           <div className="min-w-0">
-                            <span className="block truncate font-bold text-text-primary hover:text-accent">
-                              {player.name}
+                            <span className="flex min-w-0 items-center gap-1 font-bold text-text-primary hover:text-accent">
+                              {renderMinipreviewIcon?.(player.id)}
+                              <span className="truncate">{player.name}</span>
                             </span>
                           </div>
                         </div>

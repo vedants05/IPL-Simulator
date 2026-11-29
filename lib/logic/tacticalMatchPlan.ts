@@ -1,3 +1,6 @@
+import type { Player } from "@/lib/types";
+import { shouldOvertakeBatter } from "./floaterTactics";
+
 export const BATTING_ROLES = ["normal", "powerplay-aggressor", "stabiliser", "spin-attacker", "pace-attacker", "finisher"] as const;
 export type BattingRole = typeof BATTING_ROLES[number];
 export const BATTING_COVERAGE_PHASES = ["powerplay", "earlyMiddle", "lateMiddle", "death", "chase"] as const;
@@ -175,6 +178,8 @@ export const defaultBattingRule: BattingRule = {
 };
 export type OverAssignment = { playerId: string; mode: "fixed" | "preferred"; suggested?: true };
 export type FloaterRule = {
+  kind?: "finisher" | "stabiliser";
+  preferredBowling?: "spin" | "pace";
   playerId: string;
   earliestPosition: number;
   latestPosition: number;
@@ -215,6 +220,8 @@ function normalizeFloaterRule(value: unknown): FloaterRule | null {
   const fromOver = integer(rule.fromOver, 1, 20, 14);
   return {
     playerId: rule.playerId, earliestPosition: earliest,
+    ...(rule.kind === "finisher" || rule.kind === "stabiliser" ? { kind: rule.kind } : {}),
+    ...(rule.preferredBowling === "spin" || rule.preferredBowling === "pace" ? { preferredBowling: rule.preferredBowling } : {}),
     latestPosition: integer(rule.latestPosition, earliest, 11, Math.max(6, earliest)),
     fromOver, trigger, requiredRate: integer(rule.requiredRate, 1, 30, 10),
     ...(rule.untilOver !== undefined ? { untilOver: integer(rule.untilOver, fromOver, 20, 20) } : {}),
@@ -227,6 +234,7 @@ function normalizeFloaterRule(value: unknown): FloaterRule | null {
 // Spin and pace are exclusive; wicket/rate thresholds can be true together.
 export function floaterRulesConflict(a: FloaterRule, b: FloaterRule): boolean {
   if (a.playerId === b.playerId) return true;
+  if (a.kind && b.kind && a.kind !== b.kind) return false;
   if ((a.trigger === "spin" && b.trigger === "pace") || (a.trigger === "pace" && b.trigger === "spin")) return false;
   for (let over = Math.max(a.fromOver, b.fromOver); over <= Math.min(a.untilOver ?? 20, b.untilOver ?? 20); over++) {
     for (let slot = Math.max(a.earliestPosition, b.earliestPosition); slot <= Math.min(a.latestPosition, b.latestPosition); slot++) {
@@ -421,27 +429,51 @@ export function chooseFloater(
   rules: FloaterRule | readonly FloaterRule[] | null | undefined, order: readonly string[], nextIndex: number,
   activeIds: readonly string[], legalBalls: number, inningsOvers: number,
   bowlingType: "spin" | "pace" | undefined, requiredRate?: number, wickets = 0,
+  context?: { players: Record<string, Player>; recentWickets: number },
 ): string | undefined {
   const candidates = normalizeFloaterRules(Array.isArray(rules) ? rules : [rules]).filter(rule => {
     if (!activeIds.includes(rule.playerId)) return false;
+    if (context && context.players[rule.playerId]?.canFloat !== true) return false;
     const index = order.indexOf(rule.playerId);
     const position = nextIndex + 1;
     // Only promote an unused player. Never hold back the natural next batter.
     if (index <= nextIndex || position < wickets + 2 || position < rule.earliestPosition || position > rule.latestPosition) return false;
     const threshold = Math.max(1, Math.ceil(rule.fromOver * inningsOvers / 20));
     const over = Math.floor(legalBalls / 6) + 1;
-    if (over < threshold) return false;
+    const urgent = requiredRate !== undefined && requiredRate >= rule.requiredRate;
+    if (over < threshold - (rule.kind === "finisher" && urgent ? Math.max(1, Math.round(inningsOvers / 10)) : 0)) return false;
     if (rule.untilOver !== undefined && over > Math.ceil(rule.untilOver * inningsOvers / 20)) return false;
     if (rule.protectCollapse && wickets >= 3 && over <= Math.ceil(8 * inningsOvers / 20)) return false;
     if (rule.trigger === "wickets" && wickets < (rule.wickets ?? 3)) return false;
     if (rule.trigger === "spin" && bowlingType !== "spin") return false;
     if (rule.trigger === "pace" && bowlingType !== "pace") return false;
     if (rule.trigger === "required-rate" && (requiredRate === undefined || requiredRate < rule.requiredRate)) return false;
+    if (rule.kind) {
+      const player = context?.players[rule.playerId];
+      const next = context?.players[order[nextIndex]];
+      if (!player || player.canFloat !== true || !next) return false;
+      // Every batter bypassed loses an opportunity, not only the next in line.
+      const skipped = order.slice(nextIndex, index).map(id => context?.players[id]);
+      if (skipped.some(batter => !batter || !shouldOvertakeBatter(player, batter, rule.kind!, inningsOvers * 6 - legalBalls))) return false;
+      if (rule.kind === "stabiliser") {
+        if (urgent || over >= Math.ceil(inningsOvers * 0.7)) return false;
+        if ((context?.recentWickets ?? 0) < 2 && !(wickets >= 3 && over <= Math.ceil(inningsOvers * 0.4))) return false;
+      }
+    }
     return true;
   });
   // Shortened innings can compress distinct over windows into the same over.
   // Leave an ambiguous entry in the normal order rather than favouring a rule.
-  return candidates.length === 1 ? candidates[0].playerId : undefined;
+  if (candidates.length === 1) return candidates[0].playerId;
+  if (candidates.length && candidates.every(rule => rule.kind)) {
+    const over = Math.floor(legalBalls / 6) + 1;
+    const finishing = over >= Math.ceil(inningsOvers * 0.7) || (requiredRate ?? 0) >= 10;
+    return [...candidates].sort((a, b) => Number(b.kind === (finishing ? "finisher" : "stabiliser"))
+      - Number(a.kind === (finishing ? "finisher" : "stabiliser"))
+      || Number(b.preferredBowling === bowlingType && bowlingType !== undefined) - Number(a.preferredBowling === bowlingType && bowlingType !== undefined)
+      || a.playerId.localeCompare(b.playerId))[0].playerId;
+  }
+  return undefined;
 }
 
 export function battingRoleIntent(role: BattingRole | undefined, over: number, totalOvers: number, recentWickets: number, bowlingType: "spin" | "pace" | undefined): number {

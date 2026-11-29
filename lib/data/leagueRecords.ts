@@ -37,6 +37,7 @@ export interface OtherLeagueRecord {
 // compared without losing a relevant historical player.
 export const RETIRED_MAJOR_RECORDS: Record<MajorRecordCategoryId, RetiredRecordEntry[]> = {
   appearances: [
+    { name: "MS Dhoni", value: 278, teamId: "CSK" },
     { name: "Dinesh Karthik", value: 257, teamId: "RCB" },
     { name: "Shikhar Dhawan", value: 222, teamId: "PBKS" },
     { name: "Suresh Raina", value: 205, teamId: "CSK" },

@@ -132,7 +132,7 @@ export const INJURY_CATALOGUE: InjuryDefinition[] = [
   { id: "mild-calf", name: "Mild calf strain", category: "minor", minimumRecoveryDays: 5, maximumRecoveryDays: 10, weight: 8, worseningRisk: "moderate", worsensTo: "major-calf", roleAffinity: ["Batsman", "All-Rounder", "Pace Bowler"] },
   { id: "mild-side", name: "Mild side strain", category: "minor", minimumRecoveryDays: 7, maximumRecoveryDays: 14, weight: 7, worseningRisk: "severe", worsensTo: "major-side", roleAffinity: ["All-Rounder", "Pace Bowler", "Spin Bowler"] },
   { id: "back-spasm", name: "Back spasm", category: "minor", minimumRecoveryDays: 3, maximumRecoveryDays: 7, weight: 7, worseningRisk: "moderate", worsensTo: "lower-back", roleAffinity: ["All-Rounder", "Pace Bowler", "Spin Bowler"] },
-  { id: "shoulder-soreness", name: "Shoulder soreness", category: "minor", minimumRecoveryDays: 4, maximumRecoveryDays: 8, weight: 6, worseningRisk: "moderate", worsensTo: "shoulder-injury", roleAffinity: ["All-Rounder", "Pace Bowler", "Spin Bowler"] },
+  { id: "shoulder-soreness", name: "Shoulder soreness", category: "minor", minimumRecoveryDays: 4, maximumRecoveryDays: 8, weight: 6, worseningRisk: "moderate", worsensTo: "shoulder-strain", roleAffinity: ["All-Rounder", "Pace Bowler", "Spin Bowler"] },
   { id: "finger-sprain", name: "Finger / thumb sprain", category: "minor", minimumRecoveryDays: 4, maximumRecoveryDays: 10, weight: 8, worseningRisk: "moderate", worsensTo: "hand-fracture", roleAffinity: ["WK-Batsman"] },
   { id: "wrist-sprain", name: "Wrist sprain", category: "minor", minimumRecoveryDays: 7, maximumRecoveryDays: 14, weight: 5, worseningRisk: "moderate", worsensTo: "major-wrist", roleAffinity: ["Batsman", "WK-Batsman", "Spin Bowler"] },
   { id: "mild-ankle", name: "Mild ankle sprain", category: "minor", minimumRecoveryDays: 5, maximumRecoveryDays: 12, weight: 7, worseningRisk: "moderate", worsensTo: "ankle-ligament" },
@@ -149,7 +149,8 @@ export const INJURY_CATALOGUE: InjuryDefinition[] = [
   { id: "lower-back", name: "Lower-back injury", category: "major", minimumRecoveryDays: 21, maximumRecoveryDays: 42, weight: 5, roleAffinity: ["All-Rounder", "Pace Bowler", "Spin Bowler"] },
   { id: "back-stress", name: "Back stress injury", category: "major", minimumRecoveryDays: 90, maximumRecoveryDays: 120, weight: 1, roleAffinity: ["Pace Bowler"] },
   { id: "back-disc", name: "Lower-back disc injury", category: "major", minimumRecoveryDays: 60, maximumRecoveryDays: 120, weight: 1 },
-  { id: "shoulder-injury", name: "Shoulder strain / dislocation", category: "major", minimumRecoveryDays: 28, maximumRecoveryDays: 84, weight: 3, roleAffinity: ["All-Rounder", "Pace Bowler", "Spin Bowler"] },
+  { id: "shoulder-strain", name: "Shoulder strain", category: "major", minimumRecoveryDays: 28, maximumRecoveryDays: 84, weight: 1.5, roleAffinity: ["All-Rounder", "Pace Bowler", "Spin Bowler"] },
+  { id: "shoulder-dislocation", name: "Shoulder dislocation", category: "major", minimumRecoveryDays: 28, maximumRecoveryDays: 84, weight: 1.5, roleAffinity: ["All-Rounder", "Pace Bowler", "Spin Bowler"] },
   { id: "hand-fracture", name: "Hand / finger fracture", category: "major", minimumRecoveryDays: 28, maximumRecoveryDays: 56, weight: 4, roleAffinity: ["WK-Batsman"] },
   { id: "major-wrist", name: "Major wrist injury", category: "major", minimumRecoveryDays: 28, maximumRecoveryDays: 56, weight: 3, roleAffinity: ["Batsman", "WK-Batsman", "Spin Bowler"] },
   { id: "ankle-ligament", name: "Ankle ligament injury", category: "major", minimumRecoveryDays: 21, maximumRecoveryDays: 56, weight: 4 },
@@ -166,6 +167,11 @@ export const INJURY_CATALOGUE: InjuryDefinition[] = [
 ];
 
 const definitionById = new Map(INJURY_CATALOGUE.map((definition) => [definition.id, definition]));
+
+export function normalizeShoulderInjury(injury: PlayerInjury): PlayerInjury {
+  if (injury.conditionId !== "shoulder-injury") return injury;
+  return { ...injury, conditionId: "shoulder-strain", conditionName: "Shoulder strain" };
+}
 
 function hashSeed(value: string): number {
   let hash = 2166136261;
@@ -252,7 +258,7 @@ export function createPlayerInjury({
   modifiers?: InjurySystemModifiers;
 }): PlayerInjury {
   const definition = conditionId
-    ? definitionById.get(conditionId)
+    ? definitionById.get(conditionId === "shoulder-injury" ? "shoulder-strain" : conditionId)
     : chooseWeightedDefinition(category, player, source, seed);
   if (!definition || definition.category !== category) {
     throw new Error(`Unknown ${category} injury definition: ${conditionId ?? "generated"}`);

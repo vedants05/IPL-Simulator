@@ -1,13 +1,26 @@
 "use client";
-import { useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import { Award, BadgeCheck, Bell, Bookmark, CalendarDays, Camera, ChevronDown, CircleHelp, Compass, Heart, Home, Image, Mail, MessageCircle, MoreHorizontal, Play, Plus, Search, Send, Settings, Shield, Smile, Star, Users, Video, Zap } from "lucide-react";
+import NextImage from "next/image";
+import { socialAccountLogo } from "@/lib/data/socialAccountLogos";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, Award, BadgeCheck, Bell, Bookmark, CalendarDays, Camera, ChevronDown, CircleHelp, Compass, Heart, Home, Image, Mail, MessageCircle, MoreHorizontal, Play, Plus, Repeat2, Search, Send, Settings, Share2, Shield, Smile, Star, Users, Video, X, Zap } from "lucide-react";
+import { isManagerSocialEntry, publishSocialPosts, publishSocialReply, readOrCreateSocialThread, type PublishedSocialPost } from "@/lib/logic/socialPublication";
+import { eventVoices, matchVoices, seasonMilestones, previewVoices, selectSocialFeed, socialAuthorClub, socialAuthorName, socialReplyAuthors, type SocialEvents } from "@/lib/logic/socialVoices";
+import { buildReplyEntityIndex, interpretSocialReply, socialReplyBranch, type ReplyEntity } from "@/lib/logic/socialReplyInterpretation";
+import { conversationFact } from "@/lib/logic/socialConversationEvidence";
+import { classifyReplyText } from "@/lib/logic/socialReplyClassifier";
+import { planManagerResponses } from "@/lib/logic/socialManagerReplies";
+import { useDeveloperToolsEnabled } from "@/lib/logic/developerTools";
 import type { Player, Team } from "@/lib/types";
 import { type SeasonPhase, type SocialPostTopic } from "@/lib/data/socialMediaPosts";
 import { SOCIAL_OPINION_TEMPLATES, type SocialOpinionTrigger } from "@/lib/data/socialMediaOpinions";
 import { getTriggeredTeamSocialComments } from "@/lib/data/socialMediaTeamComments";
 import { SOCIAL_COMMENTS, matchesEligibility, type SocialPlatform } from "@/lib/data/socialComments";
 import type { MatchSimulationRecord } from "@/lib/logic/matchSimulation";
-import { formatDisplayDate } from "@/lib/logic/displayDate";
+import { hasArchivedDeliveries, loadMatchSimulations } from "@/lib/logic/matchSimulationStorage";
+import { addDaysToDateKey, getSeasonScheduleAnnouncementDate } from "@/lib/logic/careerCalendar";
+import { formatLongDisplayDate } from "@/lib/logic/displayDate";
+import { createSocialReplies, extendSocialReplies, legacySelectedSocialReplies, readableSocialReplyCount, reconcileSocialMatchAudience, repairDetachedSocialReplies, socialEngagement, socialReplyLikes } from "@/lib/logic/socialEngagement";
+import { formatSocialTimestamp } from "@/lib/logic/socialTimestamp";
 import {
   formatPerformanceFooter,
   commentRequiresStatEvidence,
@@ -38,12 +51,22 @@ interface SocialFixture {
 interface SocialScorecardPlayer {
   id: string; runs?: number; balls?: number; fours?: number; sixes?: number; wickets?: number; runsConceded?: number; overs?: number; dismissal?: string;
 }
+import type { TeamSupporterView } from "@/lib/logic/supporters";
+
 interface SocialMediaPageProps {
+  supporters?: TeamSupporterView | null;
+  events: SocialEvents;
+  initialPlatform?: SocialPlatform;
+  saveId: string;
+  teams: Record<string, Team>;
   team: Team; players: Record<string, Player>; playerStats: Record<string, SocialPlayerStats>;
   battingFirstXI: string[]; bowlingFirstXI: string[]; fixtures: SocialFixture[];
   captainId: string | null; impactPlayerIds: Array<string | null>; currentDate: string; currentSeason: number;
+  archivedSeasons?: readonly { season: number; fixtures?: readonly unknown[]; playerMatchLogs?: Record<string, unknown[]> }[];
+  matchArchiveId?: string;
 }
 interface FanPost {
+  graphic?: PublishedSocialPost["graphic"];
   id: string; username: string; comment: string; topic: SocialPostTopic; tag: string; publishedAt: string;
 }
 
@@ -66,20 +89,65 @@ const toCamelCase = (str: string): string => {
 };
 const navIcon = (label: string, platform: SocialPlatform) => {
   const size = 19;
+  if (label === "Bookmarks" || label === "Saved") return <Bookmark size={size} />;
+  if (label === "Profile") return <Users size={size} />;
   if (platform === "x") {
-    const icons: Record<string, ReactNode> = { Home: <Home size={size} />, Explore: <Search size={size} />, Notifications: <Bell size={size} />, Messages: <Mail size={size} />, Bookmarks: <Bookmark size={size} />, Profile: <Users size={size} /> };
+    const icons: Record<string, ReactNode> = { Home: <Home size={size} />, Explore: <Search size={size} />, Notifications: <Bell size={size} />, Messages: <Mail size={size} /> };
     return icons[label] ?? <MoreHorizontal size={size} />;
   }
   if (platform === "reddit") {
     const icons: Record<string, ReactNode> = { Home: <Home size={size} />, Popular: <TrendingIcon size={size} />, All: <Compass size={size} />, Communities: <Users size={size} />, "Custom Feeds": <Bookmark size={size} /> };
     return icons[label] ?? <MoreHorizontal size={size} />;
   }
-  const icons: Record<string, ReactNode> = { Home: <Home size={size} />, Search: <Search size={size} />, Explore: <Compass size={size} />, Reels: <Play size={size} />, Messages: <Send size={size} />, Profile: <Users size={size} /> };
+  const icons: Record<string, ReactNode> = { Home: <Home size={size} />, Search: <Search size={size} />, Explore: <Compass size={size} />, Reels: <Play size={size} />, Messages: <Send size={size} /> };
   return icons[label] ?? <MoreHorizontal size={size} />;
 };
 function TrendingIcon({ size = 19 }: { size?: number }) { return <span style={{ fontSize: size, lineHeight: 1 }}>↗</span>; }
 function PlusIcon() { return <Plus size={17} />; }
-function OfficialBadge() { return <BadgeCheck aria-label="Verified official account" className="inline-block shrink-0 text-sky-400" size={16} fill="currentColor" stroke="black" />; }
+function OfficialBadge({ label = "Verified official account" }: { label?: string }) {
+  return <BadgeCheck role="img" aria-label={label} className="inline-block shrink-0 text-sky-400" size="1.1em" fill="currentColor" stroke="black" />;
+}
+
+const verifiedPersonTags: Partial<Record<string, string>> = {
+  PlayersView: "Verified player",
+  CaptainsCorner: "Verified player",
+  Recovery: "Verified player",
+  Debut: "Verified player",
+  FormerPlayers: "Verified former player",
+  Farewell: "Verified former player",
+  Dugout: "Verified staff member",
+  CoachingRoom: "Verified staff member",
+};
+
+function SocialAccountAvatar({
+  username,
+  size,
+  fallbackClassName,
+}: {
+  username: string;
+  size: number;
+  fallbackClassName?: string;
+}) {
+  const logo = socialAccountLogo(username);
+  if (logo) {
+    return (
+      <span className="block shrink-0 self-start overflow-hidden rounded-full" style={{ width: size, height: size }}>
+        <NextImage src={logo} alt="" width={size} height={size} unoptimized className="block size-full object-contain" />
+      </span>
+    );
+  }
+  if (!fallbackClassName) return null;
+  return (
+    <span aria-hidden="true" style={{ width: size, height: size }} className={`flex shrink-0 items-center justify-center rounded-full font-bold ${fallbackClassName}`}>
+      {username.replace(/^[ru]\//, "").charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
+function PersonBadge({ tag }: { tag: string }) {
+  const label = verifiedPersonTags[tag];
+  return label ? <span className="ml-1 inline-flex align-middle"><OfficialBadge label={label} /></span> : null;
+}
 const fanNamePrefixes = ["Diehard", "Loyal", "True", "Proud", "United", "Daily", "Super", "Ultimate", "Real", "The"];
 const fanNameSuffixes = ["Army", "FanClub", "Faithful", "Supporters", "Addict", "Nation", "Central", "Updates", "Corner", "Club"];
 const regionalFanPrefixes = ["City", "Metro", "Capital", "Eastern", "Western", "Northern", "Southern", "Coastal", "Local", "State"];
@@ -107,9 +175,6 @@ const fanAccountName = (teamCode: string, index: number) => {
 };
 const legacyCommentsEnabled = () => false;
 
-const displayGameDate = (value: string) => {
-  return formatDisplayDate(value);
-};
 
 const sortPostsChronologically = (posts: FanPost[]) => [...posts].sort((left, right) => (
   left.publishedAt.localeCompare(right.publishedAt) || left.id.localeCompare(right.id)
@@ -1500,15 +1565,316 @@ function buildFeed(props: SocialMediaPageProps, activePlatform: SocialPlatform):
   return { posts: sortPostsChronologically(output), phase: phaseContext.phase, label: phaseContext.label };
 }
 
+function fixturePreviews(
+  fixtures: SocialFixture[],
+  teams: Record<string, Team>,
+  day: string,
+  season: number,
+  userTeamId: string,
+): PublishedSocialPost[] {
+  const announced = getSeasonScheduleAnnouncementDate(season);
+  if (!day || day < announced) return [];
+
+  const regularFixtures = fixtures.filter(fixture => !fixture.stage || fixture.stage === "league");
+  const opener = regularFixtures.reduce<SocialFixture | undefined>((first, fixture) =>
+    fixture.date && (!first?.date || fixture.date < first.date || (fixture.date === first.date && fixture.matchNumber < first.matchNumber))
+      ? fixture : first, undefined);
+
+  return fixtures.flatMap((fixture): PublishedSocialPost[] => {
+    const { date, teamA, teamB } = fixture;
+    const isOpener = fixture.id === opener?.id;
+    const isUserMatch = teamA === userTeamId || teamB === userTeamId;
+    if (!date || (fixture.stage && fixture.stage !== "league" && (!teams[teamA] || !teams[teamB]))) return [];
+    const publishedAt = fixture.stage && fixture.stage !== "league" ? date : isOpener ? announced : [announced, addDaysToDateKey(date, -1)].sort()[1];
+    if (day < publishedAt) return [];
+
+    const home = teams[teamA]?.shortName ?? teamA;
+    const away = teams[teamB]?.shortName ?? teamB;
+    const pairing = `${home} v ${away}`;
+    const matchDate = formatLongDisplayDate(new Date(`${date}T00:00:00`));
+    const id = `match:${season}:${fixture.id}:preview`;
+    const club = teams[userTeamId]?.shortName ?? userTeamId;
+    const clubAccount = isUserMatch ? `${club}Official` : "IPL Match Desk";
+
+    const previous = fixtures.filter(f => f.played && f.date && f.date < publishedAt && [f.teamA,f.teamB].includes(teamA) && [f.teamA,f.teamB].includes(teamB)).sort((a,b) => b.date!.localeCompare(a.date!))[0];
+    if (!isOpener && !isUserMatch && fixture.stage !== "final") return [];
+    const focusTeam = isUserMatch ? userTeamId : teamA;
+    const opponent = focusTeam === teamA ? teamB : teamA;
+    const fan = previewVoices(id+":stands",publishedAt,focusTeam,opponent,fixture.stage === "final" ? "final" : isOpener ? "opener" : previous?.winner ? "rematch" : "next",previous?.winner);
+    const posts: PublishedSocialPost[] = [
+      ...(isUserMatch ? [fan] : []),
+      {
+        id: `${id}:x`, platform: "x", username: "IPL Match Desk", publishedAt, tag: "Fixtures",
+        comment: isOpener
+          ? `The IPL fixture list is out. ${pairing} opens the season on ${matchDate}.`
+          : `On the schedule for ${matchDate}: ${pairing}.`,
+      },
+      {
+        id: `${id}:reddit`, platform: "reddit", username: "r/IPLMatchThreads", publishedAt, tag: "MatchPreview",
+        comment: isOpener
+          ? `${pairing} opens the IPL on ${matchDate}.\n\nFirst team sheets of the season are always revealing. Which position will you look at first when the XIs come out?`
+          : `Selection thread for ${pairing} on ${matchDate}.\n\nIf you could change one thing for this fixture, would you alter the batting order or pick a different bowling option?`,
+      },
+      {
+        id: `${id}:instagram`, platform: "instagram", username: clubAccount, publishedAt, tag: "Fixtures",
+        comment: isOpener ? `Save the date. The IPL opens with ${pairing}.` : isUserMatch ? `Next on the calendar for ${club}: ${pairing}.` : `The IPL final is set. ${pairing}.`,
+        graphic: { title: pairing, detail: matchDate },
+      },
+    ];
+    return posts.map(post => ({ ...post, teamIds: [teamA, teamB] }));
+  });
+}
+
+function matchPublications(fixtures: SocialFixture[], teams: Record<string, Team>, day: string, season: number, players: Record<string, Player>, events: SocialEvents, userTeamId: string): PublishedSocialPost[] {
+  return fixtures.flatMap((fixture): PublishedSocialPost[] => {
+    const { date, scoreA, scoreB, winner } = fixture;
+    if (!fixture.played || !date || date > day || !scoreA || !scoreB) return [];
+    const home = teams[fixture.teamA]?.shortName ?? fixture.teamA;
+    const away = teams[fixture.teamB]?.shortName ?? fixture.teamB;
+    const club = winner ? teams[winner]?.name ?? winner : undefined;
+    const result = fixture.simulation?.resultText || (club ? `${club} win` : "Match complete");
+    const score = `${home} ${scoreA.runs}/${scoreA.wickets} · ${away} ${scoreB.runs}/${scoreB.wickets}`;
+    const id = `match:${season}:${fixture.id}`;
+    const posts: PublishedSocialPost[] = [
+      { id: `${id}:result`, platform: "x", username: "IPL Match Desk", publishedAt: date, tag: "Matchday", comment: `${result}. ${score}.` },
+      { id: `${id}:discussion`, platform: "reddit", username: "r/IPLMatchThreads", publishedAt: date, tag: "MatchDiscussion", comment: `What turned ${home} v ${away}?\n\n${score}. Which selection or passage of play made the biggest difference for you?` },
+      { id: `${id}:card`, platform: "instagram", username: winner ? `${teams[winner]?.shortName ?? winner}Official` : "IPL Match Desk", publishedAt: date, tag: "Matchday", authorTeamId: winner, comment: club ? `A win for ${club} against ${winner === fixture.teamA ? away : home}.` : `The final scores from ${home} v ${away}.`, graphic: { title: result, detail: score } },
+    ];
+    const innings = fixture.simulation?.innings ?? [];
+    const batters = innings.flatMap(innings => innings.batting).filter(row => row.runs >= 50 && row.balls > 0);
+    const lead = batters.sort((a, b) => b.runs - a.runs || a.balls - b.balls)[0];
+    if (lead?.name) {
+      posts.push({ id: `${id}:batting`, platform: "x", username: "The Crease Report", publishedAt: date, tag: "BattingStats", comment: `${lead.name}: ${lead.runs}${lead.notOut ? "*" : ""} off ${lead.balls} at a strike rate of ${(100 * lead.runs / lead.balls).toFixed(1)}. The highest individual score in ${home} v ${away}.` });
+    }
+    const spell = innings.flatMap(entry => entry.bowling)
+      .filter(row => row.wickets >= 3 && row.balls > 0)
+      .sort((a, b) => b.wickets - a.wickets || a.runsConceded - b.runsConceded)[0];
+    if (spell) {
+      const figures = `${spell.wickets}/${spell.runsConceded}`;
+      posts.push({
+        id: `${id}:spell`, platform: "x", username: "The Bowling Ledger", publishedAt: date, tag: "BowlingStats",
+        comment: spell.wickets >= 5
+          ? `Five or more wickets in a T20 innings takes some doing. ${spell.name} took ${figures} in ${home} v ${away}.`
+          : `${figures} for ${spell.name}, who conceded ${(spell.runsConceded * 6 / spell.balls).toFixed(2)} an over in ${home} v ${away}.`,
+      });
+    }
+
+    const award = fixture.simulation?.playerOfTheMatchName;
+    if (award) {
+      posts.push({
+        id: `${id}:award`, platform: "instagram", username: "IPL Match Desk", publishedAt: date, tag: "MatchAward",
+        comment: `A round of applause for ${award}, the match award winner in ${home} v ${away}.`,
+        graphic: { title: "Player of the match", detail: award },
+      });
+    }
+
+    const winningInnings = innings.find(entry => entry.battingTeamId === winner);
+    const losingInnings = innings.find(entry => entry.battingTeamId !== winner);
+    if (lead && winningInnings && losingInnings && losingInnings.batting.includes(lead)) {
+      posts.push({
+        id: `${id}:losing-innings`, platform: "reddit", username: "u/AcrossTheSquare", publishedAt: date, tag: "BattingDiscussion",
+        comment: `How do you judge a big innings in defeat?\n\n${lead.name} made ${lead.runs} off ${lead.balls}, the highest score of the match, yet finished on the losing side. I’d start by looking at where the rest of the runs came from. Does that innings change how you read the result?`,
+      });
+    }
+    posts.push(...matchVoices(id, date, fixture.teamA, fixture.teamB, winner, fixture.stage, fixture.simulation, players, events, season, userTeamId));
+    const close = /\b[1-6] runs?\b|\b1 wicket\b|super over/i.test(result);
+    const featuredTeam = innings.find(entry => lead && entry.batting.includes(lead))?.battingTeamId;
+    return posts.map(post => ({
+      ...post, teamIds: [fixture.teamA, fixture.teamB],
+      match: { winner, stage: fixture.stage, close, featuredTeam: post.tag === "BattingStats" ? featuredTeam : undefined },
+    }));
+  });
+}
+
+function mergeSocialPosts(previous: PublishedSocialPost[], incoming: PublishedSocialPost[]) {
+  return Array.from(new Map([...previous, ...incoming].map(post => [post.id, post])).values());
+}
+
+type SocialReaction = { liked?: boolean; shared?: boolean; saved?: boolean; savedAt?: number; vote?: -1 | 0 | 1; read?: boolean };
+type SocialReactions = Record<string, SocialReaction>;
+type SocialPanel = "feed" | "notifications" | "conversations" | "bookmarks" | "profile" | "explore";
+type SocialSearchTarget = { kind: "team" | "player" | "match"; id: string; label: string; terms: string; fixture?: SocialFixture; season?: number };
+
+function socialSearchHistory<T extends { date?: string }>(entries: T[], recent: number, older: number) {
+  const sorted = [...entries].sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+  const tail = sorted.slice(recent);
+  return [...sorted.slice(0, recent), ...tail.filter((_, i) => i % Math.max(1, Math.ceil(tail.length / older)) === 0).slice(0, older)];
+}
+type SocialProfileTab = "overview" | "posts" | "replies";
+
+function readReactions(key: string): SocialReactions {
+  try {
+    return JSON.parse(window.localStorage.getItem(key) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+}
+
 export default function SocialMediaPage(props: SocialMediaPageProps) {
-  const [activePlatform, setActivePlatform] = useState<SocialPlatform>("x");
+  return <SocialMediaFeed key={props.saveId} {...props} />;
+}
+
+function SocialMediaFeed(props: SocialMediaPageProps) {
+  const [activePlatform, setActivePlatform] = useState<SocialPlatform>(props.initialPlatform ?? "x");
+  const [threadId, setThreadId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [replyTarget, setReplyTarget] = useState<PublishedSocialPost>();
+  const [branches, setBranches] = useState<Record<string, boolean>>({});
+  const [socialPanel, setSocialPanel] = useState<SocialPanel>("feed");
+  const [profileTab, setProfileTab] = useState<SocialProfileTab>(props.initialPlatform === "reddit" ? "overview" : "posts");
+  const [highlightReply, setHighlightReply] = useState<string>();
+  const developerTools = useDeveloperToolsEnabled();
+  const [inspectReply, setInspectReply] = useState(false);
+  const [conversation, setConversation] = useState<{ id: string; posts: PublishedSocialPost[] }>();
+  const [threadError, setThreadError] = useState(false);
+  const [threadAttempt, setThreadAttempt] = useState(0);
+  const [sending, setSending] = useState(false);
+  const [replyError, setReplyError] = useState(false);
+  const sendingRef = useRef(false);
   const [selectedTrend, setSelectedTrend] = useState<string | null>(null);
-  const [likedPosts, setLikedPosts] = useState<Record<string, boolean>>({});
-  const [repostedPosts, setRepostedPosts] = useState<Record<string, boolean>>({});
-  const [savedPosts, setSavedPosts] = useState<Record<string, boolean>>({});
-  const [votedPosts, setVotedPosts] = useState<Record<string, "up" | "down" | undefined>>({});
   const officialHandle = `${hashtagSafe(props.team.shortName)}Official`;
-  const feed = buildFeed(props, activePlatform);
+  const managerName = `${props.team.shortName} Manager`;
+  const { saveId, teams, fixtures, currentDate, currentSeason } = props;
+  const reactionKey = `im27-social-reactions:${saveId}`;
+  const [reactions, setReactions] = useState(() => readReactions(reactionKey));
+  const [reactionError, setReactionError] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<{ id: string; copied: boolean } | null>(null);
+
+  useEffect(() => {
+    function syncReactions(event: StorageEvent) {
+      if (event.key === reactionKey || event.key === null) setReactions(readReactions(reactionKey));
+    }
+    window.addEventListener("storage", syncReactions);
+    return () => window.removeEventListener("storage", syncReactions);
+  }, [reactionKey]);
+
+  function updateReaction(id: string, update: (reaction: SocialReaction) => SocialReaction) {
+    const current = saveId ? readReactions(reactionKey) : reactions;
+    const next = { ...current, [id]: update(current[id] ?? {}) };
+    try {
+      if (saveId) window.localStorage.setItem(reactionKey, JSON.stringify(next));
+      setReactions(next);
+      setReactionError(false);
+    } catch {
+      setReactionError(true);
+    }
+  }
+  const [published, setPublished] = useState<PublishedSocialPost[]>([]);
+  const [publishedReplies, setPublishedReplies] = useState<PublishedSocialPost[]>([]);
+  const [storageFailed, setStorageFailed] = useState(false);
+  const [loadedHistory, setLoadedHistory] = useState(false);
+  const indexedPosts = useRef<Map<string, PublishedSocialPost>>();
+  const teamId = props.team.id;
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
+  const [searchTarget, setSearchTarget] = useState<SocialSearchTarget>();
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchError, setSearchError] = useState(false);
+  const [exploredPosts, setExploredPosts] = useState<PublishedSocialPost[]>([]);
+  const searchRequest = useRef(0);
+  const searchableMatches = useMemo(() => {
+    if (socialPanel !== "explore" && !searchDropdownOpen) return [];
+    const matches = new Map<string, { fixture: SocialFixture; season: number }>();
+    for (const archive of [...props.archivedSeasons ?? [], { season: currentSeason, fixtures }]) {
+      for (const entry of archive.fixtures ?? []) {
+        const fixture = entry as Partial<SocialFixture> | null;
+        if (!fixture?.id || !fixture.teamA || !fixture.teamB || !fixture.date) continue;
+        if (archive.season !== currentSeason && (!fixture.played || fixture.date > currentDate)) continue;
+        matches.set(`${archive.season}:${fixture.id}`, { fixture: fixture as SocialFixture, season: archive.season });
+      }
+    }
+    return Array.from(matches.values()).sort((a, b) => Number(b.fixture.played) - Number(a.fixture.played)
+      || (a.fixture.played ? b.fixture.date!.localeCompare(a.fixture.date!) : a.fixture.date!.localeCompare(b.fixture.date!)));
+  }, [socialPanel, searchDropdownOpen, props.archivedSeasons, currentSeason, fixtures, currentDate]);
+  const searchChoices = useMemo(() => {
+    if (socialPanel !== "explore" && !searchDropdownOpen) return [];
+    const normal = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const query = normal(searchQuery);
+    const found: SocialSearchTarget[] = [
+      ...Object.values(teams).map(team => ({ kind: "team" as const, id: team.id, label: team.name, terms: `${team.name} ${team.shortName}` })),
+      ...Array.from(new Map([...props.events.retirements.map(p => [p.playerId, p.name] as const), ...Object.values(props.players).map(p => [p.id, p.name] as const)]).entries()).map(([id, name]) => ({ kind: "player" as const, id, label: name, terms: name })),
+      ...searchableMatches.map(({ fixture, season }) => {
+        const a = teams[fixture.teamA]?.shortName ?? fixture.teamA;
+        const b = teams[fixture.teamB]?.shortName ?? fixture.teamB;
+        return { kind: "match" as const, id: `${season}:${fixture.id}`, label: `${a}vs${b} · ${fixture.date}`, terms: `${a}vs${b} ${b}vs${a} ${a}v${b} ${b}v${a}`, fixture, season };
+      }),
+    ];
+    return found.filter(option => !query || normal(option.terms).includes(query));
+  }, [socialPanel, searchDropdownOpen, searchQuery, teams, props.players, props.events.retirements, searchableMatches]);
+  const candidates = useMemo(() => {
+    const posts = [
+      ...fixturePreviews(fixtures, teams, currentDate, currentSeason, teamId),
+      ...matchPublications(fixtures, teams, currentDate, currentSeason, props.players, props.events, teamId),
+      ...seasonMilestones(fixtures, props.players, currentDate, currentSeason),
+      ...eventVoices(props.events, props.players, teams, currentDate, currentSeason),
+    ];
+    const supporters = props.supporters;
+    if (!supporters) return posts;
+    const today = currentDate.slice(0, 10);
+    const group = [...supporters.groups].sort((a, b) =>
+      b.share * (1 + Math.abs(b.happiness - 50) / 50) - a.share * (1 + Math.abs(a.happiness - 50) / 50)
+    )[0];
+    const event = supporters.eventLedger.filter(entry => entry.date.slice(0, 10) === today && entry.category !== "results")
+      .sort((a, b) => Math.abs(b.impact) - Math.abs(a.impact))[0];
+    if (event && Math.abs(event.impact) >= 3) {
+      const platform = group?.id === "digital" ? "x" : "reddit";
+      const categoryTrend = supporters.categoryTrends.find(entry => entry.category === event.category);
+      const authors = socialReplyAuthors(teamId, platform);
+      const impatient = group?.happiness !== undefined && group.happiness < 50;
+      const reactions = event.impact < 0
+        ? ["Been a while since I've read a club update and felt better about things.", "That one hurts. I hope there’s a plan for what comes next."]
+        : ["Quite happy with that. I’ve been waiting for some good news from the club.", "I’ll take that as a decent bit of news today."];
+      posts.push({
+        id: `supporter-pulse:${teamId}:${event.id}:${event.category}`,
+        username: authors[impatient ? 1 : 0] ?? authors[0],
+        platform, publishedAt: today, teamIds: [teamId], tag: "Supporters",
+        comment: `${event.title}.\n\n${reactions[impatient ? 0 : 1]}`,
+        supporterMood: { teamId, approval: categoryTrend?.score ?? supporters.overallHappiness, trend: categoryTrend?.trend ?? 0, priority: group?.priority },
+      });
+    }
+    return posts.map(post => {
+      if (post.supporterMood || post.publishedAt.slice(0, 10) !== today || !post.teamIds?.includes(teamId)) return post;
+      const category = /coach|dugout/i.test(post.tag) ? "staff"
+        : /captain/i.test(post.tag) ? "leadership"
+        : /trade|auction|retention|selection|medical|availability/i.test(post.tag) ? "squad"
+        : "results";
+      const trend = supporters.categoryTrends.find(entry => entry.category === category)?.trend ?? supporters.trajectory;
+      return { ...post, supporterMood: { teamId, approval: supporters.categoryApproval[category], trend, priority: group?.priority } };
+    });
+  }, [fixtures, teams, currentDate, currentSeason, teamId, props.events, props.players, props.supporters]);
+  useEffect(() => {
+    if (!saveId) return;
+    let cancelled = false;
+    const indexed = indexedPosts.current;
+    const pending = indexed ? candidates.filter(candidate => {
+      const existing = indexed.get(candidate.id);
+      return !existing || (!existing.match && candidate.match) || (!existing.teamIds?.length && candidate.teamIds?.length)
+        || (!existing.authorTeamId && candidate.authorTeamId) || (!existing.evidence && candidate.evidence);
+    }) : candidates;
+    if (indexed && !pending.length) return;
+    publishSocialPosts(saveId, pending, !indexed).then(posts => {
+      if (!cancelled) {
+        const roots = posts.filter(post => !post.parentId);
+        const storedReplies = posts.filter(post => post.parentId);
+        const known = indexed ?? new Map<string, PublishedSocialPost>();
+        for (const root of roots) known.set(root.id, root);
+        indexedPosts.current = known;
+        if (roots.length) setPublished(current => mergeSocialPosts(current, roots));
+        if (storedReplies.length) setPublishedReplies(current => mergeSocialPosts(current, storedReplies));
+        setLoadedHistory(true);
+        setStorageFailed(false);
+      }
+    }).catch(() => {
+      if (!cancelled) setStorageFailed(true);
+    });
+    return () => { cancelled = true; };
+  }, [saveId, candidates]);
+
+  const feed = useMemo(() => {
+    const phase = derivePhase(props.team.id, fixtures, currentDate);
+    const posts = selectSocialFeed(saveId ? published : candidates, activePlatform, currentDate, teamId);
+    return { ...phase, posts };
+  }, [saveId, published, candidates, activePlatform, currentDate, fixtures, teamId]);
   const trending = useMemo(() => {
     const counts = new Map<string, number>();
     feed.posts.forEach((post) => counts.set(post.tag, (counts.get(post.tag) ?? 0) + 1));
@@ -1518,25 +1884,682 @@ export default function SocialMediaPage(props: SocialMediaPageProps) {
       .slice(0, 8);
   }, [feed.posts]);
   const visiblePosts = selectedTrend ? feed.posts.filter((post) => post.tag.toLowerCase() === selectedTrend.toLowerCase()) : feed.posts;
-  const togglePostState = (setter: Dispatch<SetStateAction<Record<string, boolean>>>, id: string) => setter((current) => ({ ...current, [id]: !current[id] }));
-  const baseMetric = (id: string, offset: number) => 18 + ((id.length * 13 + offset) % 83);
   const switcher = <div className="sticky top-4 z-50 ml-auto flex w-fit max-w-[calc(100%-1rem)] items-center gap-1 overflow-hidden rounded-full border border-white/15 bg-black/80 p-1 shadow-2xl backdrop-blur-md">
-    {(["x", "reddit", "instagram"] as const).map((platform) => <button key={platform} onClick={() => setActivePlatform(platform)} aria-label={`Open ${platform}`} className={`flex size-9 items-center justify-center rounded-full transition ${activePlatform === platform ? "bg-white text-black" : "text-white/65 hover:bg-white/15 hover:text-white"}`}><PlatformLogo platform={platform} size={17} /></button>)}
+    {(["x", "reddit", "instagram"] as const).map((platform) => <button key={platform} onClick={() => switchPlatform(platform)} aria-label={`Open ${platform}`} className={`flex size-9 items-center justify-center rounded-full transition ${activePlatform === platform ? "bg-white text-black" : "text-white/65 hover:bg-white/15 hover:text-white"}`}><PlatformLogo platform={platform} size={17} /></button>)}
   </div>;
-  const empty = <div className="border border-dashed border-white/15 p-10 text-center text-sm text-white/55">No reactions are available for this phase yet.</div>;
-  const posts = visiblePosts.length ? visiblePosts.map((post, index) => {
-    const fanAccount = fanAccountName(props.team.shortName, index + post.id.length);
-    const instagramPost = activePlatform === "instagram" ? <article key={post.id} className="overflow-hidden border-b border-white/10 bg-black"><div className="flex items-center gap-3 px-4 py-3"><div className="flex size-8 items-center justify-center rounded-full bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] text-xs font-bold text-white">{fanAccount[0]}</div><span className="font-semibold text-white">{fanAccount}</span><MoreHorizontal className="ml-auto text-white" size={18} /></div><div aria-label="Post image placeholder" className="flex min-h-64 flex-col items-center justify-center gap-3 bg-gradient-to-br from-[#241329] via-[#321328] to-[#19152d] px-8 py-10 text-center"><div className="flex size-14 items-center justify-center rounded-2xl border border-white/25 bg-white/10"><Image size={28} aria-hidden="true" /></div><p className="text-sm font-semibold text-white/85">Matchday image placeholder</p><p className="text-xs text-white/55">{props.team.shortName} supporter post</p></div><div className="px-4 py-3"><div className="flex items-center gap-4 text-white"><button type="button" aria-label="Like" onClick={() => togglePostState(setLikedPosts, post.id)} className={likedPosts[post.id] ? "text-red-500" : "hover:text-red-400"}><Heart size={24} fill={likedPosts[post.id] ? "currentColor" : "none"} /></button><button type="button" aria-label="Comment"><MessageCircle size={23} /></button><button type="button" aria-label="Share" onClick={() => togglePostState(setRepostedPosts, post.id)} className={repostedPosts[post.id] ? "text-sky-400" : "hover:text-sky-300"}><Send size={22} /></button><button type="button" aria-label="Save" onClick={() => togglePostState(setSavedPosts, post.id)} className={`ml-auto ${savedPosts[post.id] ? "text-amber-300" : "hover:text-amber-200"}`}><Bookmark size={20} fill={savedPosts[post.id] ? "currentColor" : "none"} /></button></div><p className="mt-2 text-xs text-white/65">{baseMetric(post.id, 3) + (likedPosts[post.id] ? 1 : 0)} likes</p><p className="mt-2 text-sm leading-5 text-white"><span className="mr-1 font-semibold">{fanAccount}</span>{post.comment} <span className="text-pink-300">#{post.tag}</span></p><p className="mt-1 text-xs text-white/60">View all comments · {displayGameDate(post.publishedAt)}</p></div></article> : null; if (instagramPost) return instagramPost;
-    if (activePlatform === "reddit") return <article key={post.id} className="flex gap-3 border-b border-white/10 bg-[#1a1a1b] px-4 py-4"><div className="flex w-8 shrink-0 flex-col items-center text-[#818384]"><button type="button" aria-label="Upvote" onClick={() => setVotedPosts((current) => ({ ...current, [post.id]: current[post.id] === "up" ? undefined : "up" }))} className={votedPosts[post.id] === "up" ? "text-[#ff4500]" : "hover:text-[#ff4500]"}>▲</button><span className="font-space-mono text-xs">{12 + post.id.length % 88 + (votedPosts[post.id] ? 1 : 0)}</span><button type="button" aria-label="Downvote" onClick={() => setVotedPosts((current) => ({ ...current, [post.id]: current[post.id] === "down" ? undefined : "down" }))} className={votedPosts[post.id] === "down" ? "text-[#7193ff]" : "hover:text-[#7193ff]"}>▼</button></div><div className="min-w-0 flex-1"><div className="flex items-center gap-2 text-xs text-[#818384]"><span className="font-bold text-white">u/{fanAccount}</span><span>·</span><span>{displayGameDate(post.publishedAt)}</span></div><p className="mt-2 text-[15px] text-[#d7dadc]">{post.comment}</p><div className="mt-3 flex gap-5 text-xs font-bold text-[#818384]"><button type="button" onClick={() => togglePostState(setSavedPosts, post.id)} className={savedPosts[post.id] ? "text-white" : "hover:text-white"}>🔖 Save</button><button type="button" onClick={() => togglePostState(setRepostedPosts, post.id)} className={repostedPosts[post.id] ? "text-white" : "hover:text-white"}>↗ Share</button></div></div></article>;
-    if (activePlatform === "instagram") return <article key={post.id} className="overflow-hidden border-b border-white/10 bg-[#000]"><div className="flex items-center gap-3 px-4 py-3"><div className="flex size-8 items-center justify-center rounded-full bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] text-xs font-bold text-white">{fanAccount[0]}</div><span className="font-semibold text-white">{fanAccount}</span><span className="ml-auto text-white">•••</span></div><div className="flex min-h-40 items-center bg-gradient-to-br from-[#241329] via-[#321328] to-[#19152d] px-8 py-10"><p className="text-lg font-semibold leading-7 text-white">{post.comment}</p></div><div className="px-4 py-3"><div className="flex items-center gap-4 text-2xl text-white"><button type="button" aria-label="Like" onClick={() => togglePostState(setLikedPosts, post.id)} className={likedPosts[post.id] ? "text-red-500" : "hover:text-red-400"}>♥</button><button type="button" aria-label="Share" onClick={() => togglePostState(setRepostedPosts, post.id)} className={repostedPosts[post.id] ? "text-sky-400" : "hover:text-sky-300"}>⌁</button><button type="button" aria-label="Save" onClick={() => togglePostState(setSavedPosts, post.id)} className={`ml-auto text-xl ${savedPosts[post.id] ? "text-amber-300" : "hover:text-amber-200"}`}><Bookmark size={20} fill={savedPosts[post.id] ? "currentColor" : "none"} /></button></div><p className="mt-1 text-xs text-white/65">{baseMetric(post.id, 3) + (likedPosts[post.id] ? 1 : 0)} likes</p><p className="mt-2 text-xs font-semibold text-white">{post.tag}</p><p className="mt-1 text-xs text-white/60">View all comments · {displayGameDate(post.publishedAt)}</p></div></article>;
-    return <article key={post.id} className="border-b border-white/10 bg-black px-4 py-4"><div className="flex gap-3"><div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-white text-sm font-bold text-black">{fanAccount[0]}</div><div className="min-w-0 flex-1"><div className="flex items-center gap-2"><span className="font-bold text-white">{fanAccount}</span><span className="text-white/45">· {displayGameDate(post.publishedAt)}</span><span className="ml-auto text-white/50">•••</span></div><p className="mt-1 text-[15px] text-white/90">{post.comment} <span className="text-sky-400">#{post.tag}</span></p><div className="mt-3 flex justify-between text-xs text-white/45"><span>💬 Reply</span><button type="button" onClick={() => togglePostState(setRepostedPosts, post.id)} className={repostedPosts[post.id] ? "text-emerald-400" : "hover:text-white"}>↻ {repostedPosts[post.id] ? "Reposted" : "Repost"}</button><button type="button" onClick={() => togglePostState(setLikedPosts, post.id)} className={likedPosts[post.id] ? "text-pink-400" : "hover:text-pink-300"}>♡ {likedPosts[post.id] ? "Liked" : "Like"}</button><button type="button" onClick={() => togglePostState(setSavedPosts, post.id)} className={savedPosts[post.id] ? "text-amber-300" : "hover:text-white"}>🔖</button></div></div></div></article>;
-  }) : [empty];
+  const empty = <div className="border border-dashed border-white/15 p-10 text-center text-sm text-white/55">{storageFailed ? "Social history could not be loaded." : saveId && !loadedHistory ? "Loading social history…" : "Coverage begins when the fixture list is announced."}</div>;
+  const allRoots = saveId ? published : mergeSocialPosts(candidates, exploredPosts);
+  const rootsById = useMemo(() => new Map(allRoots.map(post => [post.id, post])), [allRoots]);
+  function chooseSearchTarget(target: SocialSearchTarget) {
+    setSearchDropdownOpen(false);
+    setSocialPanel("explore");
+    const request = ++searchRequest.current;
+    setSearchTarget(target);
+    setSearchBusy(true);
+    setSearchError(false);
+    setExploredPosts([]);
+    window.setTimeout(async () => {
+      if (request !== searchRequest.current) return;
+      try {
+        const archivedFigures = new Map<string, { batting?: RegExpExecArray | null; bowling?: RegExpExecArray | null }>();
+        if (target.kind === "player") for (const archive of props.archivedSeasons ?? []) {
+          for (const entry of archive.playerMatchLogs?.[target.id] ?? []) {
+            const row = entry as { id?: string; batting?: string; bowling?: string } | null;
+            if (!row?.id) continue;
+            const batting = /^(\d+) \((\d+)\)$/.exec(row.batting ?? "");
+            const bowling = /^(\d+)\/(\d+) \(/.exec(row.bowling ?? "");
+            if (batting || bowling) archivedFigures.set(`${archive.season}:${row.id}`, { batting, bowling });
+          }
+        }
+        const matches = target.kind === "match" && target.fixture && target.season !== undefined
+          ? [{ fixture: target.fixture, season: target.season }]
+          : searchableMatches.filter(({ fixture, season }) => fixture.played && fixture.date! <= currentDate && (target.kind === "team"
+            ? [fixture.teamA, fixture.teamB].includes(target.id)
+            : archivedFigures.has(`${season}:${fixture.id}`) || fixture.simulation?.innings.some(innings => innings.batting.some(row => row.id === target.id && !row.didNotBat)
+              || innings.bowling.some(row => row.id === target.id)) || [fixture.scorecard?.inningsA, fixture.scorecard?.inningsB].some(innings =>
+                innings?.batting.some(row => row.id === target.id && row.runs !== undefined)
+                || innings?.bowling.some(row => row.id === target.id))));
+        const selected = socialSearchHistory(matches.map(row => ({ ...row, date: row.fixture.date })), 8, 4);
+        const generated: PublishedSocialPost[] = [];
+        for (const { fixture, season } of selected) {
+          const focus = target.kind === "team" ? target.id : fixture.teamA;
+          if (target.kind !== "player") {
+            generated.push(...matchPublications([fixture], teams, currentDate, season, props.players, props.events, focus));
+            if (!fixture.played) generated.push(...fixturePreviews(fixtures, teams, currentDate, season, focus)
+              .filter(post => post.id.startsWith(`match:${season}:${fixture.id}:`)));
+            continue;
+          }
+          const simulated = fixture.simulation?.innings;
+          const scorecard = [fixture.scorecard?.inningsA, fixture.scorecard?.inningsB];
+          const bat = simulated?.flatMap(i => i.batting).find(row => row.id === target.id && !row.didNotBat)
+            ?? scorecard.flatMap(i => i?.batting ?? []).find(row => row.id === target.id && row.runs !== undefined);
+          const bowl = simulated?.flatMap(i => i.bowling).find(row => row.id === target.id)
+            ?? scorecard.flatMap(i => i?.bowling ?? []).find(row => row.id === target.id);
+          const logged = archivedFigures.get(`${season}:${fixture.id}`);
+          const runs = bat?.runs ?? Number(logged?.batting?.[1]);
+          const balls = bat?.balls ?? Number(logged?.batting?.[2]);
+          const batting = Number.isFinite(runs) && Number.isFinite(balls) && (runs > 0 || balls > 0);
+          const figures = [
+            batting ? `${runs} off ${balls}` : undefined,
+            bowl?.wickets !== undefined && bowl.runsConceded !== undefined ? `${bowl.wickets}/${bowl.runsConceded}`
+              : logged?.bowling ? `${logged.bowling[1]}/${logged.bowling[2]}` : undefined,
+          ].filter(Boolean).join(" and ");
+          if (!figures || !fixture.date) continue;
+          const pair = `${teams[fixture.teamA]?.shortName ?? fixture.teamA} v ${teams[fixture.teamB]?.shortName ?? fixture.teamB}`;
+          const id = `match:${season}:${fixture.id}:explore:${target.id}`;
+          const summary = `${target.label} recorded ${figures} in ${pair}.`;
+          generated.push(
+            { id: id + ":x", platform: "x", username: batting ? "The Crease Report" : "The Bowling Ledger", comment: summary, tag: batting ? "BattingStats" : "BowlingStats", publishedAt: fixture.date, teamIds: [fixture.teamA, fixture.teamB] },
+            { id: id + ":reddit", platform: "reddit", username: "r/IPLMatchThreads", comment: `${summary}\n\n${batting ? "How would you judge that innings given the rest of the scorecard?" : "What did this spell give the captain in that match?"}`, tag: batting ? "BattingStats" : "BowlingStats", publishedAt: fixture.date, teamIds: [fixture.teamA, fixture.teamB] },
+            { id: id + ":instagram", platform: "instagram", username: "IPL Match Desk", comment: summary, tag: batting ? "BattingStats" : "BowlingStats", publishedAt: fixture.date, teamIds: [fixture.teamA, fixture.teamB], graphic: { title: target.label, detail: `${figures} · ${pair}` } },
+          );
+        }
+        const normalize = (text: string) => " " + text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " ";
+        const playerName = normalize(target.label);
+        const existing = allRoots.filter(post => {
+          if (post.publishedAt.slice(0, 10) > currentDate.slice(0, 10)) return false;
+          if (target.kind === "match") return post.id.startsWith(`match:${target.id}:`);
+          if (target.kind === "team") return post.teamIds?.includes(target.id);
+          return post.evidence?.playerId === target.id || normalize(`${post.username} ${post.comment} ${post.graphic?.title ?? ""} ${post.graphic?.detail ?? ""}`).includes(playerName);
+        });
+        const saved = saveId && generated.length ? await publishSocialPosts(saveId, generated, false) : generated;
+        if (request !== searchRequest.current) return;
+        setPublished(current => mergeSocialPosts(current, saved));
+        setExploredPosts(mergeSocialPosts(existing, saved));
+      } catch {
+        if (request === searchRequest.current) setSearchError(true);
+      } finally {
+        if (request === searchRequest.current) setSearchBusy(false);
+      }
+    }, 0);
+  }
+  const bookmarkedPosts = useMemo(() => {
+    if (socialPanel !== "bookmarks") return [];
+    return Object.entries(reactions).flatMap(([id, reaction]) => {
+      if (!reaction.saved) return [];
+      const post = rootsById.get(id);
+      return post?.platform === activePlatform && post.publishedAt.slice(0, 10) <= currentDate.slice(0, 10) ? [post] : [];
+    }).sort((a, b) => (reactions[b.id]?.savedAt ?? 0) - (reactions[a.id]?.savedAt ?? 0)
+      || b.publishedAt.localeCompare(a.publishedAt));
+  }, [socialPanel, reactions, rootsById, activePlatform, currentDate]);
+  const managerPosts = useMemo(() => {
+    if (socialPanel !== "profile") return [];
+    return allRoots.filter(post => post.platform === activePlatform && isManagerSocialEntry(post)
+      && post.publishedAt.slice(0, 10) <= currentDate.slice(0, 10)).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
+  }, [socialPanel, allRoots, activePlatform, currentDate]);
+  const thread = threadId ? rootsById.get(threadId) : undefined;
+  const savedReplies = useMemo(() => {
+    const byPost = new Map<string, { simulated: PublishedSocialPost[]; manager: PublishedSocialPost[]; responses: PublishedSocialPost[] }>();
+    for (const post of publishedReplies) {
+      if (!post.parentId || post.publishedAt.slice(0, 10) > currentDate.slice(0, 10)) continue;
+      const rootId = post.rootId ?? post.parentId;
+      const group = byPost.get(rootId) ?? { simulated: [], manager: [], responses: [] };
+      (isManagerSocialEntry(post) ? group.manager : post.respondsToManager ? group.responses : group.simulated).push(post);
+      byPost.set(rootId, group);
+    }
+    return byPost;
+  }, [publishedReplies, currentDate]);
+  const conversationEntries = useMemo(() => publishedReplies.filter(post =>
+    post.publishedAt.slice(0, 10) <= currentDate.slice(0, 10) && (post.respondsToManager || isManagerSocialEntry(post))
+    && post.rootId && rootsById.has(post.rootId),
+  ).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)), [publishedReplies, currentDate, rootsById]);
+  const unreadReplies = conversationEntries.filter(post => post.respondsToManager && !reactions[post.id]?.read).length;
+  function getPostEngagement(post: PublishedSocialPost) {
+    const base = socialEngagement(post, currentDate);
+    const saved = savedReplies.get(post.id);
+    return {
+      ...base,
+      replies: Math.max(base.replies, saved?.simulated.length ?? 0) + (saved?.manager.length ?? 0) + (saved?.responses.length ?? 0),
+    };
+  }
+  const savedThread = thread ? savedReplies.get(thread.id) : undefined;
+  const savedThreadRef = useRef(savedThread);
+  savedThreadRef.current = savedThread;
+  useEffect(() => {
+    if (!thread) return;
+    let cancelled = false;
+    setThreadError(false);
+    const root = thread;
+    const savedThread = savedThreadRef.current;
+    const metrics = socialEngagement(root, root.publishedAt);
+    function create() {
+      const storedReactions = readReactions(reactionKey);
+      const old = savedThread?.simulated ?? [];
+      const preserved = [...old, ...legacySelectedSocialReplies(root, old, teamId, metrics.selected)]
+        .filter(reply => storedReactions[reply.id] && Object.values(storedReactions[reply.id]).some(Boolean));
+      const count = root.platform === "reddit" ? Math.min(metrics.replies, 10) : metrics.selected;
+      return [...preserved, ...createSocialReplies(root, teamId, Math.max(0, count - preserved.length))];
+    }
+    const reconcile = (replies: PublishedSocialPost[]) => {
+      const storedReactions = readReactions(reactionKey);
+      const managerTargets = new Set(savedThread?.manager.map(reply => reply.parentId));
+      const current = repairDetachedSocialReplies(root, reconcileSocialMatchAudience(root, replies), id =>
+        managerTargets.has(id) || Object.values(storedReactions[id] ?? {}).some(Boolean),
+      );
+      if (socialEngagement(root, currentDate).replies < 25) return current;
+      return extendSocialReplies(root, current, teamId, readableSocialReplyCount(root, currentDate));
+    };
+    const load = saveId ? readOrCreateSocialThread(saveId, root.id, create, reconcile) : Promise.resolve().then(() => reconcile(create()));
+    load.then(posts => {
+      if (!cancelled) setConversation({ id: root.id, posts });
+    }, () => {
+      if (!cancelled) setThreadError(true);
+    });
+    return () => { cancelled = true; };
+  }, [thread, reactionKey, saveId, teamId, currentDate, threadAttempt]);
+  const replies = useMemo(() => {
+    if (!thread) return [];
+    const stored = conversation?.id === thread.id ? conversation.posts : savedThread?.simulated ?? [];
+    return [...stored, ...(savedThread?.manager ?? []), ...(savedThread?.responses ?? [])];
+  }, [thread, conversation, savedThread]);
+  const replyTree = useMemo(() => {
+    const tree = new Map<string, PublishedSocialPost[]>();
+    for (const reply of replies) {
+      if (!reply.parentId) continue;
+      const siblings = tree.get(reply.parentId) ?? [];
+      siblings.push(reply);
+      tree.set(reply.parentId, siblings);
+    }
+    return tree;
+  }, [replies]);
+  const threadDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = threadDialog.current;
+    if (thread && dialog && !dialog.open) dialog.showModal();
+  }, [thread]);
+
+  useEffect(() => {
+    if (!thread || !highlightReply || conversation?.id !== thread.id) return;
+    const selected = replies.find(post => post.id === highlightReply);
+    if (!selected) return;
+    const ancestors = socialReplyBranch(thread, selected, replies).slice(1);
+    if (ancestors.length) setBranches(current => Object.assign({}, current, Object.fromEntries(ancestors.map(post => [post.id, true]))));
+    const frame = requestAnimationFrame(() => {
+      const row = document.getElementById(`comment-${highlightReply}`);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [thread, highlightReply, conversation, replies]);
+
+  function openThread(id: string) {
+    if (threadId !== id) {
+      setDraft("");
+      setReplyTarget(undefined);
+      setBranches({});
+      setConversation(undefined);
+    }
+    setReplyError(false);
+    setHighlightReply(undefined);
+    setThreadId(id);
+  }
+
+  function openConversationEntry(post: PublishedSocialPost) {
+    if (!post.rootId || !rootsById.has(post.rootId) || sendingRef.current) return;
+    switchPlatform(post.platform);
+    setSelectedTrend(null);
+    openThread(post.rootId);
+    setHighlightReply(post.id);
+    if (post.respondsToManager && !reactions[post.id]?.read) updateReaction(post.id, current => ({ ...current, read: true }));
+  }
+
+  function switchPlatform(platform: SocialPlatform) {
+    if (platform === activePlatform) return;
+    setActivePlatform(platform);
+    setProfileTab(platform === "reddit" ? "overview" : "posts");
+    setSelectedTrend(null);
+  }
+
+  const replyEntities = useMemo(() => {
+    if (!thread) return undefined;
+    const people = new Map<string, ReplyEntity>();
+    for (const player of Object.values(props.players)) people.set(player.id, { id: player.id, name: player.name, kind: "player" });
+    for (const player of props.events.retirements) {
+      if (!people.has(player.playerId)) people.set(player.playerId, { id: player.playerId, name: player.name, kind: "player" });
+    }
+    for (const item of Object.values(props.events.staff.contracts)) {
+      if (!people.has(item.staffId)) people.set(item.staffId, { id: item.staffId, name: item.fullName, kind: "staff" });
+    }
+    for (const team of Object.values(teams)) people.set(team.id, { id: team.id, name: team.name, aliases: [team.id, team.shortName, team.city], kind: "team" });
+    return buildReplyEntityIndex(Array.from(people.values()));
+  }, [Boolean(thread), props.players, props.events.retirements, props.events.staff.contracts, teams]);
+
+  const compactMatch = useMemo(() => {
+    const identity = /^match:(\d+):([^:]+):/.exec(thread?.id ?? "");
+    if (!identity) return undefined;
+    const season = Number(identity[1]);
+    const source = season === currentSeason ? fixtures : props.archivedSeasons?.find(row => row.season === season)?.fixtures;
+    const fixture = source?.find((row): row is Pick<SocialFixture, "id" | "played" | "date" | "simulation"> => {
+      if (!row || typeof row !== "object") return false;
+      const item = row as Partial<SocialFixture>;
+      return item.id === identity[2] && item.played === true && typeof item.date === "string"
+        && item.date.slice(0, 10) === thread?.publishedAt.slice(0, 10);
+    });
+    return fixture?.simulation;
+  }, [thread, fixtures, currentSeason, props.archivedSeasons]);
+  const [detailedMatch, setDetailedMatch] = useState<{ archiveId: string; simulation: MatchSimulationRecord }>();
+  useEffect(() => {
+    if (!compactMatch || !props.matchArchiveId || hasArchivedDeliveries(compactMatch) || !thread?.id.startsWith(`match:${currentSeason}:`)) return;
+    const archiveId = props.matchArchiveId;
+    let cancelled = false;
+    void loadMatchSimulations(archiveId, [compactMatch.fixtureId]).then(records => {
+      const simulation = records[compactMatch.fixtureId];
+      if (!cancelled && simulation) setDetailedMatch({ archiveId, simulation });
+    }).catch(() => { /* The compact scorecard remains available. */ });
+    return () => { cancelled = true; };
+  }, [compactMatch, currentSeason, props.matchArchiveId, thread?.id]);
+  const matchEvidence = detailedMatch && detailedMatch.archiveId === props.matchArchiveId
+    && detailedMatch.simulation.fixtureId === compactMatch?.fixtureId ? detailedMatch.simulation : compactMatch;
+  const matchPlayerIds = useMemo(() => matchEvidence ? new Set(matchEvidence.innings.flatMap(innings => [
+    ...innings.batting.map(row => row.id), ...innings.bowling.map(row => row.id),
+  ])) : undefined, [matchEvidence]);
+
+  function interpretDraft(text: string, root: PublishedSocialPost, parent: PublishedSocialPost) {
+    const branch = socialReplyBranch(root, parent, replies);
+    const interpretation = interpretSocialReply({ text, root, parent, branch, index: replyEntities!, managerTeamId: teamId,
+      parentTeamId: socialAuthorClub(parent, Array.from(new Set([...root.teamIds ?? [], teamId]))), matchPlayerIds });
+    const evidence = { match: matchEvidence, teamName: (id: string) => teams[id]?.name ?? id };
+    return { branch, interpretation, evidence };
+  }
+
+  async function sendReply() {
+    if (!thread || !draft.trim() || !saveId || !replyEntities || sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    setReplyError(false);
+    try {
+      const reply: PublishedSocialPost = {
+        id: crypto.randomUUID(),
+        parentId: replyTarget?.id ?? thread.id,
+        rootId: thread.id,
+        username: managerName,
+        authorKind: "manager",
+        authorTeamId: teamId,
+        comment: draft.trim(),
+        publishedAt: currentDate,
+        platform: thread.platform,
+        tag: thread.tag,
+      };
+      const parent = replyTarget ?? thread;
+      const context = interpretDraft(reply.comment, thread, parent);
+      const responses = planManagerResponses({ manager: reply, parent, root: thread, ...context, managerTeamId: teamId, visibleReplies: replies });
+      await publishSocialReply(saveId, reply, responses);
+      setPublishedReplies(current => mergeSocialPosts(current, [reply, ...responses]));
+      setHighlightReply(undefined);
+      if (replyTarget) setBranches(current => ({ ...current, [replyTarget.id]: true }));
+      setDraft("");
+      setReplyTarget(undefined);
+    } catch {
+      setReplyError(true);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }
+
+  function votes(id: string, score: number, stacked = false) {
+    const vote = reactions[id]?.vote ?? 0;
+    return <div className={`flex shrink-0 items-center gap-1 text-xs ${stacked ? "w-8 flex-col" : "gap-2"}`}>
+      <button type="button" aria-label="Upvote" aria-pressed={vote === 1} onClick={() => updateReaction(id, current => ({ ...current, vote: current.vote === 1 ? 0 : 1 }))} className={vote === 1 ? "text-[#ff622e]" : "hover:text-[#ff622e]"}>▲</button>
+      <span className="whitespace-nowrap font-space-mono" aria-label={`${score + vote} points`}>{(score + vote).toLocaleString("en-GB")}</span>
+      <button type="button" aria-label="Downvote" aria-pressed={vote === -1} onClick={() => updateReaction(id, current => ({ ...current, vote: current.vote === -1 ? 0 : -1 }))} className={vote === -1 ? "text-[#91aaff]" : "hover:text-[#91aaff]"}>▼</button>
+    </div>;
+  }
+
+  function like(id: string, base: number, iconOnly = false, iconSize = iconOnly ? 23 : 16) {
+    const liked = reactions[id]?.liked ?? false;
+    const count = (base + Number(liked)).toLocaleString("en-GB");
+    return <button type="button" aria-label={`${liked ? "Unlike" : "Like"} (${count})`} aria-pressed={liked} onClick={() => updateReaction(id, current => ({ ...current, liked: !current.liked }))} className={`inline-flex items-center gap-1.5 ${liked ? "text-pink-400" : "hover:text-pink-300"}`}>
+      <Heart size={iconSize} fill={liked ? "currentColor" : "none"} />
+      {!iconOnly && count}
+    </button>;
+  }
+
+  function bookmark(postId: string, size = 16) {
+    const saved = Boolean(reactions[postId]?.saved);
+    return <button type="button" aria-label={saved ? "Remove bookmark" : "Bookmark post"} aria-pressed={saved} onClick={() => updateReaction(postId, current => ({
+      ...current, saved: !current.saved, savedAt: current.saved ? undefined : Date.now(),
+    }))} className={saved ? "text-sky-400" : "hover:text-sky-300"}>
+      <Bookmark size={size} fill={saved ? "currentColor" : "none"} />
+    </button>;
+  }
+
+  async function sharePost(post: PublishedSocialPost) {
+    try {
+      await navigator.clipboard.writeText(`${post.username}\n\n${post.comment}`);
+      if (activePlatform !== "x") updateReaction(post.id, current => ({ ...current, shared: true }));
+      setShareFeedback({ id: post.id, copied: true });
+    } catch {
+      setShareFeedback({ id: post.id, copied: false });
+    }
+  }
+
+  function postActions(post: PublishedSocialPost, inThread = false, metrics = getPostEngagement(post)) {
+    const shared = Boolean(reactions[post.id]?.shared);
+    const replies = metrics.replies.toLocaleString("en-GB");
+    const replyLabel = activePlatform === "x"
+      ? `${replies} ${metrics.replies === 1 ? "reply" : "replies"}`
+      : `${replies} ${metrics.replies === 1 ? "comment" : "comments"}`;
+    const feedback = shareFeedback?.id === post.id && (inThread || threadId !== post.id)
+      ? <p role="status" className="mt-1 text-xs text-white/65">{shareFeedback.copied ? "Post copied" : "Could not copy post"}</p>
+      : null;
+
+    if (activePlatform === "instagram") {
+      const likes = metrics.likes + Number(Boolean(reactions[post.id]?.liked));
+      return <>
+        <div className="mt-3 flex items-center justify-between text-white/90">
+          <div className="flex items-center gap-4">
+            {like(post.id, metrics.likes, true)}
+            {!inThread && <button type="button" aria-label={`Open comments (${replyLabel})`} onClick={() => openThread(post.id)} className="hover:text-white/65"><MessageCircle size={23} /></button>}
+            <button type="button" aria-label="Copy post to share" onClick={() => void sharePost(post)} className="hover:text-white/65"><Send size={22} /></button>
+          </div>
+          {bookmark(post.id, 23)}
+        </div>
+        <p className="mt-2 text-sm font-semibold">{likes.toLocaleString("en-GB")} {likes === 1 ? "like" : "likes"}</p>
+        {inThread && <p className="mt-1 text-sm text-white/60">{replyLabel}</p>}
+        {feedback}
+      </>;
+    }
+
+    if (activePlatform === "reddit") return <>
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-semibold text-white/75">
+        {inThread && votes(post.id, metrics.likes)}
+        {inThread ? <span className="px-2">{replyLabel}</span> : (
+          <button type="button" onClick={() => openThread(post.id)} className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 hover:bg-white/20">
+            <MessageCircle size={15} /> {replyLabel}
+          </button>
+        )}
+        <button type="button" onClick={() => void sharePost(post)} aria-label="Copy post to share" className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1.5 hover:bg-white/20">
+          <Share2 size={14} /> Share
+        </button>
+        <div className="ml-1">{bookmark(post.id)}</div>
+      </div>
+      {feedback}
+    </>;
+
+    return <>
+      <div className="mt-3 flex w-full items-center justify-between gap-2 text-xs tabular-nums text-white/55">
+        {inThread ? <span aria-label={replyLabel} className="inline-flex items-center gap-1.5"><MessageCircle size={16} /> {replies}</span> : (
+          <button type="button" aria-label={replyLabel} onClick={() => openThread(post.id)} className="inline-flex items-center gap-1.5 hover:text-sky-400">
+            <MessageCircle size={16} /> {metrics.replies > 0 && replies}
+          </button>
+        )}
+        <details className="relative">
+          <summary aria-label={`${shared ? "Reposted" : "Repost"} (${metrics.shares + Number(shared)})`} className={`flex cursor-pointer list-none items-center gap-1.5 hover:text-emerald-400 [&::-webkit-details-marker]:hidden ${shared ? "text-emerald-400" : ""}`}>
+            <Repeat2 size={17} /> {(metrics.shares + Number(shared)).toLocaleString("en-GB")}
+          </summary>
+          <button type="button" onClick={event => {
+            updateReaction(post.id, current => ({ ...current, shared: !current.shared }));
+            event.currentTarget.closest("details")?.removeAttribute("open");
+          }} className="absolute left-1/2 top-full z-20 mt-2 -translate-x-1/2 whitespace-nowrap rounded-lg border border-white/20 bg-[#16181c] px-3 py-2 text-white shadow-lg hover:bg-[#252931]">
+            {shared ? "Undo repost" : "Repost"}
+          </button>
+        </details>
+        {like(post.id, metrics.likes)}
+        <div className="flex items-center gap-3 sm:gap-4">
+          {bookmark(post.id)}
+          <button type="button" aria-label="Copy post to share" onClick={() => void sharePost(post)} className="hover:text-sky-400"><Share2 size={16} /></button>
+        </div>
+      </div>
+      {feedback}
+    </>;
+  }
+
+  function instagramMedia(post: PublishedSocialPost, large = false) {
+    return <div className={`flex min-h-48 flex-col items-center justify-center gap-3 bg-gradient-to-br from-[#241329] via-[#321328] to-[#19152d] px-8 py-8 text-center ${large ? "h-full min-h-0" : ""}`}>
+      {post.graphic && <Image size={large ? 40 : 28} aria-hidden="true" />}
+      <p className={`font-semibold text-white/90 ${large ? "text-xl" : "text-sm"}`}>{post.graphic?.title ?? post.comment}</p>
+      {post.graphic?.detail && <p className="text-xs text-white/60">{post.graphic.detail}</p>}
+    </div>;
+  }
+
+  function replyComposer(platform: SocialPlatform, target?: PublishedSocialPost) {
+    const isX = platform === "x";
+    const isInstagram = platform === "instagram";
+    const label = `${isX ? "Reply" : "Comment"} as ${managerName}`;
+    const fieldId = target ? "social-reply-" + target.id : "social-reply";
+    const preview = inspectReply && developerTools && replyEntities && thread && draft.trim() && (target || !replyTarget)
+      ? interpretDraft(draft, thread, target ?? thread) : undefined;
+    return <form className={`px-4 py-3 ${isInstagram ? "shrink-0 border-t border-white/10" : isX ? "border-y border-white/10" : "rounded-xl border border-white/15 bg-white/[0.03]"}`} onSubmit={event => { event.preventDefault(); void sendReply(); }}>
+      <label className="sr-only" htmlFor={fieldId}>{label}</label>
+      {target && <div className="mb-2 flex items-center justify-between gap-2 text-xs text-white/65">
+        <span>Replying to {socialAuthorName(target)}</span>
+        <button type="button" disabled={sending} className="hover:text-white" onClick={() => { setReplyTarget(undefined); setDraft(""); }}>Cancel</button>
+      </div>}
+      <div className={`flex gap-3 ${isInstagram ? "items-center" : "items-start"}`}>
+        {isX && <SocialAccountAvatar username={managerName} size={36} fallbackClassName="bg-white text-sm text-black" />}
+        {isInstagram && <Smile size={22} className="shrink-0 text-white/65" aria-hidden="true" />}
+        <textarea id={fieldId} autoFocus={Boolean(target)} placeholder={isX ? "Post your reply" : isInstagram ? "Add a comment…" : "Join the discussion"} value={target || !replyTarget ? draft : ""} onChange={event => setDraft(event.target.value)} disabled={sending || Boolean(replyTarget && !target)} rows={isInstagram ? 1 : 2} maxLength={2000} className={`min-w-0 flex-1 bg-transparent py-1 text-sm text-white outline-none placeholder:text-white/50 ${isInstagram ? "resize-none" : "resize-y"}`} />
+        {platform !== "reddit" && <button type="submit" disabled={sending || !draft.trim() || !saveId || Boolean(replyTarget && !target)} className={`shrink-0 rounded-full px-3 py-1.5 text-sm font-semibold disabled:opacity-40 ${isX ? "bg-sky-600" : "text-sky-400"}`}>
+          {sending ? "Posting…" : isX ? "Reply" : "Post"}
+        </button>}
+      </div>
+      {platform === "reddit" && <div className="mt-1 flex justify-end"><button type="submit" disabled={sending || !draft.trim() || !saveId || Boolean(replyTarget && !target)} className="rounded-full bg-[#b93308] px-4 py-1.5 text-sm font-semibold disabled:opacity-40">{sending ? "Posting…" : "Comment"}</button></div>}
+      {replyError && <p role="alert" className="mt-2 text-xs text-rose-300">Your reply could not be saved. Try again.</p>}
+      {developerTools && (target || !replyTarget) && <div className="mt-2 text-xs text-white/70">
+        <button type="button" aria-expanded={inspectReply} onClick={() => setInspectReply(value => !value)} className="rounded border border-white/20 px-2 py-1 hover:border-white/60">Inspect interpretation</button>
+        {preview && thread && <dl className="mt-2 space-y-1 rounded-lg bg-white/10 p-3">
+          <div><dt className="inline font-bold">Parent </dt><dd className="inline">{socialAuthorName(target ?? thread)} · {preview.branch.length} preceding {preview.branch.length === 1 ? "comment" : "comments"}</dd></div>
+          <div><dt className="inline font-bold">Tone </dt><dd className="inline">{preview.interpretation.tone}</dd></div>
+          {preview.interpretation.points.map((point, index) => <div key={index} className="mt-1 border-t border-white/15 pt-1">
+            <dt className="font-bold">{point.intent} · {point.aspect} · {point.confidence}</dt>
+            <dd>Offline classifier · {classifyReplyText(point.text)?.intent ?? "No confident prediction"}{point.learnedIntent ? " · Used in interpretation" : ""}</dd>
+            <dd>{[point.subject?.name, point.team?.name, point.otherTeam?.name, point.candidates?.map(candidate => candidate.name).join(" or "), point.recipient === "manager" ? "About the manager" : point.recipient === "parentAuthor" ? "Addressed to the commenter" : point.recipient === "supporters" ? "About the supporters" : undefined, point.action, point.decisionTiming === "past" ? "Past decision" : undefined, point.position ? `No. ${point.position}` : undefined, point.pricePremiumCr !== undefined ? `Claims ₹${point.pricePremiumCr} Cr over value` : undefined, point.negated ? "Negated" : undefined, point.hypothetical ? "Hypothetical" : undefined, point.quoted || point.reported ? "Refers to someone else's statement" : undefined].filter(Boolean).join(" · ")}</dd>
+            {point.factQuestion && <dd>{conversationFact(point, thread, preview.evidence) ?? "No verified answer for this question."}</dd>}
+          </div>)}
+        </dl>}
+      </div>}
+    </form>;
+  }
+
+  function threadReplies(platform: SocialPlatform) {
+    const isInstagram = platform === "instagram";
+    const rootId = thread?.id ?? "";
+    const top = replyTree.get(rootId) ?? [];
+    const busy = conversation?.id !== rootId && !threadError;
+    function showRedditReplies(items: PublishedSocialPost[], depth = 0): ReactNode {
+      const nested = depth > 0;
+      return <ol className={nested ? depth <= 4 ? "ml-[11px]" : "ml-[5px]" : "divide-y divide-white/10"}>
+        {items.map(reply => {
+          const username = socialAuthorName(reply);
+          const children = replyTree.get(reply.id) ?? [];
+          const expanded = children.length > 0 && (branches[reply.id] ?? depth < 2);
+          return <li key={reply.id} id={`comment-${reply.id}`} tabIndex={-1} className={`${highlightReply === reply.id ? "bg-white/10 outline-none" : ""} ${nested
+            ? "relative pl-3 before:pointer-events-none before:absolute before:inset-y-0 before:left-0 before:border-l before:border-white/25 last:before:bottom-auto last:before:h-[21px] after:pointer-events-none after:absolute after:left-0 after:top-[21px] after:w-3 after:border-t after:border-white/25"
+            : "py-1.5"}`}>
+            <div className="relative">
+              {expanded && <span aria-hidden="true" className={`pointer-events-none absolute bottom-0 top-[36px] border-l border-white/25 ${depth < 4 ? "left-[11px]" : "left-[5px]"}`} />}
+              <article className="grid grid-cols-[22px_minmax(0,1fr)] gap-x-2.5 py-2.5">
+                <SocialAccountAvatar username={username} size={22} fallbackClassName="bg-white/10 text-[10px] text-white" />
+                <div className="min-w-0">
+                  <div className="flex min-h-[22px] flex-wrap items-center gap-x-2 text-xs">
+                    <span className="break-all font-semibold text-white/90">{username}<PersonBadge tag={reply.tag} /></span>
+                    <time className="text-white/50">· {formatSocialTimestamp(reply.publishedAt, currentDate, platform)}</time>
+                  </div>
+                  <p className="mt-0.5 whitespace-pre-wrap break-words text-sm leading-5 text-white/90">{reply.comment}</p>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/60">
+                    {votes(reply.id, socialReplyLikes(reply))}
+                    <button type="button" disabled={sending} onClick={() => { setReplyTarget(reply); setReplyError(false); setDraft(""); }} className="inline-flex items-center gap-1 rounded-full px-2 py-1 hover:bg-white/10 hover:text-white">
+                      <MessageCircle size={13} aria-hidden="true" /> Reply
+                    </button>
+                    {children.length > 0 && <button type="button" aria-expanded={expanded} onClick={() => setBranches(current => ({ ...current, [reply.id]: !expanded }))} className="inline-flex items-center gap-1 rounded-full px-2 py-1 hover:bg-white/10 hover:text-white">
+                      <ChevronDown size={13} aria-hidden="true" className={expanded ? "rotate-180" : ""} />
+                      {expanded ? "Hide replies" : `Show ${children.length} ${children.length === 1 ? "reply" : "replies"}`}
+                    </button>}
+                  </div>
+                  {replyTarget?.id === reply.id && <div className="mt-2">{replyComposer("reddit", reply)}</div>}
+                </div>
+              </article>
+            </div>
+            {expanded && showRedditReplies(children, depth + 1)}
+          </li>;
+        })}
+      </ol>;
+    }
+
+    function showFlatReplies(items: PublishedSocialPost[], depth = 0): ReactNode {
+      return items.map(reply => {
+        const username = socialAuthorName(reply);
+        const date = formatSocialTimestamp(reply.publishedAt, currentDate, platform);
+        const baseLikes = socialReplyLikes(reply);
+        const likes = baseLikes + Number(Boolean(reactions[reply.id]?.liked));
+        const children = replyTree.get(reply.id) ?? [];
+        const expanded = branches[reply.id] ?? children.some(child => child.respondsToManager || isManagerSocialEntry(child));
+        const selectTarget = () => { setReplyTarget(reply); setReplyError(false); setDraft(""); };
+        return <div key={reply.id} className={depth > 0 && depth <= 3 ? "ml-5 border-l border-white/15" : ""}>
+        <article id={`comment-${reply.id}`} tabIndex={-1} className={`flex items-start gap-3 px-4 py-3 ${platform === "x" ? "border-t border-white/10" : ""} ${highlightReply === reply.id ? "bg-white/10 outline-none" : ""}`}>
+          <SocialAccountAvatar username={username} size={platform === "x" ? 36 : 28} fallbackClassName={isInstagram ? "bg-[#3c2543] text-xs text-pink-100" : "bg-white/10 text-xs text-white"} />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
+              <span className="font-semibold">{username}<PersonBadge tag={reply.tag} /></span>
+              {!isInstagram && <time className="text-xs text-white/50">· {date}</time>}
+            </div>
+            <p className="mt-1 whitespace-pre-wrap break-words text-sm text-white/90">{reply.comment}</p>
+            <div className="mt-2 text-xs text-white/55">
+              {isInstagram ? <div className="flex flex-wrap items-center gap-3"><time>{date}</time>
+                {likes > 0 && <span>{likes} {likes === 1 ? "like" : "likes"}</span>}
+                <button type="button" onClick={selectTarget} disabled={sending} className="font-semibold hover:text-white">Reply</button>
+              </div> : <div className="flex items-center gap-5">
+                <button type="button" aria-label={`Reply to ${username}`} onClick={selectTarget} disabled={sending} className="inline-flex items-center gap-1.5 hover:text-sky-300"><MessageCircle size={14} />{children.length || "Reply"}</button>
+                {like(reply.id, baseLikes)}
+              </div>}
+              {children.length > 0 && <button type="button" aria-expanded={expanded} className="mt-2 block hover:text-white" onClick={() => setBranches(current => ({ ...current, [reply.id]: !expanded }))}>
+                {expanded ? "Hide replies" : `View ${children.length} ${children.length === 1 ? "reply" : "replies"}`}
+              </button>}
+            </div>
+          </div>
+          {isInstagram && <div className="text-white/55">{like(reply.id, baseLikes, true, 14)}</div>}
+        </article>
+        {replyTarget?.id === reply.id && !isInstagram && replyComposer(platform, reply)}
+        {expanded && children.length > 0 ? showFlatReplies(children, depth + 1) : null}
+        </div>;
+      });
+    }
+
+    return <section aria-label={platform === "x" ? "Selected replies" : "Selected comments"}>
+      <h3 className="px-4 py-2 text-xs font-semibold text-white/55">{platform === "x" ? "Selected replies" : "Selected comments"}</h3>
+      {busy && <p role="status" className="px-4 pb-4 text-sm text-white/55">Loading conversation…</p>}
+      {threadError && <button type="button" className="px-4 pb-4 text-sm text-rose-300" onClick={() => setThreadAttempt(value => value + 1)}>Could not load the conversation. Retry</button>}
+      {!busy && !threadError && top.length === 0 && <p className="px-4 pb-4 text-sm text-white/55">{platform === "x" ? "No replies to show yet." : "No comments to show yet."}</p>}
+      {platform === "reddit" ? <div className="px-4 pb-3">{showRedditReplies(top)}</div> : showFlatReplies(top)}
+    </section>;
+  }
+
+  function closeConversation() {
+    if (!sendingRef.current) setThreadId(null);
+  }
+
+  function renderConversation(rawPost: PublishedSocialPost) {
+    const post = { ...rawPost, username: socialAuthorName(rawPost) };
+    const date = formatSocialTimestamp(post.publishedAt, currentDate, activePlatform);
+    const author = <div className="flex items-center gap-3">
+      <SocialAccountAvatar username={post.username} size={activePlatform === "x" ? 40 : 32} fallbackClassName="bg-white/10 text-sm text-white" />
+      <div className="min-w-0">
+        <p className="break-words text-sm font-bold">{post.username}<PersonBadge tag={post.tag} /></p>
+        {activePlatform === "reddit" && <time className="text-xs text-white/55">{date}</time>}
+      </div>
+    </div>;
+    const backLabel = socialPanel === "explore" ? "Back to Explore" : socialPanel === "profile" ? "Back to profile" : socialPanel === "bookmarks" ? "Back to bookmarks"
+      : socialPanel === "notifications" ? "Back to notifications" : socialPanel === "conversations" ? "Back to your conversations" : "Back to feed";
+    const closeButton = <button type="button" aria-label={activePlatform === "x" ? backLabel : "Close comments"} disabled={sending} onClick={closeConversation} className="inline-flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-white/10">
+      {activePlatform === "x" ? <ArrowLeft size={20} /> : <X size={20} />}
+    </button>;
+    const error = reactionError && <p role="alert" className="px-4 py-2 text-xs text-rose-300">Your reaction could not be saved. Try again.</p>;
+
+    if (activePlatform === "instagram") return <div className="grid h-[min(42rem,88dvh)] min-h-0 sm:grid-cols-[1.2fr_1fr]">
+      <div className="hidden min-w-0 sm:block">{instagramMedia(post, true)}</div>
+      <div className="flex min-h-0 min-w-0 flex-col bg-[#101010] sm:border-l sm:border-white/10">
+        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 px-4 py-2">
+          {author}
+          {closeButton}
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <div className="border-b border-white/10 px-4 py-3">
+            <p className="whitespace-pre-wrap break-words text-sm"><strong>{post.username}</strong> {post.comment}</p>
+            <time className="mt-2 block text-xs text-white/55">{date}</time>
+          </div>
+          {threadReplies("instagram")}
+        </div>
+        <div className="shrink-0 border-t border-white/10 px-4 pb-2">{postActions(post, true)}</div>
+        {error}
+        {replyComposer("instagram", replyTarget)}
+      </div>
+    </div>;
+
+    if (activePlatform === "reddit") return <>
+      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-white/10 bg-[#18191b] px-4 py-2">
+        <h2 className="text-sm font-semibold">Discussion</h2>
+        {closeButton}
+      </header>
+      <div className="space-y-4 px-4 py-4 sm:px-6">
+        {author}
+        <p className="whitespace-pre-wrap break-words text-base leading-relaxed">{post.comment}</p>
+        {postActions(post, true)}
+        {replyComposer("reddit")}
+      </div>
+      {error}
+      <div className="sm:px-2">{threadReplies("reddit")}</div>
+    </>;
+
+    return <>
+      <header className="sticky top-0 z-10 flex items-center gap-4 border-b border-white/10 bg-black/95 px-3 py-2">
+        {closeButton}<h2 className="text-lg font-bold">Post</h2>
+      </header>
+      <div className="px-4 pb-3 pt-4">
+        {author}
+        <p className="mt-3 whitespace-pre-wrap break-words text-[17px] leading-relaxed">{post.comment} <span className="text-sky-400">#{post.tag}</span></p>
+        <time className="mt-2 block text-xs text-white/55">{date}</time>
+        <div className="mt-3 border-t border-white/10">{postActions(post, true)}</div>
+      </div>
+      {error}
+      {replyComposer("x")}
+      {threadReplies("x")}
+    </>;
+  }
+
+  function renderPost(storedPost: PublishedSocialPost) {
+    const post = { ...storedPost, username: socialAuthorName(storedPost) };
+    const time = formatSocialTimestamp(post.publishedAt, currentDate, activePlatform);
+    const metrics = getPostEngagement(post);
+    if (activePlatform === "instagram") return (
+      <article key={post.id} className="border-b border-white/10 bg-black">
+        <div className="flex items-center gap-3 px-4 py-3">
+          <SocialAccountAvatar username={post.username} size={32} fallbackClassName="bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] text-xs text-white" />
+          <span className="font-semibold text-white">{post.username}<PersonBadge tag={post.tag} /></span>
+          <MoreHorizontal className="ml-auto text-white" size={18} />
+        </div>
+        {instagramMedia(post)}
+        <div className="px-4 pb-3">
+          {postActions(post, false, metrics)}
+          {post.graphic && <p className="mt-2 text-sm text-white"><strong>{post.username}</strong> {post.comment} <span className="text-pink-300">#{post.tag}</span></p>}
+          <button type="button" onClick={() => openThread(post.id)} className="mt-1 block text-left text-sm text-white/60 hover:text-white">
+            {metrics.replies > 0
+              ? `View ${metrics.replies.toLocaleString("en-GB")} ${metrics.replies === 1 ? "comment" : "comments"}`
+              : "Add a comment"}
+          </button>
+          <p className="mt-1 text-xs text-white/60">{time}</p>
+        </div>
+      </article>
+    );
+    return <article key={post.id} className={`flex gap-3 border-b border-white/10 px-4 py-4 ${activePlatform === "reddit" ? "bg-[#1a1a1b]" : "bg-black"}`}>
+      {activePlatform === "reddit" ? votes(post.id, metrics.likes, true) : <SocialAccountAvatar username={post.username} size={40} fallbackClassName="bg-white text-sm text-black" />}
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          {activePlatform === "reddit" && <SocialAccountAvatar username={post.username} size={24} />}
+          <span className="font-bold text-white">{post.username}<PersonBadge tag={post.tag} /></span>
+          <span className="text-xs text-white/60">· {time}</span>
+        </div>
+        <p className="mt-1 whitespace-pre-line text-[15px] text-white/90">{post.comment} {activePlatform === "x" && <span className="text-sky-400">#{post.tag}</span>}</p>
+        {postActions(post, false, metrics)}
+      </div>
+    </article>;
+  }
   const platformShell = activePlatform === "reddit" ? "bg-[#030303] text-white" : activePlatform === "instagram" ? "bg-black text-white" : "bg-black text-white";
   const sideNav = activePlatform === "x"
     ? ["Home", "Explore", "Notifications", "Messages", "Bookmarks", "Profile"]
     : activePlatform === "reddit"
-      ? ["Home", "Popular", "All", "Communities", "Custom Feeds"]
-      : ["Home", "Search", "Explore", "Reels", "Messages", "Profile"];
+      ? ["Home", "Explore", "Popular", "All", "Communities", "Custom Feeds", "Saved", "Profile"]
+      : ["Home", "Search", "Explore", "Reels", "Messages", "Saved", "Profile"];
   const sideTone = activePlatform === "x"
     ? "text-white/75 hover:bg-white/10"
     : activePlatform === "reddit"
@@ -1550,19 +2573,223 @@ export default function SocialMediaPage(props: SocialMediaPageProps) {
     : activePlatform === "reddit"
       ? '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif'
       : '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+  function renderConversationList() {
+    const notifications = socialPanel === "notifications";
+    const items = conversationEntries.filter(post => notifications ? post.respondsToManager : isManagerSocialEntry(post));
+    return <section className="border-b border-white/10 px-4 py-4" aria-label={notifications ? "Notifications" : "Your conversations"}>
+      <h2 className="text-lg font-bold">{notifications ? "Notifications" : "Your conversations"}</h2>
+      <p className="mt-1 text-xs text-white/55">{notifications ? "Replies to your comments across all three platforms" : "Return to a thread from any of your comments"}</p>
+      {items.length === 0 && <p className="py-6 text-sm text-white/55">{notifications ? "New replies will appear here." : "Your comments will appear here."}</p>}
+      <ul className="mt-3 max-h-[65dvh] divide-y divide-white/10 overflow-y-auto">
+        {items.map(post => {
+          const unread = notifications && !reactions[post.id]?.read;
+          return <li key={post.id}>
+            <button type="button" onClick={() => openConversationEntry(post)} className={`flex w-full items-start gap-3 rounded px-3 py-3 text-left hover:bg-white/10 ${unread ? "bg-white/[0.06]" : ""}`}>
+              <span className="mt-0.5 shrink-0"><PlatformLogo platform={post.platform} /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-bold">{notifications ? `${socialAuthorName(post)} replied to you` : post.tag} {unread && <span className="ml-1 text-sky-300">New</span>}</span>
+                <span className="mt-1 line-clamp-2 break-words text-sm text-white/75">{post.comment}</span>
+              </span>
+              <time className="shrink-0 whitespace-nowrap text-xs text-white/55">{formatSocialTimestamp(post.publishedAt, currentDate, post.platform)}</time>
+            </button>
+          </li>;
+        })}
+      </ul>
+    </section>;
+  }
+
+  const savedLabel = activePlatform === "x" ? "Bookmarks" : "Saved";
+
+  function renderBookmarks() {
+    return <section aria-labelledby="social-bookmarks-heading">
+      <header className="border-b border-white/10 px-4 py-4">
+        <h1 id="social-bookmarks-heading" className="text-xl font-bold">{savedLabel}</h1>
+      </header>
+      {bookmarkedPosts.length > 0 ? bookmarkedPosts.map(renderPost) : (
+        <p className="px-4 py-9 text-sm text-white/60">{storageFailed ? "Saved posts could not be loaded." : saveId && !loadedHistory ? "Loading saved posts…" : "Your saved posts will appear here."}</p>
+      )}
+    </section>;
+  }
+
+  function renderDesktopSearch() {
+    return <div className="relative z-20" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setSearchDropdownOpen(false);
+    }} onKeyDown={event => {
+      if (event.key === "Escape") {
+        setSearchDropdownOpen(false);
+        event.currentTarget.querySelector("input")?.focus();
+      }
+      if (event.key === "ArrowDown" && searchDropdownOpen && event.target instanceof HTMLInputElement) {
+        event.preventDefault();
+        event.currentTarget.querySelector("button")?.focus();
+      }
+    }}>
+      <label className="flex items-center gap-2 rounded-xl border border-white/20 bg-[#16181c] px-3 py-2.5 focus-within:border-sky-500">
+        <Search size={17} aria-hidden="true" className="shrink-0 text-white/55" />
+        <input type="search" aria-label="Search social posts" value={searchQuery} onFocus={() => setSearchDropdownOpen(true)}
+          onChange={event => { setSearchQuery(event.target.value); setSearchDropdownOpen(true); }} placeholder="Search"
+          className="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-white/55" />
+      </label>
+      {searchDropdownOpen && <div className="absolute inset-x-0 top-full mt-1 max-h-80 overflow-y-auto rounded-xl border border-white/15 bg-[#16181c] py-1 shadow-xl">
+        {(["team", "player", "match"] as const).map(kind => {
+          const options = searchChoices.filter(choice => choice.kind === kind).slice(0, searchQuery.trim() ? 12 : 4);
+          return options.length > 0 && <div key={kind}>
+            <p className="px-3 py-1.5 text-xs font-semibold text-white/55">{kind === "team" ? "Teams" : kind === "player" ? "Players" : "Matches"}</p>
+            {options.map(choice => <button type="button" key={choice.id} onClick={() => {
+              setSearchQuery(choice.label);
+              chooseSearchTarget(choice);
+            }} className="block w-full break-words px-3 py-2 text-left text-sm hover:bg-white/10 focus-visible:bg-white/10">{choice.label}</button>)}
+          </div>;
+        })}
+        {!searchChoices.length && <p className="px-3 py-2 text-sm text-white/60">No matching teams, players or matches.</p>}
+      </div>}
+    </div>;
+  }
+
+  function renderExplore() {
+    const platformPosts = exploredPosts.filter(post => post.platform === activePlatform);
+    const results = searchTarget?.kind === "match"
+      ? [...platformPosts].sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))
+      : socialSearchHistory(platformPosts.map(post => ({ ...post, date: post.publishedAt })), 12, 4);
+    return <section aria-labelledby="social-explore-heading">
+      <header className="space-y-3 border-b border-white/10 px-4 py-4">
+        <h1 id="social-explore-heading" className="text-xl font-bold">Explore</h1>
+        <div className={activePlatform === "x" ? "space-y-3 lg:hidden" : "space-y-3"}>
+        <label className="block text-sm">
+          Find a team, player or match
+          <input type="search" value={searchQuery} onChange={event => setSearchQuery(event.target.value)} placeholder="Try Punjab Kings or PBKSvsRR" className="mt-1 block w-full rounded-lg border border-white/20 bg-[#15171c] px-3 py-2 text-white" />
+        </label>
+        <select aria-label="Search results" value="" onChange={event => {
+          const choice = searchChoices.find(option => `${option.kind}:${option.id}` === event.target.value);
+          if (choice) chooseSearchTarget(choice);
+        }} className="block w-full rounded-lg border border-white/20 bg-[#15171c] px-3 py-2 text-sm text-white">
+          <option value="" disabled>{searchChoices.length ? "Select a result" : "No matching teams, players or matches"}</option>
+          {(["team", "player", "match"] as const).map(kind => {
+            const options = searchChoices.filter(choice => choice.kind === kind).slice(0, 100);
+            return options.length > 0 && <optgroup key={kind} label={kind === "team" ? "Teams" : kind === "player" ? "Players" : "Matches"}>
+              {options.map(choice => <option key={choice.id} value={`${choice.kind}:${choice.id}`}>{choice.label}</option>)}
+            </optgroup>;
+          })}
+        </select>
+        </div>
+      </header>
+      {searchTarget && <h2 className="border-b border-white/10 px-4 py-3 text-sm font-semibold">{searchTarget.label}</h2>}
+      {searchBusy ? <p role="status" className="px-4 py-6 text-sm text-white/65">Loading coverage…</p>
+        : searchError ? <button type="button" onClick={() => searchTarget && chooseSearchTarget(searchTarget)} className="px-4 py-6 text-sm text-rose-300">Coverage could not be loaded. Try again</button>
+        : results.length ? results.map((post, index) => <div key={post.id}>
+          {index === 12 && searchTarget?.kind !== "match" && <h3 className="border-b border-white/10 px-4 py-3 text-xs font-semibold text-white/65">From the archive</h3>}
+          {renderPost(post)}
+        </div>)
+        : searchTarget ? <p className="px-4 py-6 text-sm text-white/65">No published coverage on this platform yet.</p> : null}
+    </section>;
+  }
+
+  function renderProfileReply(reply: PublishedSocialPost) {
+    const original = reply.rootId ? rootsById.get(reply.rootId) : undefined;
+    if (!original) return null;
+    return <article key={reply.id} className="border-b border-white/10 px-4 py-4">
+      <button type="button" onClick={() => openConversationEntry(reply)} className="block w-full min-w-0 rounded text-left hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">
+        <span className="flex flex-wrap items-baseline gap-x-2 text-sm font-semibold">
+          {managerName}<time dateTime={reply.publishedAt} className="text-xs font-normal text-white/55">{formatSocialTimestamp(reply.publishedAt, currentDate, activePlatform)}</time>
+        </span>
+        <span className="mt-1 block text-xs text-white/60">In a conversation started by {socialAuthorName(original)}</span>
+        <span className="mt-2 block whitespace-pre-wrap break-words text-sm text-white/90">{reply.comment}</span>
+        <span className="mt-2 line-clamp-2 break-words border-l-2 border-white/20 pl-2 text-xs text-white/55">{original.comment}</span>
+      </button>
+    </article>;
+  }
+
+  function renderProfile() {
+    const reddit = activePlatform === "reddit";
+    const instagram = activePlatform === "instagram";
+    const handle = `${reddit ? "u/" : "@"}${hashtagSafe(managerName).toLowerCase()}`;
+    const managerReplies = conversationEntries.filter(post => post.platform === activePlatform && isManagerSocialEntry(post));
+    const repliesLabel = activePlatform === "x" ? "Replies" : "Comments";
+    const tabs: { id: SocialProfileTab; label: string }[] = [
+      ...(reddit ? [{ id: "overview" as const, label: "Overview" }] : []),
+      { id: "posts", label: "Posts" },
+      { id: "replies", label: repliesLabel },
+    ];
+    const activity = profileTab === "posts" ? managerPosts : profileTab === "replies" ? managerReplies
+      : [...managerPosts, ...managerReplies].sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
+    const selectedClass = reddit ? "border-orange-500 text-orange-300" : instagram ? "border-white text-white" : "border-sky-500 text-white";
+    return <section aria-labelledby="social-profile-heading">
+      <header className="border-b border-white/10">
+        {!instagram && <div className="h-24 sm:h-28" style={{ background: `linear-gradient(115deg, ${props.team.primaryColor || "#242b3d"}, #17191f 85%)` }} />}
+        <div className={`flex items-center gap-4 px-4 pb-4 sm:px-5 ${instagram ? "pt-5" : "-mt-5"}`}>
+          <div className={`shrink-0 rounded-full p-1 ${instagram ? "bg-gradient-to-tr from-orange-400 via-pink-600 to-violet-600" : "bg-[#15171c] ring-2 ring-white/10"}`}>
+            <SocialAccountAvatar username={managerName} size={instagram ? 62 : 54} fallbackClassName="bg-[#292c36] text-xl text-white" />
+          </div>
+          <div className={`min-w-0 ${instagram ? "" : "pt-6"}`}>
+            <h1 id="social-profile-heading" className="break-words text-xl font-bold text-white">{managerName}</h1>
+            <p className="break-all text-sm text-white/55">{handle}</p>
+          </div>
+          {instagram && <button type="button" onClick={() => setSocialPanel("bookmarks")} className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-2 text-sm font-medium hover:bg-white/20"><Bookmark size={16} /> Saved</button>}
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 px-4 pb-4 text-sm text-white/60 sm:px-5">
+          <span>{props.team.name}</span>
+          <span><strong className="text-white">{managerPosts.length}</strong> {managerPosts.length === 1 ? "post" : "posts"}</span>
+          <span><strong className="text-white">{managerReplies.length}</strong> {activePlatform === "x" ? (managerReplies.length === 1 ? "reply" : "replies") : (managerReplies.length === 1 ? "comment" : "comments")}</span>
+        </div>
+      </header>
+      <nav aria-label="Profile activity" className="flex border-b border-white/10">
+        {tabs.map(tab => <button key={tab.id} type="button" aria-pressed={profileTab === tab.id} onClick={() => setProfileTab(tab.id)} className={`flex-1 border-b-2 px-2 py-3 text-sm font-semibold hover:bg-white/5 ${profileTab === tab.id ? selectedClass : "border-transparent text-white/55"}`}>{tab.label}</button>)}
+      </nav>
+      {activity.length === 0 ? (
+        <p className="px-4 py-9 text-sm text-white/60">{storageFailed ? "Profile activity could not be loaded." : saveId && !loadedHistory ? "Loading profile…" : profileTab === "overview" ? "Your posts and comments will appear here." : profileTab === "posts" ? "Your posts will appear here." : `Your ${repliesLabel.toLowerCase()} will appear here.`}</p>
+      ) : instagram && profileTab === "posts" ? (
+        <div className="grid grid-cols-3 gap-1 p-1">
+          {activity.map(post => <button type="button" key={post.id} onClick={() => openThread(post.id)} className="aspect-square overflow-hidden rounded-sm bg-gradient-to-br from-[#2d1a31] to-[#19162a] p-2 text-center text-xs font-semibold hover:brightness-125 sm:p-4 sm:text-sm"><span className="line-clamp-4 break-words">{post.graphic?.title ?? post.comment}</span></button>)}
+        </div>
+      ) : activity.map(post => post.parentId ? renderProfileReply(post) : renderPost(post))}
+    </section>;
+  }
+
   return <div style={{ fontFamily: platformFont }} className={`fixed-external-ui relative min-h-full overflow-y-auto ${platformShell}`}><div className="relative mx-auto min-h-full max-w-[1400px] px-3 sm:px-5">{switcher}<div className={`grid grid-cols-1 gap-5 pt-0 lg:grid-cols-[190px_minmax(0,680px)_240px] ${activePlatform === "reddit" ? "lg:gap-4" : activePlatform === "instagram" ? "lg:gap-8" : ""}`}>
-    <aside className="hidden lg:block lg:pt-8"><div className="sticky top-5 space-y-1">{sideNav.map((item, index) => <button key={item} type="button" className={`flex w-full items-center gap-4 rounded-full px-4 py-3 text-left text-[15px] transition ${index === 0 ? (activePlatform === "reddit" ? "bg-[#272729] font-bold text-white" : "bg-white/10 font-bold text-white") : sideTone}`}>{navIcon(item, activePlatform)}{item}</button>)}{activePlatform === "x" && <button type="button" className="mt-4 w-full rounded-full bg-sky-500 px-4 py-3 text-sm font-bold text-white">Post</button>}{activePlatform === "reddit" && <button type="button" className="mt-4 flex w-full items-center justify-center gap-2 rounded-full bg-[#ff4500] px-4 py-3 text-sm font-bold text-white"><PlusIcon /> Create</button>}{activePlatform === "instagram" && <button type="button" className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#f09433] via-[#dc2743] to-[#bc1888] px-4 py-3 text-sm font-bold text-white"><Camera size={17} /> Create</button>}</div></aside>
+    <aside className="hidden lg:block lg:pt-8"><div className="sticky top-5 space-y-1">{sideNav.map(item => {
+      const destination = item === "Home" ? "feed" : item === "Notifications" ? "notifications"
+        : item === savedLabel ? "bookmarks" : item === "Profile" ? "profile"
+        : item === "Explore" || item === "Search" ? "explore" : undefined;
+      const selected = destination === socialPanel;
+      return <button key={item} type="button" aria-current={selected ? "page" : undefined} onClick={destination ? () => setSocialPanel(destination) : undefined} className={`flex w-full items-center gap-4 rounded-full px-4 py-3 text-left text-[15px] transition ${selected ? (activePlatform === "reddit" ? "bg-[#272729] font-bold text-white" : "bg-white/10 font-bold text-white") : sideTone}`}>{navIcon(item, activePlatform)}{item}</button>;
+    })}{activePlatform === "x" && <button type="button" className="mt-4 w-full rounded-full bg-sky-500 px-4 py-3 text-sm font-bold text-white">Post</button>}{activePlatform === "reddit" && <button type="button" className="mt-4 flex w-full items-center justify-center gap-2 rounded-full bg-[#ff4500] px-4 py-3 text-sm font-bold text-white"><PlusIcon /> Create</button>}{activePlatform === "instagram" && <button type="button" className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#f09433] via-[#dc2743] to-[#bc1888] px-4 py-3 text-sm font-bold text-white"><Camera size={17} /> Create</button>}</div></aside>
     <section className="min-w-0">
-    {activePlatform === "reddit" && <header className="border-b border-white/10 bg-[#1a1a1b] px-5 py-4"><p className="text-xs text-[#818384]">Home / r/{props.team.shortName.toLowerCase()}fans</p><div className="mt-1 flex items-center gap-2"><h1 className="text-2xl font-bold">u/{officialHandle}</h1><OfficialBadge /></div><p className="mt-1 text-sm text-[#818384]">Official {props.team.shortName} squad updates and analysis</p></header>}
-    {activePlatform === "x" && <header className="sticky top-0 z-10 border-b border-white/10 bg-black/85 px-5 py-4 backdrop-blur"><div className="flex items-center gap-3"><PlatformLogo platform="x" size={22} /><h1 className="text-xl font-bold">Home</h1></div><div className="mt-3 flex gap-8 text-sm font-bold"><span className="border-b-2 border-sky-400 pb-3 text-white">For you</span><span className="text-white/45">Following</span></div></header>}
-    {activePlatform === "instagram" && <header className="sticky top-0 z-10 border-b border-white/10 bg-black/90 px-5 py-4 backdrop-blur"><div className="flex items-center justify-between"><h1 className="text-2xl font-semibold tracking-tight">Instagram</h1><div className="flex gap-4 text-xl">♡　✉</div></div><div className="mt-4 flex items-center gap-3"><div className="flex size-12 items-center justify-center rounded-full bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] font-bold">{props.team.shortName[0]}</div><div><div className="flex items-center gap-1"><p className="font-bold">{officialHandle}</p><OfficialBadge /></div><p className="text-xs text-white/55">Official {props.team.shortName} account · {feed.posts.length} posts</p></div></div></header>}
+    {socialPanel === "feed" && activePlatform === "reddit" && <header className="border-b border-white/10 bg-[#1a1a1b] px-5 py-4"><p className="text-xs text-[#818384]">Home / r/{props.team.shortName.toLowerCase()}fans</p><div className="mt-1 flex items-center gap-2"><h1 className="text-2xl font-bold">u/{officialHandle}</h1><OfficialBadge /></div><p className="mt-1 text-sm text-[#818384]">Official {props.team.shortName} squad updates and analysis</p></header>}
+    {socialPanel === "feed" && activePlatform === "x" && <header className="sticky top-0 z-10 border-b border-white/10 bg-black/85 px-5 py-4 backdrop-blur"><div className="flex items-center gap-3"><PlatformLogo platform="x" size={22} /><h1 className="text-xl font-bold">Home</h1></div><div className="mt-3 flex gap-8 text-sm font-bold"><span className="border-b-2 border-sky-400 pb-3 text-white">For you</span><span className="text-white/45">Following</span></div></header>}
+    {socialPanel === "feed" && activePlatform === "instagram" && <header className="sticky top-0 z-10 border-b border-white/10 bg-black/90 px-5 py-4 backdrop-blur"><div className="flex items-center justify-between"><h1 className="text-2xl font-semibold tracking-tight">Instagram</h1><div className="flex gap-4 text-xl">♡　✉</div></div><div className="mt-4 flex items-center gap-3"><div className="flex size-12 items-center justify-center rounded-full bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] font-bold">{props.team.shortName[0]}</div><div><div className="flex items-center gap-1"><p className="font-bold">{officialHandle}</p><OfficialBadge /></div><p className="text-xs text-white/55">Official {props.team.shortName} account · {feed.posts.length} posts</p></div></div></header>}
     <main>
+      <nav aria-label="Social conversations" className="flex flex-wrap gap-1 border-b border-white/10 px-4 py-1.5 text-xs">
+        {([['feed', 'Feed'], ['notifications', 'Notifications'], ['conversations', 'Your conversations'], ['explore', 'Explore'], ['bookmarks', savedLabel], ['profile', 'Profile']] as const).map(([panel, label]) => <button type="button" key={panel} aria-pressed={socialPanel === panel} onClick={() => setSocialPanel(panel)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 ${panel === "bookmarks" || panel === "profile" || panel === "explore" ? "lg:hidden" : ""} ${socialPanel === panel ? "bg-white/15 font-bold" : "text-white/65 hover:bg-white/10"}`}>
+          {label}{panel === "notifications" && unreadReplies > 0 && <span className="rounded-full bg-sky-500 px-1.5 text-black">{unreadReplies}</span>}
+        </button>)}
+      </nav>
+      {reactionError && !thread && <p role="alert" className="sticky top-0 z-10 bg-[#16181c] px-4 py-2 text-sm text-rose-300">Your reaction could not be saved. Try again.</p>}
+      {(socialPanel === "notifications" || socialPanel === "conversations") && renderConversationList()}
+      {socialPanel === "bookmarks" && renderBookmarks()}
+      {socialPanel === "profile" && renderProfile()}
+      {socialPanel === "explore" && renderExplore()}
+      {socialPanel === "feed" && <div>
       {activePlatform === "x" && <div className="border-b border-white/10 bg-black px-4 py-4"><div className="flex gap-3"><div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-white font-bold text-black">{props.team.shortName[0]}</div><div className="min-w-0 flex-1"><div className="min-h-12 rounded-xl border border-white/10 px-3 py-3 text-[15px] text-white/45">What is happening?!</div><div className="mt-3 flex items-center justify-between"><div className="flex gap-4 text-sky-400"><Image size={18} /><Video size={18} /><Smile size={18} /><CalendarDays size={18} /></div><button type="button" className="rounded-full bg-sky-500 px-5 py-2 text-sm font-bold text-white">Post</button></div></div></div></div>}
       {activePlatform === "reddit" && <div className="border-b border-[#343536] bg-[#1a1a1b] p-3"><div className="rounded-md border border-[#343536] bg-[#0f0f10] px-4 py-3 text-sm text-[#818384]">Create a post in r/{props.team.shortName.toLowerCase()}fans</div><div className="mt-2 flex gap-2"><button type="button" className="flex items-center gap-2 rounded-full border border-[#343536] px-3 py-2 text-xs font-bold text-white"><Image size={16} /> Image</button><button type="button" className="flex items-center gap-2 rounded-full border border-[#343536] px-3 py-2 text-xs font-bold text-white"><Video size={16} /> Link</button><button type="button" className="ml-auto rounded-full bg-[#ff4500] px-4 py-2 text-xs font-bold text-white">Create post</button></div></div>}
       {activePlatform === "instagram" && <div className="border-b border-white/10 bg-black px-4 py-4"><div className="mb-4 flex gap-4 overflow-hidden"><div className="flex shrink-0 flex-col items-center gap-1 text-[10px] text-white/65"><div className="flex size-16 items-center justify-center rounded-full border-2 border-pink-500 bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] text-xl font-bold">+</div><span>Your story</span></div><div className="flex shrink-0 flex-col items-center gap-1 text-[10px] text-white/65"><div className="flex size-16 items-center justify-center rounded-full border-2 border-pink-500 bg-white/10"><Camera size={22} /></div><span>Supporters</span></div></div><div className="flex items-center gap-3 border-t border-white/10 pt-3"><div className="flex size-9 items-center justify-center rounded-full bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] font-bold">{props.team.shortName[0]}</div><span className="flex-1 text-sm text-white/45">Share a photo or thought...</span><button type="button" className="rounded-lg bg-gradient-to-r from-[#f09433] via-[#dc2743] to-[#bc1888] px-4 py-2 text-xs font-bold">Share</button></div></div>}
-      {posts}
+      {visiblePosts.length ? visiblePosts.map(renderPost) : empty}
+      </div>}
+      {thread && (
+        <dialog
+          ref={threadDialog}
+          onCancel={event => { event.preventDefault(); closeConversation(); }}
+          onClick={event => { if (event.target === event.currentTarget) closeConversation(); }}
+          aria-label={activePlatform === "x" ? "Post conversation" : activePlatform === "reddit" ? "Reddit discussion" : "Instagram comments"}
+          className={`fixed inset-0 m-auto max-h-[88dvh] max-w-[calc(100%-1.5rem)] overflow-y-auto overscroll-contain border border-white/15 p-0 text-white backdrop:bg-black/75 ${activePlatform === "instagram" ? "w-[58rem] overflow-hidden rounded-xl bg-[#101010]" : activePlatform === "reddit" ? "w-[48rem] rounded-2xl bg-[#18191b]" : "w-[36rem] rounded-xl bg-black"}`}
+        >
+          {renderConversation(thread)}
+        </dialog>
+      )}
     </main>
     </section>
-    <aside className="hidden lg:block lg:pt-8"><div className={`sticky top-5 overflow-hidden rounded-2xl border ${activePlatform === "reddit" ? "border-[#343536] bg-[#1a1a1b]" : activePlatform === "instagram" ? "border-white/10 bg-[#121212]" : "border-white/10 bg-[#16181c]"}`}><div className="border-b border-white/10 px-4 py-3"><p className="text-lg font-bold">{trendHeading}</p><p className="mt-1 text-xs text-white/45">{trendSubheading}</p></div>{trending.length ? trending.map(([tag, count]) => <button key={tag} type="button" onClick={() => setSelectedTrend(selectedTrend === tag ? null : tag)} className={`block w-full border-b border-white/5 px-4 py-3 text-left transition ${selectedTrend === tag ? "bg-white/10" : "hover:bg-white/10"}`}><p className={`text-sm font-bold ${trendTone}`}>#{tag}</p><p className="mt-1 text-xs text-white/45">{count} posts on {activePlatform === "x" ? "X" : activePlatform === "reddit" ? "Reddit" : "Instagram"}</p></button>) : <p className="p-4 text-xs text-white/45">No topics trending yet.</p>}{selectedTrend && <button type="button" onClick={() => setSelectedTrend(null)} className="w-full px-4 py-3 text-left text-xs font-bold text-white/60 hover:text-white">Clear trending filter</button>}</div></aside>
+    <aside className="hidden lg:block lg:pt-8"><div className="sticky top-5 space-y-4">
+      {activePlatform === "x" && renderDesktopSearch()}
+      {socialPanel === "feed" && <div className={`overflow-hidden rounded-2xl border ${activePlatform === "reddit" ? "border-[#343536] bg-[#1a1a1b]" : activePlatform === "instagram" ? "border-white/10 bg-[#121212]" : "border-white/10 bg-[#16181c]"}`}><div className="border-b border-white/10 px-4 py-3"><p className="text-lg font-bold">{trendHeading}</p><p className="mt-1 text-xs text-white/45">{trendSubheading}</p></div>{trending.length ? trending.map(([tag, count]) => <button key={tag} type="button" onClick={() => setSelectedTrend(selectedTrend === tag ? null : tag)} className={`block w-full border-b border-white/5 px-4 py-3 text-left transition ${selectedTrend === tag ? "bg-white/10" : "hover:bg-white/10"}`}><p className={`text-sm font-bold ${trendTone}`}>#{tag}</p><p className="mt-1 text-xs text-white/45">{count} posts on {activePlatform === "x" ? "X" : activePlatform === "reddit" ? "Reddit" : "Instagram"}</p></button>) : <p className="p-4 text-xs text-white/45">No topics trending yet.</p>}{selectedTrend && <button type="button" onClick={() => setSelectedTrend(null)} className="w-full px-4 py-3 text-left text-xs font-bold text-white/60 hover:text-white">Clear trending filter</button>}</div>}
+    </div></aside>
   </div></div></div>;
 }

@@ -1,7 +1,8 @@
 "use client";
 
 import { Award, Crown, Medal, Sparkles, Trophy, UserRound, UsersRound } from "lucide-react";
-import { useMemo, useRef, useState, type CSSProperties } from "react";
+import historicalAwardStats from "@/lib/data/legacyAwardStats.json";
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { LeagueHistorySeason, LeagueHistoryTeam } from "@/lib/data/leagueHistory";
 import { HISTORICAL_RETIRED_LEGACY_PLAYERS, type LeagueLegacyPlayer } from "@/lib/data/leagueLegacyPlayers";
@@ -25,6 +26,7 @@ interface LeagueLegacyPageProps {
   retiredPlayers?: Player[];
   careerStaff: CareerStaffState;
   onOpenStaff?: (staffSlug: string) => void;
+  renderPlayerMinipreview?: (player: Player) => ReactNode;
 }
 
 const LINEAGE: Record<string, string> = { DD: "DC", KXIP: "PBKS" };
@@ -175,21 +177,60 @@ function buildCoachRows(seasons: LeagueHistorySeason[], state: CareerStaffState)
   return Array.from(rows.values()).sort((a, b) => b.titles.length - a.titles.length || b.runnerUps.length - a.runnerUps.length || a.name.localeCompare(b.name));
 }
 
-function LegacyCell({ entries, label, color }: { entries: LegacyEntry[]; label: string; color: string }) {
+const awardFields = { mvps: "mvp", emerging: "emergingPlayer", orangeCaps: "orangeCap", purpleCaps: "purpleCap" } as const;
+const HonourDetails = createContext(new Map<string, { club: string; winner?: string; figures?: string }>());
+
+function buildHonourDetails(seasons: LeagueHistorySeason[], players: Player[]) {
+  const byName = new Map(players.map(player => [normalizeName(player.name), player]));
+  const details = new Map<string, { club: string; winner?: string; figures?: string }>();
+  const historical: Record<string, number[]> = historicalAwardStats;
+  for (const season of seasons) {
+    const year = season.season;
+    details.set(`${year}-titles`, { club: season.championTeamId });
+    details.set(`${year}-runnerUps`, { club: season.runnerUpTeamId });
+    for (const [category, field] of Object.entries(awardFields)) {
+      const winner = season[field];
+      if (!winner) continue;
+      const record = byName.get(normalizeName(winner.name))?.iplHistory.find(entry =>
+        Number(entry.season) === year && canonicalTeamId(entry.teamId) === canonicalTeamId(winner.teamId) && entry.seasonStats)?.seasonStats;
+      const totals = season.source === "historical" ? historical[`${year} ${winner.name}`] : record && [record.runs, record.wickets];
+      const runs = totals && `${totals[0]} ${totals[0] === 1 ? "run" : "runs"}`;
+      const wickets = totals && `${totals[1]} ${totals[1] === 1 ? "wicket" : "wickets"}`;
+      const figures = totals ? category === "orangeCaps" ? runs : category === "purpleCaps" ? wickets : `${runs} and ${wickets}` : undefined;
+      details.set(`${year}-${category}`, { club: winner.teamId, winner: winner.name, figures });
+    }
+  }
+  return details;
+}
+
+function LegacyCell({ entries, label, color, category, franchise }: { category: LegacyCategory; franchise?: boolean; entries: LegacyEntry[]; label: string; color: string }) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [tooltipPosition, setTooltipPosition] = useState<{ left: number; top: number; placeBelow: boolean } | null>(null);
-  const details = entries.length === 0
-    ? [`No ${label.toLowerCase()} recorded`]
-    : [Array.from(new Set(entries.map((entry) => entry.season))).sort((a, b) => a - b).join(", ")];
+  const archive = useContext(HonourDetails);
+  const details: string[] = [];
+  const groups = new Map<string, number[]>();
+  for (const { season, name } of [...entries].sort((a, b) => a.season - b.season)) {
+    const honour = archive.get(`${season}-${category}`);
+    if (category === "titles" || category === "runnerUps") {
+      const club = honour?.club ?? name ?? "";
+      const years = groups.get(club) ?? [];
+      years.push(season);
+      groups.set(club, years);
+    } else {
+      details.push([season, honour?.club, franchise && honour?.winner, honour?.figures].filter(Boolean).join(" – "));
+    }
+  }
+  groups.forEach((years, club) => details.push([club, years.join(", ")].filter(Boolean).join(" – ")));
+  if (!details.length) details.push(`No ${label.toLowerCase()} recorded`);
   const showTooltip = () => {
     const rect = buttonRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const width = 224;
+    const width = 288;
     setTooltipPosition({ left: Math.max(8, Math.min(window.innerWidth - width - 8, rect.left + rect.width / 2 - width / 2)), top: rect.top, placeBelow: rect.top < 260 });
   };
   return <div className="relative flex h-full items-center justify-center">
     <button ref={buttonRef} type="button" onMouseEnter={showTooltip} onMouseLeave={() => setTooltipPosition(null)} onFocus={showTooltip} onBlur={() => setTooltipPosition(null)} className="flex h-7 min-w-10 items-center justify-center rounded-md border border-transparent font-anton text-[17px] hover:border-border hover:bg-bg focus-visible:border-accent focus-visible:outline-none" style={{ color }} aria-label={`${entries.length} ${label}. ${details.join(", ")}`}>{entries.length}</button>
-    {tooltipPosition && typeof document !== "undefined" && createPortal(<div role="tooltip" className="pointer-events-none fixed z-[9999] w-56 rounded-lg border border-border bg-surface p-3 text-left shadow-2xl" style={{ left: tooltipPosition.left, top: tooltipPosition.placeBelow ? tooltipPosition.top + 34 : tooltipPosition.top - 6, transform: tooltipPosition.placeBelow ? undefined : "translateY(-100%)" }}><p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.16em]" style={{ color }}>{label}</p><div className="mt-2 max-h-52 space-y-1 overflow-y-auto">{details.map((detail) => <p key={detail} className="text-[10px] font-semibold text-text-primary">{detail}</p>)}</div></div>, document.body)}
+    {tooltipPosition && typeof document !== "undefined" && createPortal(<div role="tooltip" className="pointer-events-none fixed z-[9999] w-72 max-w-[calc(100vw-16px)] rounded-lg border border-border bg-surface p-3 text-left shadow-2xl" style={{ left: tooltipPosition.left, top: tooltipPosition.placeBelow ? tooltipPosition.top + 34 : tooltipPosition.top - 6, transform: tooltipPosition.placeBelow ? undefined : "translateY(-100%)" }}><p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.16em]" style={{ color }}>{label}</p><div className="mt-2 max-h-52 space-y-1 overflow-y-auto">{details.map((detail) => <p key={detail} className="text-xs font-semibold text-text-primary">{detail}</p>)}</div></div>, document.body)}
   </div>;
 }
 
@@ -197,14 +238,20 @@ function SortableHeader({ column, sortKey, ascending, onSort }: { column: typeof
   return <button type="button" onClick={() => onSort(column.key)} className={`text-center font-space-mono text-[7px] font-bold uppercase hover:text-accent ${sortKey === column.key ? "text-accent" : "text-text-secondary"}`}>{column.shortLabel}{sortKey === column.key ? ` ${ascending ? "▲" : "▼"}` : ""}</button>;
 }
 
-function PersonTable({ rows, visibleColumns, onOpenStaff, sortKey, ascending, onSort }: { rows: PersonLegacyRow[]; visibleColumns: typeof columns; onOpenStaff?: (staffSlug: string) => void; sortKey: LegacyCategory; ascending: boolean; onSort: (key: LegacyCategory) => void }) {
+const podiumRankStyles = [
+  "border-[#a66b08] bg-[#f3cb61] text-[#493000]",
+  "border-[#8997a9] bg-[#dce4ed] text-[#263648]",
+  "border-[#995a32] bg-[#e1a67c] text-[#50260f]",
+];
+
+function PersonTable({ rows, visibleColumns, onOpenStaff, renderPreview, sortKey, ascending, onSort }: { renderPreview?: (id: string) => ReactNode; rows: PersonLegacyRow[]; visibleColumns: typeof columns; onOpenStaff?: (staffSlug: string) => void; sortKey: LegacyCategory; ascending: boolean; onSort: (key: LegacyCategory) => void }) {
   const gridTemplate = `minmax(210px,1.55fr) repeat(${visibleColumns.length},minmax(88px,1fr))`;
   return <div className="h-full overflow-y-auto rounded-xl border border-border bg-surface shadow-sm"><div className="sticky top-0 z-20 grid h-[36px] items-center border-b-2 border-border bg-bg px-3" style={{ gridTemplateColumns: gridTemplate }}><span className="font-space-mono text-[8px] font-bold uppercase tracking-[0.16em] text-text-secondary">Rank · Name</span>{visibleColumns.map((column) => <SortableHeader key={column.key} column={column} sortKey={sortKey} ascending={ascending} onSort={onSort} />)}</div>
-    {rows.length ? rows.map((row, index) => <div key={row.id} className="grid min-h-[48px] items-center border-b border-border/60 px-3 last:border-b-0 hover:bg-accent/[0.04]" style={{ gridTemplateColumns: gridTemplate }}><div className="flex min-w-0 items-center gap-3 pr-3"><span className={`flex size-7 shrink-0 items-center justify-center rounded-md font-anton text-sm ${index < 3 ? "bg-warning/15 text-warning" : "bg-bg text-text-secondary"}`}>{index + 1}</span><span className="min-w-0">{row.profileSlug && onOpenStaff ? <button type="button" onClick={() => onOpenStaff(row.profileSlug!)} className="block max-w-full truncate text-left text-[11px] font-bold text-text-primary underline-offset-2 hover:text-accent hover:underline">{row.name}</button> : <span className="block truncate text-[11px] font-bold text-text-primary">{row.name}</span>}<span className="block truncate font-space-mono text-[6px] font-bold uppercase text-text-secondary">{row.subtitle}</span></span></div>{visibleColumns.map((column) => <LegacyCell key={column.key} entries={row[column.key]} label={column.label} color={column.color} />)}</div>) : <div className="flex h-40 items-center justify-center font-space-mono text-[9px] font-bold uppercase text-text-secondary">No qualifying legacy records yet</div>}
+    {rows.length ? rows.map((row, index) => <div key={row.id} className="grid min-h-[48px] items-center border-b border-border/60 px-3 last:border-b-0 hover:bg-accent/[0.04]" style={{ gridTemplateColumns: gridTemplate }}><div className="flex min-w-0 items-center gap-3 pr-3"><span className={`flex size-7 shrink-0 items-center justify-center rounded-md font-anton text-sm ${(renderPreview && podiumRankStyles[index]) ? `border ${podiumRankStyles[index]}` : !renderPreview && index < 3 ? "bg-warning/15 text-warning" : "bg-bg text-text-secondary"}`}>{index + 1}</span><span className="min-w-0">{row.profileSlug && onOpenStaff ? <button type="button" onClick={() => onOpenStaff(row.profileSlug!)} className="block max-w-full truncate text-left text-[11px] font-bold text-text-primary underline-offset-2 hover:text-accent hover:underline">{row.name}</button> : <span className="flex min-w-0 items-center gap-1 text-[11px] font-bold text-text-primary">{renderPreview?.(row.id)}<span className="truncate">{row.name}</span></span>}<span className="block truncate font-space-mono text-[6px] font-bold uppercase text-text-secondary">{row.subtitle}</span></span></div>{visibleColumns.map((column) => <LegacyCell category={column.key} key={column.key} entries={row[column.key]} label={column.label} color={column.color} />)}</div>) : <div className="flex h-40 items-center justify-center font-space-mono text-[9px] font-bold uppercase text-text-secondary">No qualifying legacy records yet</div>}
   </div>;
 }
 
-export default function LeagueLegacyPage({ seasons, teams, players, retiredPlayers = [], careerStaff, onOpenStaff }: LeagueLegacyPageProps) {
+export default function LeagueLegacyPage({ seasons, teams, players, retiredPlayers = [], careerStaff, onOpenStaff, renderPlayerMinipreview }: LeagueLegacyPageProps) {
   const [view, setView] = useState<LegacyView>("teams");
   const [sortKey, setSortKey] = useState<LegacyCategory>("titles");
   const [sortAscending, setSortAscending] = useState(false);
@@ -214,6 +261,10 @@ export default function LeagueLegacyPage({ seasons, teams, players, retiredPlaye
     return (sortAscending ? difference : -difference) || nameOf(a).localeCompare(nameOf(b));
   });
   const teamRows = useMemo(() => sortRows(buildTeamRows(seasons, teams).filter((row) => includePastTeams || !PAST_TEAM_IDS.has(row.team.id)), (row) => row.team.name), [includePastTeams, seasons, sortAscending, sortKey, teams]);
+  const activePlayersById = useMemo(() => {
+    const retiredIds = new Set(retiredPlayers.map((player) => player.id));
+    return new Map(players.filter((player) => !retiredIds.has(player.id)).map((player) => [player.id, player]));
+  }, [players, retiredPlayers]);
   const playerRows = useMemo(() => sortRows(buildPlayerRows(seasons, players, retiredPlayers), (row) => row.name), [players, retiredPlayers, seasons, sortAscending, sortKey]);
   const coachSortKey = sortKey === "titles" || sortKey === "runnerUps" ? sortKey : "titles";
   const coachRows = useMemo(() => [...buildCoachRows(seasons, careerStaff)].sort((a, b) => {
@@ -225,10 +276,14 @@ export default function LeagueLegacyPage({ seasons, teams, players, retiredPlaye
   const config = view === "players" ? { title: "Player Legacy", copy: "Players with 4+ titles or multiple major individual honours.", icon: UserRound, rows: playerRows }
     : view === "coaches" ? { title: "Coaching Legacy", copy: "Head coaches ranked by championships and runner-up finishes.", icon: UsersRound, rows: coachRows }
       : { title: "Franchise Legacy", copy: "Every championship finish and individual season honour, by franchise lineage.", icon: Crown, rows: teamRows };
+  const archive = useMemo(() => buildHonourDetails(seasons, [...retiredPlayers, ...players]), [seasons, retiredPlayers, players]);
   const Icon = config.icon;
-  return <div className="relative flex h-[calc(100vh-200px)] min-h-[560px] flex-col overflow-hidden rounded-2xl border-2 border-border bg-bg/50 shadow-lg">
-    <header className="relative flex h-[96px] shrink-0 items-center justify-between overflow-hidden border-b border-border px-6"><div className="absolute inset-0 bg-[radial-gradient(circle_at_12%_-40%,rgba(214,155,36,.28),transparent_38%),radial-gradient(circle_at_90%_0%,rgba(14,165,233,.12),transparent_32%)]" /><div className="relative flex items-center gap-4"><span className="flex size-12 items-center justify-center rounded-xl border border-warning/30 bg-warning/10 text-warning shadow-sm"><Icon size={23} /></span><div><p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.28em] text-warning">The IPL honours archive</p><h2 className="mt-1 font-anton text-3xl uppercase leading-none text-text-primary">{config.title}</h2><p className="mt-1.5 text-[10px] text-text-secondary">{config.copy}</p></div></div><div className="relative grid grid-cols-3 gap-2 text-center">{[{ label: view === "teams" ? "Teams" : view, value: config.rows.length }, { label: "Archive years", value: seasons.length }, { label: "Career additions", value: seasons.filter((season) => season.source === "career").length }].map((item) => <div key={item.label} className="min-w-[88px] rounded-xl border border-border bg-surface/80 px-4 py-2.5 shadow-sm"><b className="block font-anton text-2xl leading-none text-text-primary">{item.value}</b><span className="mt-1 block font-space-mono text-[6px] font-bold uppercase tracking-wider text-text-secondary">{item.label}</span></div>)}</div></header>
-    <div className="flex shrink-0 items-center justify-between border-b border-border bg-surface/55 px-5 py-3"><div className="flex items-center gap-3"><div className="grid grid-cols-3 gap-2">{(["teams", "players", "coaches"] as LegacyView[]).map((option) => <button key={option} type="button" onClick={() => setView(option)} className={`min-w-[108px] rounded-lg border px-5 py-2 font-space-mono text-[8px] font-bold uppercase tracking-[0.16em] transition-colors ${view === option ? "border-accent bg-accent text-white shadow-sm" : "border-border bg-bg/60 text-text-secondary hover:border-accent/50 hover:text-text-primary"}`}>{option === "teams" ? "Teams" : option}</button>)}</div>{view === "teams" && <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-bg/60 px-3 py-2 font-space-mono text-[7px] font-bold uppercase text-text-secondary"><input type="checkbox" checked={includePastTeams} onChange={(event) => setIncludePastTeams(event.target.checked)} className="accent-[var(--accent)]" />Include past teams</label>}</div><div className="flex items-center gap-5">{[{ icon: Trophy, label: "Archive", value: `${firstSeason}–${latestSeason}` }, { icon: Medal, label: "Finals", value: seasons.length }, { icon: Award, label: "Awards", value: seasons.reduce((sum, season) => sum + 2 + Number(Boolean(season.mvp)) + Number(Boolean(season.emergingPlayer)), 0) }, { icon: Sparkles, label: "Live", value: seasons.filter((season) => season.source === "career").length }].map(({ icon: ItemIcon, label, value }) => <span key={label} className="flex items-center gap-1.5"><ItemIcon size={12} className="text-accent" /><b className="font-anton text-xs text-text-primary">{value}</b><small className="font-space-mono text-[6px] font-bold uppercase text-text-secondary">{label}</small></span>)}</div></div>
-    <div className="relative min-h-0 flex-1 p-4">{view === "teams" ? <div className="grid h-full overflow-hidden rounded-xl border border-border bg-surface shadow-sm grid-rows-[36px_repeat(var(--legacy-rows),minmax(0,1fr))]" style={{ "--legacy-rows": teamRows.length } as CSSProperties}><div className="grid grid-cols-[minmax(190px,1.45fr)_repeat(6,minmax(82px,1fr))] items-center border-b-2 border-border bg-bg px-3"><span className="font-space-mono text-[8px] font-bold uppercase tracking-[0.16em] text-text-secondary">Rank · Franchise</span>{columns.map((column) => <SortableHeader key={column.key} column={column} sortKey={sortKey} ascending={sortAscending} onSort={handleSort} />)}</div>{teamRows.map((row, index) => <div key={row.team.id} className="grid min-h-0 grid-cols-[minmax(190px,1.45fr)_repeat(6,minmax(82px,1fr))] items-center border-b border-border/60 px-3 last:border-b-0 hover:bg-accent/[0.04]"><div className="flex min-w-0 items-center gap-3"><span className={`flex size-7 shrink-0 items-center justify-center rounded-md font-anton text-sm ${index < 3 ? "bg-warning/15 text-warning" : "bg-bg text-text-secondary"}`}>{index + 1}</span><span className="flex size-7 shrink-0 items-center justify-center rounded text-[8px] font-black" style={{ backgroundColor: row.team.primaryColor, color: row.team.secondaryColor }}>{row.team.shortName.slice(0, 4)}</span><span className="truncate text-[10px] font-bold text-text-primary">{row.team.name}</span></div>{columns.map((column) => <LegacyCell key={column.key} entries={row[column.key]} label={column.label} color={column.color} />)}</div>)}</div> : view === "players" ? <PersonTable rows={playerRows} visibleColumns={columns} sortKey={sortKey} ascending={sortAscending} onSort={handleSort} /> : <PersonTable rows={coachRows} visibleColumns={columns.slice(0, 2)} onOpenStaff={onOpenStaff} sortKey={coachSortKey} ascending={sortAscending} onSort={handleSort} />}</div>
-  </div>;
+  return <HonourDetails.Provider value={archive}><div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-bg/50 shadow-lg">
+    <header className="relative flex h-14 shrink-0 items-center justify-between overflow-hidden border-b border-border px-4"><div className="absolute inset-0 bg-[radial-gradient(circle_at_12%_-40%,rgba(214,155,36,.28),transparent_38%),radial-gradient(circle_at_90%_0%,rgba(14,165,233,.12),transparent_32%)]" /><div className="relative flex items-center gap-2"><span className="flex size-8 items-center justify-center rounded-md border border-warning/30 bg-warning/10 text-warning shadow-sm"><Icon size={17} /></span><div><h2 className="font-anton text-xl uppercase leading-none text-text-primary">{config.title}</h2><p className="hidden text-[10px] md:block text-text-secondary">{config.copy}</p></div></div><div className="relative grid grid-cols-3 gap-2 text-center">{[{ label: view === "teams" ? "Teams" : view, value: config.rows.length }, { label: "Archive years", value: seasons.length }, { label: "Career additions", value: seasons.filter((season) => season.source === "career").length }].map((item) => <div key={item.label} className="flex items-center justify-center gap-2 rounded-md border border-border bg-surface/80 px-2 py-1 shadow-sm"><b className="block font-anton text-lg leading-none text-text-primary">{item.value}</b><span className="block font-space-mono text-[6px] font-bold uppercase tracking-wider text-text-secondary">{item.label}</span></div>)}</div></header>
+    <div className="flex shrink-0 items-center justify-between border-b border-border bg-surface/55 px-4 py-1"><div className="flex items-center gap-3"><div className="grid grid-cols-3 gap-2">{(["teams", "players", "coaches"] as LegacyView[]).map((option) => <button key={option} type="button" onClick={() => setView(option)} className={`min-w-[108px] rounded-lg border px-5 py-1 font-space-mono text-[8px] font-bold uppercase tracking-[0.16em] transition-colors ${view === option ? "border-accent bg-accent text-white shadow-sm" : "border-border bg-bg/60 text-text-secondary hover:border-accent/50 hover:text-text-primary"}`}>{option === "teams" ? "Teams" : option}</button>)}</div>{view === "teams" && <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-bg/60 px-3 py-1 font-space-mono text-[7px] font-bold uppercase text-text-secondary"><input type="checkbox" checked={includePastTeams} onChange={(event) => setIncludePastTeams(event.target.checked)} className="accent-[var(--accent)]" />Include past teams</label>}</div><div className="flex items-center gap-5">{[{ icon: Trophy, label: "Archive", value: `${firstSeason}–${latestSeason}` }, { icon: Medal, label: "Finals", value: seasons.length }, { icon: Award, label: "Awards", value: seasons.reduce((sum, season) => sum + 2 + Number(Boolean(season.mvp)) + Number(Boolean(season.emergingPlayer)), 0) }, { icon: Sparkles, label: "Live", value: seasons.filter((season) => season.source === "career").length }].map(({ icon: ItemIcon, label, value }) => <span key={label} className="flex items-center gap-1.5"><ItemIcon size={15} className="text-accent" /><b className="font-anton text-base text-text-primary">{value}</b><small className="font-space-mono text-[10px] font-bold uppercase text-text-secondary">{label}</small></span>)}</div></div>
+    <div className="relative min-h-0 flex-1 p-1">{view === "teams" ? <div className="grid h-full overflow-hidden rounded-xl border border-border bg-surface shadow-sm grid-rows-[36px_repeat(var(--legacy-rows),minmax(0,1fr))]" style={{ "--legacy-rows": teamRows.length } as CSSProperties}><div className="grid grid-cols-[minmax(190px,1.45fr)_repeat(6,minmax(82px,1fr))] items-center border-b-2 border-border bg-bg px-3"><span className="font-space-mono text-[8px] font-bold uppercase tracking-[0.16em] text-text-secondary">Rank · Franchise</span>{columns.map((column) => <SortableHeader key={column.key} column={column} sortKey={sortKey} ascending={sortAscending} onSort={handleSort} />)}</div>{teamRows.map((row, index) => <div key={row.team.id} className="grid min-h-0 grid-cols-[minmax(190px,1.45fr)_repeat(6,minmax(82px,1fr))] items-center border-b border-border/60 px-3 last:border-b-0 hover:bg-accent/[0.04]"><div className="flex min-w-0 items-center gap-3"><span className={`flex size-7 shrink-0 items-center justify-center rounded-md font-anton text-sm ${index < 3 ? "bg-warning/15 text-warning" : "bg-bg text-text-secondary"}`}>{index + 1}</span><span className="flex size-7 shrink-0 items-center justify-center rounded text-[8px] font-black" style={{ backgroundColor: row.team.primaryColor, color: row.team.secondaryColor }}>{row.team.shortName.slice(0, 4)}</span><span className="truncate text-[10px] font-bold text-text-primary">{row.team.name}</span></div>{columns.map((column) => <LegacyCell franchise category={column.key} key={column.key} entries={row[column.key]} label={column.label} color={column.color} />)}</div>)}</div> : view === "players" ? <PersonTable renderPreview={(id) => {
+      const player = activePlayersById.get(id);
+      return player && renderPlayerMinipreview?.(player);
+    }} rows={playerRows} visibleColumns={columns} sortKey={sortKey} ascending={sortAscending} onSort={handleSort} /> : <PersonTable rows={coachRows} visibleColumns={columns.slice(0, 2)} onOpenStaff={onOpenStaff} sortKey={coachSortKey} ascending={sortAscending} onSort={handleSort} />}</div>
+  </div></HonourDetails.Provider>;
 }

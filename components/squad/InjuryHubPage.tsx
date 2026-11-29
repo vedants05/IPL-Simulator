@@ -1,4 +1,6 @@
 "use client";
+
+import type { ReactNode } from "react";
 import { formatDisplayDate } from "@/lib/logic/displayDate";
 
 import { useMemo, useState } from "react";
@@ -31,6 +33,7 @@ interface InjuryHubPageProps {
   currentSeason: number;
   teamFinalLeagueDate?: string;
   onOpenPlayer?: (playerId: string) => void;
+  renderPlayerMinipreview?: (player: Player) => ReactNode;
   onSignReplacement?: (injuryId: string, replacementPlayerId: string) => boolean;
 }
 
@@ -61,6 +64,7 @@ export default function InjuryHubPage({
   teamFinalLeagueDate,
   onSignReplacement,
   onOpenPlayer,
+  renderPlayerMinipreview,
 }: InjuryHubPageProps) {
   const [view, setView] = useState<HubView>("active");
   const [category, setCategory] = useState<"all" | InjuryCategory>("all");
@@ -135,11 +139,19 @@ export default function InjuryHubPage({
     currentSeason,
   ) >= getMaxInjuryReplacementsPerTeam();
 
-  const playerNameLink = (playerId: string, name: string) => onOpenPlayer ? (
-    <button type="button" onClick={() => onOpenPlayer(playerId)}
-      className="text-left font-semibold text-text-primary hover:text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-      aria-label={`Open ${name}'s player profile`}>{name}</button>
-  ) : name;
+  const playerNameLink = (playerId: string, name: string) => {
+    const player = players[playerId];
+    return (
+      <span className="flex min-w-0 items-center gap-1 text-[12px] leading-4 [&>button:first-child:not(:only-child)]:!size-[1em] [&>button:first-child:not(:only-child)]:![font-size:inherit]">
+        {player && renderPlayerMinipreview?.(player)}
+        {onOpenPlayer ? (
+          <button type="button" onClick={() => onOpenPlayer(playerId)}
+            className="min-w-0 text-left text-[length:inherit] font-semibold text-text-primary hover:text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            aria-label={`Open ${name}'s player profile`}>{name}</button>
+        ) : name}
+      </span>
+    );
+  };
 
   const replacementName = (injury: PlayerInjury) => {
     const record = replacementForInjury(replacementRecords, injury.id)
@@ -148,29 +160,23 @@ export default function InjuryHubPage({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden">
-      <div className="grid shrink-0 grid-cols-3 gap-3">
-        <div className="border border-border bg-surface p-4">
-          <div className="flex items-center justify-between">
-            <span className="font-space-mono text-[9px] font-bold uppercase tracking-wider text-text-secondary">Active conditions</span>
-            <Activity size={16} className="text-accent" />
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      <div className="grid h-[102px] shrink-0 grid-cols-3 gap-2 p-2">
+        {[
+          { label: "Active conditions", count: scopedActive.length, Icon: Activity, tone: "text-accent", wash: "bg-accent/10" },
+          { label: "Minor · playable", count: minorCount, Icon: AlertTriangle, tone: "text-amber-700 dark:text-amber-300", wash: "bg-amber-500/15" },
+          { label: "Major · unavailable", count: majorCount, Icon: ShieldAlert, tone: "text-danger", wash: "bg-danger/10" },
+        ].map(({ label, count, Icon, tone, wash }) => (
+          <div key={label} className="flex min-w-0 items-center gap-3 rounded-lg border border-border bg-surface px-4 shadow-sm transition-colors hover:border-accent">
+            <span className={`grid size-10 shrink-0 place-items-center rounded-md ${tone} ${wash}`}>
+              <Icon size={19} aria-hidden="true" />
+            </span>
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <span className="font-space-mono text-[9px] font-bold uppercase tracking-wider text-text-secondary">{label}</span>
+              <span className={`font-anton text-[28px] leading-none tabular-nums ${tone}`}>{count}</span>
+            </div>
           </div>
-          <div className="mt-2 font-anton text-[28px] leading-none text-text-primary">{scopedActive.length}</div>
-        </div>
-        <div className="border border-border bg-surface p-4">
-          <div className="flex items-center justify-between">
-            <span className="font-space-mono text-[9px] font-bold uppercase tracking-wider text-text-secondary">Minor · playable</span>
-            <AlertTriangle size={16} className="text-amber-500" />
-          </div>
-          <div className="mt-2 font-anton text-[28px] leading-none text-amber-600 dark:text-amber-300">{minorCount}</div>
-        </div>
-        <div className="border border-border bg-surface p-4">
-          <div className="flex items-center justify-between">
-            <span className="font-space-mono text-[9px] font-bold uppercase tracking-wider text-text-secondary">Major · unavailable</span>
-            <ShieldAlert size={16} className="text-danger" />
-          </div>
-          <div className="mt-2 font-anton text-[28px] leading-none text-danger">{majorCount}</div>
-        </div>
+        ))}
       </div>
 
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden border-2 border-border bg-surface">
@@ -290,7 +296,7 @@ export default function InjuryHubPage({
                     return (
                       <tr key={injury.id} className="hover:bg-black/[0.025] dark:hover:bg-white/[0.025]">
                         <td className="px-5 py-3">
-                          <div className="line-clamp-2 font-semibold leading-4 text-text-primary">{playerNameLink(injury.playerId, players[injury.playerId]?.name ?? injury.playerName)}</div>
+                          <div className="font-semibold leading-4 text-text-primary">{playerNameLink(injury.playerId, players[injury.playerId]?.name ?? injury.playerName)}</div>
                           <div className="mt-0.5 whitespace-nowrap font-space-mono text-[12px] uppercase text-text-secondary">Since {displayDate(injury.startedOn)}</div>
                         </td>
                         {mode === "league" && <td className="px-3 py-3 font-space-mono font-bold text-text-secondary">{teams[activeTeamId]?.shortName ?? activeTeamId}</td>}
@@ -299,7 +305,7 @@ export default function InjuryHubPage({
                           <span className={`inline-flex border px-2 py-1 font-space-mono text-[8px] font-bold uppercase ${categoryClass(injury.category)}`}>{injury.category}</span>
                         </td>
                         <td className="px-3 py-3 font-space-mono text-[9px] font-bold uppercase text-text-secondary">{riskLabel(injury)}</td>
-                        <td className="px-3 py-3 text-xs font-semibold leading-4 text-text-primary"><span className="line-clamp-2">{replacementName(injury)}</span></td>
+                        <td className="px-3 py-3 text-xs font-semibold leading-4 text-text-primary">{replacementName(injury)}</td>
                         <td className="px-3 py-3 font-space-mono text-[12px] leading-4 text-text-primary"><span className="line-clamp-2">{getInjuryReturnLabel(injury, seasonFinalDate)}</span></td>
                         <td className="px-3 py-3 text-right font-space-mono text-[8px] font-bold uppercase">
                           <span className={injury.category === "major" ? "text-danger" : "text-amber-700 dark:text-amber-300"}>
@@ -339,14 +345,14 @@ export default function InjuryHubPage({
                   {history.map((injury) => (
                     <tr key={`${injury.id}:${injury.endedOn}`} className="hover:bg-black/[0.025] dark:hover:bg-white/[0.025]">
                       <td className="px-5 py-3">
-                        <div className="line-clamp-2 font-semibold leading-4 text-text-primary">{playerNameLink(injury.playerId, injury.playerName)}</div>
+                        <div className="font-semibold leading-4 text-text-primary">{playerNameLink(injury.playerId, injury.playerName)}</div>
                         <div className="mt-0.5 font-space-mono text-[12px] uppercase text-text-secondary">{injury.season} season</div>
                       </td>
                       {mode === "league" && <td className="px-3 py-3 font-space-mono font-bold text-text-secondary">{teams[injury.teamId]?.shortName ?? injury.teamId}</td>}
                       <td className="px-3 py-3 font-medium leading-4 text-text-primary"><span className="line-clamp-2">{injury.conditionName}</span></td>
                       <td className="px-3 py-3"><span className={`inline-flex border px-2 py-1 font-space-mono text-[8px] font-bold uppercase ${categoryClass(injury.category)}`}>{injury.category}</span></td>
                       <td className="px-3 py-3 font-space-mono text-[12px] text-text-secondary">{displayDate(injury.startedOn)}</td>
-                      <td className="px-3 py-3 text-xs font-semibold leading-4 text-text-primary"><span className="line-clamp-2">{replacementName(injury)}</span></td>
+                      <td className="px-3 py-3 text-xs font-semibold leading-4 text-text-primary">{replacementName(injury)}</td>
                       <td className="px-3 py-3 font-space-mono text-[12px] text-text-secondary">{displayDate(injury.endedOn)}</td>
                       <td className="px-3 py-3 text-right font-space-mono text-[8px] font-bold uppercase">
                         <span className={injury.resolution === "worsened" ? "text-danger" : "text-success"}>

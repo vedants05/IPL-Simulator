@@ -1,4 +1,4 @@
-import type { Player } from "@/lib/types";
+import type { Player, Team } from "@/lib/types";
 
 export type ClubFigureTier = "legend" | "icon" | "hero";
 export type ClubFigureTierOverrides = Record<string, ClubFigureTier>;
@@ -149,8 +149,32 @@ export function getBaseClubFigureTier(teamId: string, playerName: string): ClubF
   })?.tier ?? null;
 }
 
+export function getClubLegendTradeLocks(
+  team: Pick<Team, "id" | "squad">,
+  players: Record<string, Player>,
+  overrides: ClubFigureTierOverrides,
+  progression: ClubFigureProgression,
+): string[] {
+  const squad = new Set(team.squad);
+  return getClubFigures(team.id, players, overrides, progression)
+    .flatMap(figure => figure.tier === "legend" && figure.playerId && squad.has(figure.playerId) ? [figure.playerId] : []);
+}
+
 function getLegacyClubFigureOverrideKey(teamId: string, playerId: string | null, name: string): string {
   return `${teamId}:${playerId ?? normalizeClubFigureName(name)}`;
+}
+
+// Store snapshots are immutable. Index each snapshot once across team and player profiles.
+type NamedPlayer = Pick<Player, "id" | "name">;
+const nameIndexes = new WeakMap<Record<string, NamedPlayer>, Map<string, NamedPlayer>>();
+const emptyRetiredPlayers: Record<string, NamedPlayer> = {};
+function playerNameIndex(players: Record<string, NamedPlayer>) {
+  let index = nameIndexes.get(players);
+  if (!index) {
+    index = new Map(Object.values(players).map(player => [normalizeClubFigureName(player.name), player]));
+    nameIndexes.set(players, index);
+  }
+  return index;
 }
 
 export function getClubFigures(
@@ -158,29 +182,24 @@ export function getClubFigures(
   players: Record<string, Player>,
   tierOverrides: ClubFigureTierOverrides = {},
   progression: ClubFigureProgression = {},
-  retiredPlayers: Record<string, Pick<Player, "id" | "name">> = {},
+  retiredPlayers: Record<string, NamedPlayer> = emptyRetiredPlayers,
 ): ResolvedClubFigure[] {
-  const playerByName = new Map<string, Pick<Player, "id" | "name">>();
-  Object.values(retiredPlayers).forEach((player) => {
-    playerByName.set(normalizeClubFigureName(player.name), player);
-  });
-  Object.values(players).forEach((player) => {
-    // Prefer the live player if a save happens to contain both records.
-    playerByName.set(normalizeClubFigureName(player.name), player);
-  });
+  const activeNames = playerNameIndex(players);
+  const retiredNames = playerNameIndex(retiredPlayers);
+  const teamProgress = Object.values(progression).filter(record => record.teamId === teamId);
 
   const resolved = (CLUB_FIGURES[teamId] ?? []).map((figure) => {
     const possibleNames = [figure.name, ...(PLAYER_NAME_ALIASES[figure.name] ?? [])];
     const linkedPlayer = possibleNames
-      .map((name) => playerByName.get(normalizeClubFigureName(name)))
+      .map(normalizeClubFigureName)
+      .map(name => activeNames.get(name) ?? retiredNames.get(name))
       .find((player): player is Pick<Player, "id" | "name"> => Boolean(player));
     const playerId = linkedPlayer?.id ?? null;
     const activePlayer = playerId ? players[playerId] : undefined;
     const isRetired = Boolean(playerId && retiredPlayers[playerId] && !activePlayer);
     const legacyOverrideKey = getLegacyClubFigureOverrideKey(teamId, playerId, figure.name);
-    const progress = Object.values(progression).find((record) => (
-      record.teamId === teamId
-      && (record.playerId === playerId || normalizeClubFigureName(record.playerName) === normalizeClubFigureName(figure.name))
+    const progress = teamProgress.find((record) => (
+      record.playerId === playerId || normalizeClubFigureName(record.playerName) === normalizeClubFigureName(figure.name)
     ));
     const progressedTier = higherClubFigureTier(figure.tier, progress?.tier ?? null) ?? figure.tier;
     const overriddenTier = tierOverrides[figure.id] ?? tierOverrides[legacyOverrideKey] ?? null;
@@ -199,8 +218,8 @@ export function getClubFigures(
     };
   });
 
-  Object.values(progression)
-    .filter((record) => record.teamId === teamId && record.tier)
+  teamProgress
+    .filter((record) => record.tier)
     .forEach((record) => {
       const existing = resolved.find((figure) => (
         figure.playerId === record.playerId
@@ -225,4 +244,31 @@ export function getClubFigures(
     });
 
   return resolved;
+}
+
+// Profiles share one lookup per club until one of its source snapshots changes.
+type FigureLookup = Map<string, ResolvedClubFigure>;
+const profileLookups = new WeakMap<Record<string, Player>, {
+  retired: Record<string, NamedPlayer>;
+  overrides: ClubFigureTierOverrides;
+  progression: ClubFigureProgression;
+  teams: Map<string, FigureLookup>;
+}>();
+
+export function getPlayerClubFigure(teamId: string, playerId: string, players: Record<string, Player>,
+  overrides: ClubFigureTierOverrides, progression: ClubFigureProgression, retired: Record<string, NamedPlayer>) {
+  let snapshot = profileLookups.get(players);
+  if (!snapshot || snapshot.retired !== retired || snapshot.overrides !== overrides || snapshot.progression !== progression) {
+    snapshot = { retired, overrides, progression, teams: new Map() };
+    profileLookups.set(players, snapshot);
+  }
+  let figures = snapshot.teams.get(teamId);
+  if (!figures) {
+    figures = new Map();
+    for (const figure of getClubFigures(teamId, players, overrides, progression, retired)) {
+      if (figure.playerId && !figures.has(figure.playerId)) figures.set(figure.playerId, figure);
+    }
+    snapshot.teams.set(teamId, figures);
+  }
+  return figures.get(playerId);
 }

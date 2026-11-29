@@ -4,6 +4,12 @@ import { PERSON_DYNAMICS_SEEDS } from "../data/personDynamicsSeeds";
 
 export type RelationshipPerson = { kind: "player" | "staff"; id: string; name: string };
 export type RelationshipStatus = "active" | "dormant" | "historical";
+type RelationshipMilestone = {
+  season: number;
+  team?: string;
+  count?: number;
+  detail?: string;
+};
 export interface CareerRelationship {
   id: string;
   type: string;
@@ -17,11 +23,16 @@ export interface CareerRelationship {
   createdSeason: number;
   lastActiveSeason: number;
   exposure: number;
+  growthRemainder?: number;
+  milestones?: RelationshipMilestone[];
+  playingHistory?: string;
+  formerPlayerId?: string;
 }
 export interface CareerRelationshipState {
   records: Record<string, CareerRelationship>;
   activeSeasons: Record<string, number>;
   pending: Record<string, number>;
+  pendingMilestones?: Record<string, RelationshipMilestone[]>;
   seasonGains: Record<string, { season: number; amount: number }>;
   processedSeasons: number[];
   processedEvents: string[];
@@ -36,7 +47,7 @@ export interface RelationshipMatchTeam {
   captainId?: string | null;
   roleMismatchIds?: string[];
 }
-export interface RelationshipMatch { id: string; teams: RelationshipMatchTeam[]; rivalryPairs?: Array<[string, string]> }
+export interface RelationshipMatch { id: string; date?: string; teams: RelationshipMatchTeam[]; rivalryPairs?: Array<[string, string]> }
 export interface RelationshipEvent {
   id: string;
   season: number;
@@ -45,6 +56,7 @@ export interface RelationshipEvent {
   partner: RelationshipPerson;
   reason: string;
   strength?: number;
+  team?: string;
 }
 
 export const emptyCareerRelationshipState = (): CareerRelationshipState => ({ records: {}, activeSeasons: {}, pending: {}, seasonGains: {}, processedSeasons: [], processedEvents: [] });
@@ -64,17 +76,33 @@ const names: Record<string, string> = {
   idol: "Idol", franchise_teammates: "Longtime Teammates", national_teammates: "National Compatriots",
   opening_partners: "Opening Partners", spin_twins: "Spin Bowling Tandem", pace_tandem: "Pace Bowling Tandem",
   mentor_protege: "Mentor & Protégé", domestic_roots: "State / Domestic Roots", personal_bond: "Close Personal Friends",
-  on_field_rivalry: "Fierce Rivals / Tension", coached: "Coached by / Mentored",
-  former_teammates: "Former Teammate (Now Coach)", captain_coach_synergy: "Captain & Coach Brain Trust",
-  specialist_tutelage: "Specialist Tutelage", talent_champion: "Backed / Discovered by",
-  tactical_friction: "Tactical Disagreement", inner_circle_assistant: "Inner Circle Assistant",
-  trusted_colleague: "Trusted Coaching Colleague", mentor_coach: "Senior Mentor & Coach",
-  philosophical_clash: "Contrasting Philosophies", preferred_assistant: "Preferred Assistant", essential_staff: "Essential Staff",
+  on_field_rivalry: "Fierce Rivals / Tension", coached: "Specialist Coaching",
+  former_teammates: "Former Teammate (Now Coach)", captain_coach_synergy: "Captain–Head Coach Partnership",
+  specialist_tutelage: "Development Under a Specialist", talent_champion: "Young Player Backing",
+  tactical_friction: "Selection Role Mismatch", inner_circle_assistant: "Coaching Partners Across Clubs",
+  trusted_colleague: "Coaching Colleagues", mentor_coach: "Staff Mentor & Developing Coach",
+  philosophical_clash: "Contrasting Philosophies", preferred_assistant: "Retained Assistant", essential_staff: "Essential Staff",
 };
 const label = (type: string) => names[type] ?? type.split("_").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
 export { label as relationshipLabel };
 
-export function documentedRelationships(players: Record<string, Player>, staff: CareerStaffState): Record<string, CareerRelationship> {
+const formerPlayerStaffLabels: Record<string, string> = {
+  captain_coach_synergy: "Former Captain–Head Coach Partnership",
+  coached: "Former Player–Coach Relationship",
+  specialist_tutelage: "Former Specialist Coaching Relationship",
+  talent_champion: "Former Prospect Backing",
+  tactical_friction: "Past Selection Role Mismatch",
+  former_teammates: "Former Teammates",
+};
+
+export function relationshipProfileLabel(record: CareerRelationship): string {
+  if (record.subject.kind === "staff" && record.partner.kind === "staff") {
+    return formerPlayerStaffLabels[record.type] ?? label(record.type);
+  }
+  return label(record.type);
+}
+
+export function documentedRelationships(players: Record<string, Pick<Player, "id" | "name">>, staff: CareerStaffState): Record<string, CareerRelationship> {
   const playersByName = new Map(Object.values(players).map((player) => [player.name.toLowerCase(), player]));
   const staffBySlug = new Map(Object.values(staff.contracts).map((contract) => [contract.staffSlug, contract]));
   const result: Record<string, CareerRelationship> = {};
@@ -107,11 +135,32 @@ export function relationshipsForPerson(
   staff: CareerStaffState,
   person: RelationshipPerson,
 ): Array<{ record: CareerRelationship; partner: RelationshipPerson }> {
-  const records = { ...documentedRelationships(players, staff), ...state.records };
   const key = personKey(person);
-  return Object.values(records).flatMap((record) => {
-    if (personKey(record.subject) === key) return [{ record, partner: record.partner }];
-    if (record.type !== "idol" && personKey(record.partner) === key) return [{ record, partner: record.subject }];
+  const dhoniStaff = key === "staff:ms-dhoni" ? person
+    : !players["ms-dhoni"] && Object.values(staff.contracts).some(contract => contract.staffSlug === "ms-dhoni")
+      ? { kind: "staff" as const, id: "ms-dhoni", name: "MS Dhoni" }
+      : undefined;
+  const seedPlayers = dhoniStaff && !players["ms-dhoni"]
+    ? { ...players, "ms-dhoni": { id: "ms-dhoni", name: "MS Dhoni" } }
+    : players;
+  const records = { ...documentedRelationships(seedPlayers, staff), ...state.records };
+  const profileRecords = new Map<string, CareerRelationship>();
+  for (const record of Object.values(records)) {
+    const subject = dhoniStaff && personKey(record.subject) === "player:ms-dhoni" ? dhoniStaff : record.subject;
+    const partner = dhoniStaff && personKey(record.partner) === "player:ms-dhoni" ? dhoniStaff : record.partner;
+    if (personKey(subject) === personKey(partner)) continue;
+    const id = relationshipId(record.type, subject, partner);
+    const prior = profileRecords.get(id);
+    if (!prior || record.rating > prior.rating) profileRecords.set(id,
+      subject === record.subject && partner === record.partner ? record : { ...record, subject, partner });
+  }
+  const formerPlayersWithCoachLinks = new Set(Array.from(profileRecords.values())
+    .filter((record) => record.type === "former_teammates" && personKey(record.subject) === key)
+    .map((record) => record.formerPlayerId).filter(Boolean));
+  return Array.from(profileRecords.values()).flatMap((record) => {
+    const carriedIntoCoaching = continuedPlayingRelationships.has(record.type);
+    if (personKey(record.subject) === key && !(carriedIntoCoaching && formerPlayersWithCoachLinks.has(record.partner.id))) return [{ record, partner: record.partner }];
+    if (record.type !== "idol" && personKey(record.partner) === key && !(carriedIntoCoaching && formerPlayersWithCoachLinks.has(record.subject.id))) return [{ record, partner: record.subject }];
     return [];
   }).sort((a, b) => b.record.rating - a.record.rating);
 }
@@ -128,10 +177,186 @@ function grow(record: CareerRelationship, requested: number, season: number, gai
   const previous = gains[record.id]?.season === season ? gains[record.id].amount : 0;
   const applied = Math.max(0, Math.min(12 - previous, requested));
   gains[record.id] = { season, amount: previous + applied };
-  return { ...record, rating: Math.min(100, Math.round(record.rating + applied)) };
+  const total = (record.growthRemainder ?? 0) + applied;
+  const whole = Math.floor(total + 1e-9);
+  const rating = Math.min(100, record.rating + whole);
+  return { ...record, rating, growthRemainder: rating >= 100 ? 0 : Math.max(0, total - whole) };
 }
 
-type Evidence = { type: string; a: RelationshipPerson; b: RelationshipPerson; count: number; reason: string; score: number };
+type Evidence = { type: string; a: RelationshipPerson; b: RelationshipPerson; count: number; reason: string; score: number; milestones: Map<string, RelationshipMilestone> };
+const continuedPlayingRelationships = new Set(["franchise_teammates", "opening_partners", "pace_tandem", "spin_twins", "personal_bond", "mentor_protege", "national_teammates"]);
+
+const matchDescriptions: Record<string, (count: number, team: string) => string> = {
+  franchise_teammates: (count, team) => `They appeared in the same side${team} in ${count} IPL ${count === 1 ? "match" : "matches"}`,
+  opening_partners: (count, team) => `They opened the batting together${team} ${count} ${count === 1 ? "time" : "times"}`,
+  pace_tandem: (count, team) => `They both bowled in ${count} IPL ${count === 1 ? "match" : "matches"} as part of the same pace attack${team}`,
+  spin_twins: (count, team) => `They both bowled in ${count} IPL ${count === 1 ? "match" : "matches"} as part of the same spin attack${team}`,
+  on_field_rivalry: (count) => `They faced each other for at least six legal balls in each of ${count} IPL ${count === 1 ? "match" : "matches"}`,
+  national_teammates: (count, team) => `They shared a playing XI${team} in ${count} international ${count === 1 ? "match" : "matches"}`,
+  captain_coach_synergy: (count, team) => `They worked together as captain and head coach${team} across ${count} IPL ${count === 1 ? "match" : "matches"}`,
+};
+
+function mergeMilestones(previous: RelationshipMilestone[] | undefined, additions: RelationshipMilestone[], keepAll = false): RelationshipMilestone[] {
+  const milestones = [...(previous ?? [])];
+  for (const addition of additions) {
+    const index = milestones.findIndex((item) => item.season === addition.season && item.team === addition.team && item.detail === addition.detail);
+    if (index < 0) milestones.push(addition);
+    else if (addition.count) milestones[index] = { ...addition, count: (milestones[index].count ?? 0) + addition.count };
+  }
+  if (keepAll) return milestones;
+  const ranked = [...milestones].sort((a, b) => (b.count ?? 0) - (a.count ?? 0) || a.season - b.season);
+  const strongest = ranked[0];
+  if (!strongest) return [];
+  const latest = ranked.reduce((best, item) => item.season > best.season ? item : best, strongest);
+  const otherClub = ranked.find((item) => item.team && latest.team && item.team !== latest.team);
+  if (otherClub) return [otherClub, latest];
+  return strongest === latest ? [strongest] : [strongest, latest];
+}
+
+const matchTotalTypes = new Set(["franchise_teammates", "coached", "captain_coach_synergy", "former_teammates", "talent_champion", "tactical_friction"]);
+const staffPeriodReasons: Record<string, string> = {
+  trusted_colleague: "They worked on the same coaching staff",
+  mentor_coach: "They worked together as staff mentor and developing coach",
+  philosophical_clash: "They used different coaching approaches during seasons with poor league finishes",
+  specialist_tutelage: "The player showed recorded skill improvements during seasons with this specialist coach",
+};
+
+function withMilestones(record: CareerRelationship, additions: RelationshipMilestone[]): CareerRelationship {
+  if (record.source !== "career" || additions.length === 0) return record;
+  return { ...record, milestones: mergeMilestones(record.milestones, additions, matchTotalTypes.has(record.type)) };
+}
+
+function matchPeriod(years: number[]): string {
+  const first = Math.min(...years);
+  const last = Math.max(...years);
+  return first === last ? `in ${first}` : `between ${first} and ${last}`;
+}
+
+function recordedPartnershipMatches(record: CareerRelationship, counts: { season: number; appearances: number }[]): string | undefined {
+  const datedTotal = counts.reduce((sum, entry) => sum + entry.appearances, 0);
+  const total = Math.max(record.exposure ?? 0, datedTotal);
+  if (!total) return undefined;
+  const period = total > datedTotal
+    ? `through ${Math.max(record.lastActiveSeason, ...counts.map(entry => entry.season))}`
+    : matchPeriod(counts.map(entry => entry.season));
+  return `${total} recorded IPL ${total === 1 ? "match" : "matches"} together ${period}`;
+}
+
+function describeCoachingMatches(record: CareerRelationship): string | undefined {
+  const counts = (record.milestones ?? []).flatMap(({ season, count, detail }) => {
+    // Older specialist-coach milestones stored appearances in the sentence.
+    const needsDetailCount = ["coached", "talent_champion", "tactical_friction"].includes(record.type);
+    const appearances = needsDetailCount
+      ? Number(detail?.match(/(?: played |No\. 4 or lower in )(\d+) matches for /)?.[1] ?? 0)
+      : count ?? 0;
+    if (!appearances || (record.type === "former_teammates" && !detail?.includes("on the coaching staff."))) return [];
+    return [{ season, appearances }];
+  });
+  if (record.type === "captain_coach_synergy") {
+    const partnership = recordedPartnershipMatches(record, counts);
+    return partnership && `They worked as captain and head coach across ${partnership}.`;
+  }
+  if (!counts.length) return undefined;
+  const total = counts.reduce((sum, entry) => sum + entry.appearances, 0);
+  const matches = `${total} recorded IPL ${total === 1 ? "match" : "matches"}`;
+  const period = matchPeriod(counts.map(entry => entry.season));
+  if (record.type === "tactical_friction") {
+    return `${record.subject.name} batted at No. 4 or lower in ${matches} ${period} with ${record.partner.name} as head coach, despite preferring to open.`;
+  }
+  if (record.type === "talent_champion") {
+    return `${record.subject.name} played ${matches} ${period} under ${record.partner.name} as a young prospect.`;
+  }
+  const history = record.type === "former_teammates" ? `${record.playingHistory ?? record.reason} ` : "";
+  return `${history}${record.subject.name} played ${matches} ${period} with ${record.partner.name} on the coaching staff.`;
+}
+
+function describeFranchiseTeammates(record: CareerRelationship, players: Record<string, Player>): string {
+  const clubSeasons = new Map<string, Set<number>>();
+  const addSeason = (club: string, season: number) => {
+    const seasons = clubSeasons.get(club) ?? new Set<number>();
+    seasons.add(season);
+    clubSeasons.set(club, seasons);
+  };
+  const partnerHistory = players[record.partner.id]?.iplHistory ?? [];
+  for (const entry of players[record.subject.id]?.iplHistory ?? []) {
+    if (entry.teamId !== "UNSOLD" && entry.teamId && partnerHistory.some(other =>
+      other.teamId === entry.teamId && other.season === entry.season
+    )) addSeason(entry.teamId, Number(entry.season));
+  }
+  const matchesByYear = new Map<number, number>();
+  for (const milestone of record.milestones ?? []) {
+    if (milestone.team) addSeason(milestone.team, milestone.season);
+    if (milestone.count && !milestone.detail) {
+      matchesByYear.set(milestone.season, (matchesByYear.get(milestone.season) ?? 0) + milestone.count);
+    }
+  }
+  const clauses = Array.from(clubSeasons, ([club, seasons]) =>
+    `at ${club} for ${seasons.size} ${seasons.size === 1 ? "season" : "seasons"}`);
+  const summary = clauses.length ? `They were teammates ${clauses.join(" and ")}.` : record.reason;
+  const partnership = recordedPartnershipMatches(record, Array.from(matchesByYear, ([season, appearances]) => ({ season, appearances })));
+  return partnership ? `${summary} They played ${partnership}.` : summary;
+}
+
+function sharedSeasonClub(record: CareerRelationship, players: Record<string, Player>) {
+  const first = players[record.subject.id]?.iplHistory ?? [];
+  const second = players[record.partner.id]?.iplHistory ?? [];
+  return first.find((entry) => entry.season === String(record.lastActiveSeason)
+    && (entry.seasonStats?.matches ?? 0) > 0
+    && second.some((other) => other.season === entry.season && other.teamId === entry.teamId && (other.seasonStats?.matches ?? 0) > 0));
+}
+
+export function describeCareerRelationship(record: CareerRelationship, players: Record<string, Player>): string {
+  const status = record.status === "active" ? "" : `${record.status === "historical" ? "Historical" : "Dormant"} relationship. `;
+  if (record.source === "documented") return `Documented starting relationship. ${status}${record.reason}`;
+  if (record.type === "franchise_teammates") return status + describeFranchiseTeammates(record, players);
+  if (matchTotalTypes.has(record.type)) {
+    const summary = describeCoachingMatches(record);
+    if (summary) return status + summary;
+  }
+  const staffReason = staffPeriodReasons[record.type];
+  const staffMilestones = record.milestones ?? [];
+  if (staffReason && staffMilestones.length > 1) {
+    const clubs = [...new Set(staffMilestones.flatMap(entry => entry.team ? [entry.team] : []))];
+    const location = clubs.length ? ` at ${clubs.join(" and ")}` : "";
+    return `${status}${staffReason}${location} ${matchPeriod(staffMilestones.map(entry => entry.season))}.`;
+  }
+  if (["preferred_assistant", "inner_circle_assistant"].includes(record.type)) {
+    const latest = [...staffMilestones].sort((a, b) => b.season - a.season).find(entry => entry.detail);
+    if (latest?.detail) return status + latest.detail;
+  }
+  const describeMatch = matchDescriptions[record.type];
+  if (record.milestones?.length) {
+    const milestones = [...record.milestones].sort((a, b) => a.season - b.season);
+    const description = milestones.map(({ season, team, count, detail }, index) => {
+      if (detail) {
+        if (record.type === "personal_bond" && milestones.slice(0, index).some(entry => entry.detail)) return "";
+        return detail;
+      }
+      if (count && describeMatch) {
+        const earlier = milestones[index - 1];
+        const match = describeMatch(count, team ? ` for ${team}` : "");
+        if (earlier?.count && !earlier.detail && earlier.season < season) {
+          const clubChange = team && team !== earlier.team ? ` for ${team}` : "";
+          if (team === earlier.team || clubChange) return `and another ${count}${clubChange} in ${season}`;
+        }
+        return `${match} in ${season}`;
+      }
+      return "";
+    }).filter(Boolean).reduce((summary, sentence) => {
+      if (!summary) return sentence;
+      return sentence.startsWith("and another ") ? `${summary} ${sentence}` : `${summary.replace(/\.?$/, ".")} ${sentence}`;
+    }, "");
+    if (description) {
+      const history = record.type === "former_teammates" && record.playingHistory ? record.playingHistory + " " : "";
+      return status + history + description.replace(/\.?$/, ".");
+    }
+  }
+  if (["franchise_teammates", "opening_partners", "pace_tandem", "spin_twins", "personal_bond"].includes(record.type)) {
+    const shared = sharedSeasonClub(record, players);
+    if (shared) return `${status}${record.reason} Both appeared for ${shared.teamId} in ${shared.season}.`;
+  }
+  return status + record.reason;
+}
 const pairwise = (ids: string[], fn: (a: string, b: string) => void) => {
   const unique = Array.from(new Set(ids)).sort();
   for (let i = 0; i < unique.length; i += 1) for (let j = i + 1; j < unique.length; j += 1) fn(unique[i], unique[j]);
@@ -156,18 +381,24 @@ export function progressCareerRelationships(input: {
   const records = { ...documentedRelationships(players, staff), ...state.records };
   const activeSeasons = { ...state.activeSeasons };
   const pending = { ...(state.pending ?? {}) };
+  const pendingMilestones = { ...state.pendingMilestones };
   const seasonGains = { ...(state.seasonGains ?? {}) };
   const processedEvents = [...state.processedEvents];
   const evidence = new Map<string, Evidence>();
   const seen = new Set<string>();
-  const add = (type: string, a: RelationshipPerson, b: RelationshipPerson, matchId: string, reason: string, score = 1) => {
+  const add = (type: string, a: RelationshipPerson, b: RelationshipPerson, matchId: string, reason: string, score = 1, team?: string, detail?: string) => {
     const id = relationshipId(type, a, b);
     const eventId = `${matchId}:${id}`;
     if (seen.has(eventId)) return;
     seen.add(eventId);
-    const item = evidence.get(id) ?? { type, a, b, count: 0, reason, score: 0 };
+    const item = evidence.get(id) ?? { type, a, b, count: 0, reason, score: 0, milestones: new Map() };
     item.count += 1;
     item.score += score;
+    if (matchDescriptions[type] || detail) {
+      const key = team ?? "";
+      const count = (item.milestones.get(key)?.count ?? 0) + 1;
+      item.milestones.set(key, { season, team, count, detail });
+    }
     evidence.set(id, item);
   };
   const p = (id: string): RelationshipPerson | null => players[id] ? { kind: "player", id, name: players[id].name } : null;
@@ -175,10 +406,10 @@ export function progressCareerRelationships(input: {
   for (const match of input.matches) for (const team of match.teams) {
     const ids = team.playerIds.filter((id) => Boolean(players[id]));
     ids.forEach((id) => activePlayerIds.add(id));
-    pairwise(ids, (left, right) => add("franchise_teammates", p(left)!, p(right)!, match.id, "Regularly played together in the same franchise side."));
-    pairwise(team.openingIds.filter((id) => Boolean(players[id])), (left, right) => add("opening_partners", p(left)!, p(right)!, match.id, "Opened the batting together repeatedly.", 2));
-    pairwise(team.paceIds.filter((id) => Boolean(players[id])), (left, right) => add("pace_tandem", p(left)!, p(right)!, match.id, "Bowled together in the same pace attack.", 1.5));
-    pairwise(team.spinIds.filter((id) => Boolean(players[id])), (left, right) => add("spin_twins", p(left)!, p(right)!, match.id, "Bowled together in the same spin attack.", 1.5));
+    pairwise(ids, (left, right) => add("franchise_teammates", p(left)!, p(right)!, match.id, "Regularly played together in the same franchise side.", 1, team.teamId));
+    pairwise(team.openingIds.filter((id) => Boolean(players[id])), (left, right) => add("opening_partners", p(left)!, p(right)!, match.id, "Opened the batting together repeatedly.", 2, team.teamId));
+    pairwise(team.paceIds.filter((id) => Boolean(players[id])), (left, right) => add("pace_tandem", p(left)!, p(right)!, match.id, "Bowled together in the same pace attack.", 1.5, team.teamId));
+    pairwise(team.spinIds.filter((id) => Boolean(players[id])), (left, right) => add("spin_twins", p(left)!, p(right)!, match.id, "Bowled together in the same spin attack.", 1.5, team.teamId));
   }
   for (const match of input.matches) for (const [batterId, bowlerId] of match.rivalryPairs ?? []) {
     if (p(batterId) && p(bowlerId)) add("on_field_rivalry", p(batterId)!, p(bowlerId)!, match.id, "Repeated significant batting and bowling contests.", 1.5);
@@ -191,7 +422,10 @@ export function progressCareerRelationships(input: {
   });
   Array.from(pathwayGroups.values()).forEach((group) => pairwise(group.map((player) => player.id), (left, right) => {
     const a = players[left], b = players[right];
-    if (Math.abs(a.age - b.age) <= 2) add("domestic_roots", p(left)!, p(right)!, `${season}:pathway`, "Came through the same state youth cohort.", 2);
+    if (Math.abs(a.age - b.age) <= 2) {
+      const detail = a.state && a.state === b.state ? `They came through the same youth cohort in ${a.state}.` : undefined;
+      add("domestic_roots", p(left)!, p(right)!, `${season}:pathway`, "Came through the same state youth cohort.", 2, undefined, detail);
+    }
   }));
   const mentorCandidates = new Map<string, { senior: Player; score: number }>();
   Array.from(evidence.values()).filter((item) => item.type === "franchise_teammates" && item.count >= 8).forEach((item) => {
@@ -201,7 +435,9 @@ export function progressCareerRelationships(input: {
       && (state.activeSeasons[`player:${first.id}`] ?? 0) >= 1
       && (state.activeSeasons[`player:${second.id}`] ?? 0) >= 1
       && chance(`${season}:${item.a.id}:${item.b.id}:bond`) < 0.12) {
-      add("personal_bond", item.a, item.b, `${season}:bond`, "A close friendship formed during repeated seasons together in this career.", 2);
+      const club = Array.from(item.milestones.values()).sort((a, b) => (b.count ?? 0) - (a.count ?? 0))[0];
+      add("personal_bond", item.a, item.b, `${season}:bond`, "A close friendship formed during repeated seasons together in this career.", 2, club?.team,
+        club?.team ? `They became close friends after sharing the dressing room at ${club.team} in ${season}.` : undefined);
     }
     for (const [juniorId, seniorId] of [[item.a.id, item.b.id], [item.b.id, item.a.id]]) {
       const junior = players[juniorId], senior = players[seniorId];
@@ -228,77 +464,141 @@ export function progressCareerRelationships(input: {
     const key = `staff:${contract.staffSlug}`;
     activeSeasons[key] = Math.max((activeSeasons[key] ?? 0) + 1, season - Math.max(2027, contract.startSeason ?? season) + 1);
   });
-  const playerTeams = new Map<string, Map<string, number>>();
-  input.matches.forEach((match) => match.teams.forEach((team) => team.playerIds.forEach((id) => {
-    const teams = playerTeams.get(id) ?? new Map<string, number>();
-    teams.set(team.teamId, (teams.get(team.teamId) ?? 0) + 1);
-    playerTeams.set(id, teams);
-  })));
+  const employment = new Map<string, CareerStaffState["employmentHistory"]>();
+  for (const event of staff.employmentHistory) {
+    if (!event.teamId || event.nationalTeamId) continue;
+    const events = employment.get(event.staffId) ?? [];
+    events.push(event);
+    employment.set(event.staffId, events);
+  }
+  type StaffContract = CareerStaffState["contracts"][string];
+  type Spell = { teamId: string; start: string; end?: string; roles: string[] };
+  const spellsByStaff = new Map<string, Spell[]>();
+  for (const member of Object.values(staff.contracts)) {
+    const spells: Spell[] = [];
+    let open: Spell | undefined;
+    const events = (employment.get(member.staffId) ?? []).sort((a, b) => a.effectiveOn.localeCompare(b.effectiveOn));
+    let firstChange = true;
+    for (const event of events) {
+      if (!event.teamId) continue;
+      if (event.kind === "contract_renewed") continue;
+      if (open) open.end = event.effectiveOn;
+      if (firstChange && event.kind !== "appointed") {
+        spells.push({ teamId: event.teamId, start: "", end: event.effectiveOn, roles: event.previousRoles ?? event.roles });
+      }
+      firstChange = false;
+      open = event.kind === "appointed" || event.kind === "role_changed"
+        ? { teamId: event.teamId, start: event.effectiveOn, roles: event.roles }
+        : undefined;
+      if (open) spells.push(open);
+    }
+    if (member.status === "contracted" && member.teamId && open?.teamId !== member.teamId) {
+      const start = member.joinedOn?.match(/^\d{4}-\d{2}-\d{2}$/) ? member.joinedOn : `${member.startSeason ?? 2027}-01-01`;
+      spells.push({ teamId: member.teamId, start, roles: member.roles });
+    }
+    spellsByStaff.set(member.staffId, spells);
+  }
+  const rolesOn = (member: StaffContract, teamId: string, date?: string) => date
+    ? spellsByStaff.get(member.staffId)?.find(spell => spell.teamId === teamId && spell.start <= date && (!spell.end || date < spell.end))?.roles ?? []
+    : member.status === "contracted" && member.teamId === teamId ? member.roles : [];
+  const overlaps = (first: Spell, second: Spell) => first.teamId === second.teamId
+    && (!first.end || second.start < first.end) && (!second.end || first.start < second.end);
+  const overlapsThisSeason = (first: Spell, second: Spell) => overlaps(first, second)
+    && [first, second].every(spell => spell.start <= `${season}-12-31` && (!spell.end || spell.end > `${season}-01-01`));
+  const seasonMatches = input.matches.flatMap(match => match.teams.map(team => ({ match, team })));
   for (const [teamId, members] of Array.from(staffByTeam.entries())) {
     const head = members.find((member) => member.roles.includes("head_coach"));
-    const headPerson: RelationshipPerson | null = head ? { kind: "staff", id: head.staffSlug, name: head.fullName } : null;
-    if (head && headPerson) {
-      const mismatchCounts = new Map<string, number>();
-      input.matches.forEach((match) => match.teams.filter((team) => team.teamId === teamId).forEach((team) => team.roleMismatchIds?.forEach((id) => mismatchCounts.set(id, (mismatchCounts.get(id) ?? 0) + 1))));
-      Array.from(mismatchCounts.entries()).filter(([, count]) => count >= 5).forEach(([id]) => {
-        if (players[id] && chance(`${season}:${id}:${head.staffSlug}:friction`) < 0.35) add("tactical_friction", p(id)!, headPerson, `${season}:${teamId}:friction`, "Repeatedly played outside a preferred opening role under this coach.");
-      });
-      for (const [playerId, teams] of Array.from(playerTeams.entries())) {
-        const prospect = players[playerId];
-        const stats = input.seasonPlayerStats?.[playerId];
-        if ((teams.get(teamId) ?? 0) < 8 || !prospect || prospect.careerState?.origin !== "generated" || (prospect.careerState.generatedSeason ?? 0) < season - 2 || Math.max(prospect.currentBatting, prospect.currentBowling) > 80 || Math.max(prospect.potentialBatting, prospect.potentialBowling) < 84 || ((stats?.runs ?? 0) < 200 && (stats?.wickets ?? 0) < 8)) continue;
-        add("talent_champion", p(playerId)!, headPerson, `${season}:${teamId}:backed`, "The head coach's side gave this productive young prospect a regular role.", 2);
-      }
-    }
     for (const member of members) {
       const coach: RelationshipPerson = { kind: "staff", id: member.staffSlug, name: member.fullName };
-      const years = Math.max(1, season - Math.max(2027, member.startSeason ?? season) + 1);
+      const years = head ? Math.max(1, season - Math.max(2027, member.startSeason ?? season, head.startSeason ?? season) + 1) : 1;
       if (head && member !== head) {
         const leader: RelationshipPerson = { kind: "staff", id: head.staffSlug, name: head.fullName };
-        add("trusted_colleague", leader, coach, `${season}:${teamId}:staff`, "Worked together on the same coaching staff.", years);
-        const headAppointments = staff.employmentHistory.filter((event) => event.staffId === head.staffId && event.kind === "appointed");
-        const colleagueAppointments = staff.employmentHistory.filter((event) => event.staffId === member.staffId && event.kind === "appointed");
-        const sharedAppointments = colleagueAppointments.filter((event) => headAppointments.some((headEvent) => headEvent.teamId === event.teamId && headEvent.season <= event.season));
-        const sharedClubs = new Set(sharedAppointments.map((event) => event.teamId));
+        const headSpells = (spellsByStaff.get(head.staffId) ?? []).filter(spell => spell.roles.includes("head_coach"));
+        const colleagueSpells = spellsByStaff.get(member.staffId) ?? [];
+        if (!headSpells.some(first => colleagueSpells.some(second => first.teamId === teamId && overlapsThisSeason(first, second)))) continue;
+        add("trusted_colleague", leader, coach, `${season}:${teamId}:staff`, "Worked together on the same coaching staff.", years, teamId, `${head.fullName} was head coach of ${teamId} in ${season}, with ${member.fullName} on the coaching staff.`);
+        const sharedClubs = new Set(colleagueSpells.filter(spell => headSpells.some(headSpell => overlaps(headSpell, spell))).map(spell => spell.teamId));
         if (sharedClubs.size >= 2) {
-          add("inner_circle_assistant", leader, coach, `${season}:${teamId}:reunion`, "Reunited after appointments together at more than one club.", sharedClubs.size);
+          add("inner_circle_assistant", leader, coach, `${season}:${teamId}:reunion`, "Worked together at multiple clubs.", sharedClubs.size, teamId, `Their appointment history includes spells together at ${Array.from(sharedClubs).sort().join(", ")}. They were on the same staff at ${teamId} in ${season}.`);
         } else {
-          const renewalsTogether = staff.employmentHistory.filter((event) => event.staffId === member.staffId && event.kind === "contract_renewed" && event.teamId === teamId && event.season >= (head.startSeason ?? season)).length;
-          if (renewalsTogether >= 2) add("preferred_assistant", leader, coach, `${season}:${teamId}:renewal`, "Repeatedly retained in the head coach's staff structure.", renewalsTogether);
+          const renewalsTogether = staff.employmentHistory.filter((event) => event.staffId === member.staffId && event.kind === "contract_renewed" && event.teamId === teamId && event.season <= season && rolesOn(head, teamId, event.effectiveOn).includes("head_coach")).length;
+          if (renewalsTogether >= 2) add("preferred_assistant", leader, coach, `${season}:${teamId}:renewal`, "Repeatedly retained in the head coach's staff structure.", renewalsTogether, teamId, `By ${season}, ${member.fullName} had renewed ${renewalsTogether} times at ${teamId} during ${head.fullName}'s tenure as head coach.`);
         }
         if (head.coachingPhilosophy && member.coachingPhilosophy && head.coachingPhilosophy !== member.coachingPhilosophy && (input.teamRanks?.[teamId] ?? 0) >= 7 && years >= 2 && chance(`${season}:${head.staffSlug}:${member.staffSlug}:clash`) < 0.45) {
-          add("philosophical_clash", leader, coach, `${season}:${teamId}:clash`, "Different coaching philosophies came into conflict during a disappointing season.");
+          add("philosophical_clash", leader, coach, `${season}:${teamId}:clash`, "Used different coaching approaches during a disappointing season.", 1, teamId, `${head.fullName} and ${member.fullName} brought different coaching philosophies to ${teamId}, who finished ${input.teamRanks?.[teamId]} in the standings in ${season}.`);
         }
       }
       if (member.roles.includes("mentor") && member.experienceYears >= 12) {
         for (const colleague of members) {
           if (colleague === member || colleague.experienceYears > member.experienceYears - 8) continue;
-          add("mentor_coach", coach, { kind: "staff", id: colleague.staffSlug, name: colleague.fullName }, `${season}:${teamId}:mentor-coach`, "An experienced staff mentor worked alongside a developing coach.");
-        }
-      }
-      if (!member.roles.some((role) => /batting_coach|pace_bowling_coach|spin_bowling_coach/.test(role))) continue;
-      for (const [playerId, teams] of Array.from(playerTeams.entries())) {
-        if ((teams.get(teamId) ?? 0) < 8 || !players[playerId]) continue;
-        const family = roleFamily(players[playerId]);
-        const suitable = member.roles.includes("batting_coach") && ["bat", "keeper", "allrounder"].includes(family)
-          || member.roles.includes("pace_bowling_coach") && family === "pace"
-          || member.roles.includes("spin_bowling_coach") && family === "spin";
-        if (!suitable) continue;
-        add("coached", p(playerId)!, coach, `${season}:${teamId}:coached`, "Worked with a relevant specialist coach during the season.", 2);
-        const developed = input.developedPlayers?.[playerId];
-        const relevantGain = developed && (member.roles.includes("batting_coach")
-          ? developed.currentBatting - players[playerId].currentBatting
-          : developed.currentBowling - players[playerId].currentBowling);
-        if (relevantGain !== undefined && relevantGain >= 2) {
-          add("specialist_tutelage", p(playerId)!, coach, `${season}:${teamId}:specialist`, "Improved the relevant skill while working with this specialist coach.", 2);
+          const mentorSpells = spellsByStaff.get(member.staffId) ?? [];
+          const colleagueSpells = spellsByStaff.get(colleague.staffId) ?? [];
+          if (!mentorSpells.some(first => first.teamId === teamId && first.roles.includes("mentor")
+            && colleagueSpells.some(second => overlapsThisSeason(first, second)))) continue;
+          add("mentor_coach", coach, { kind: "staff", id: colleague.staffSlug, name: colleague.fullName }, `${season}:${teamId}:mentor-coach`, "An experienced staff mentor worked alongside a developing coach.", 1, teamId,
+            `${member.fullName} was a mentor on the ${teamId} coaching staff in ${season}, alongside ${colleague.fullName}.`);
         }
       }
     }
   }
-  for (const match of input.matches) for (const team of match.teams) {
-    const captain = team.captainId && p(team.captainId);
-    const head = staffByTeam.get(team.teamId)?.find((member) => member.roles.includes("head_coach"));
-    if (captain && head) add("captain_coach_synergy", captain, { kind: "staff", id: head.staffSlug, name: head.fullName }, match.id, "Captained matches under this head coach.");
+  for (const member of Object.values(staff.contracts)) {
+    const coach: RelationshipPerson = { kind: "staff", id: member.staffSlug, name: member.fullName };
+    const clubs = new Set((spellsByStaff.get(member.staffId) ?? []).map(spell => spell.teamId));
+    for (const teamId of clubs) {
+      const headMatches: typeof seasonMatches = [];
+      const headAppearances = new Map<string, number>();
+      const specialistAppearances = new Map<string, number>();
+      for (const entry of seasonMatches) {
+        const { match, team } = entry;
+        if (team.teamId !== teamId) continue;
+        const roles = rolesOn(member, teamId, match.date);
+        if (roles.includes("head_coach")) {
+          headMatches.push(entry);
+          const captain = team.captainId && p(team.captainId);
+          if (captain) add("captain_coach_synergy", captain, coach, match.id, "Captained matches under this head coach.", 1, teamId);
+        }
+        for (const playerId of new Set(team.playerIds)) {
+          const player = players[playerId];
+          if (!player) continue;
+          if (roles.includes("head_coach")) headAppearances.set(playerId, (headAppearances.get(playerId) ?? 0) + 1);
+          const family = roleFamily(player);
+          const specialist = family === "pace" ? "pace_bowling_coach" : family === "spin" ? "spin_bowling_coach" : "batting_coach";
+          if (roles.includes(specialist)) specialistAppearances.set(playerId, (specialistAppearances.get(playerId) ?? 0) + 1);
+        }
+      }
+      const head = member;
+      const headPerson = coach;
+      if (headMatches.length) {
+        const mismatchCounts = new Map<string, number>();
+        headMatches.forEach(({ team }) => team.roleMismatchIds?.forEach(id => mismatchCounts.set(id, (mismatchCounts.get(id) ?? 0) + 1)));
+        Array.from(mismatchCounts.entries()).filter(([, count]) => count >= 5).forEach(([id, count]) => {
+          if (players[id] && chance(`${season}:${id}:${head.staffSlug}:friction`) < 0.35) add("tactical_friction", p(id)!, headPerson, `${season}:${teamId}:friction`, "Repeatedly played outside a preferred opening role under this coach.", 1, teamId, `${players[id].name} batted at No. 4 or lower in ${count} matches for ${teamId} in ${season}, despite preferring to open.`);
+        });
+        for (const [playerId, appearances] of headAppearances) {
+          const prospect = players[playerId];
+          const stats = input.seasonPlayerStats?.[playerId];
+          if (appearances < 8 || !prospect || prospect.careerState?.origin !== "generated" || (prospect.careerState.generatedSeason ?? 0) < season - 2 || Math.max(prospect.currentBatting, prospect.currentBowling) > 80 || Math.max(prospect.potentialBatting, prospect.potentialBowling) < 84 || ((stats?.runs ?? 0) < 200 && (stats?.wickets ?? 0) < 8)) continue;
+          add("talent_champion", p(playerId)!, headPerson, `${season}:${teamId}:backed`, "The head coach's side gave this productive young prospect a regular role.", 2, teamId, `${prospect.name} played ${appearances} matches for ${teamId} under ${head.fullName} in ${season}.`);
+        }
+      }
+
+      for (const [playerId, appearances] of specialistAppearances) {
+        if (appearances < 8 || !players[playerId]) continue;
+        const family = roleFamily(players[playerId]);
+        const batting = ["bat", "keeper", "allrounder"].includes(family);
+        const pace = family === "pace";
+
+        add("coached", p(playerId)!, coach, `${season}:${teamId}:coached`, "Worked with a relevant specialist coach during the season.", 2, teamId, `${players[playerId].name} played ${appearances} matches for ${teamId} in ${season}, with ${member.fullName} on staff as a specialist coach.`);
+        const developed = input.developedPlayers?.[playerId];
+        const skill = batting ? "batting" : pace ? "pace bowling" : "spin bowling";
+        const rating = batting ? "currentBatting" : "currentBowling";
+        const before = players[playerId][rating];
+        const after = developed?.[rating];
+        if (after !== undefined && after - before >= 2) {
+          add("specialist_tutelage", p(playerId)!, coach, `${season}:${teamId}:specialist`, "Improved the relevant skill during a season with this specialist coach.", 2, teamId, `${players[playerId].name}'s ${skill} rating rose from ${before} to ${after} in ${season} and shared ${appearances} matches with ${member.fullName} at ${teamId}.`);
+        }
+      }
+    }
   }
   for (const profile of Object.values(staff.generatedProfiles)) {
     if (profile.converted_in_season !== season) continue;
@@ -309,7 +609,12 @@ export function progressCareerRelationships(input: {
     for (const teammate of Object.values(players)) {
       if (teammate.id === source.id) continue;
       const shared = teammate.iplHistory.filter((entry) => sourceTeams.has(`${entry.season}:${entry.teamId}`));
-      if (shared.length >= 2) add("former_teammates", { kind: "player", id: teammate.id, name: teammate.name }, coach, `${season}:former:${teammate.id}:${profile.id}`, "Previously played together before one became a coach.", shared.length);
+      if (shared.length >= 2) {
+        const spells = Array.from(new Set(shared.map((entry) => entry.teamId))).join(", ");
+        const period = matchPeriod(shared.map(entry => Number(entry.season)));
+        add("former_teammates", { kind: "player", id: teammate.id, name: teammate.name }, coach, `${season}:former:${teammate.id}:${profile.id}`, "Shared an IPL squad before one became a coach.", shared.length, undefined,
+          `They were on the same squad at ${spells} ${period} before ${coach.name} became a coach in ${season}.`);
+      }
     }
   }
   const createdThisSeason = new Map<string, number>();
@@ -321,16 +626,59 @@ export function progressCareerRelationships(input: {
     if (!existing) {
       const accumulated = (pending[id] ?? 0) + item.count;
       pending[id] = accumulated;
+      if (item.milestones.size) pendingMilestones[id] = mergeMilestones(pendingMilestones[id], Array.from(item.milestones.values()), matchTotalTypes.has(item.type));
       const members = [personKey(item.a), personKey(item.b)];
       if (members.some((key) => (createdThisSeason.get(key) ?? 0) >= 1)) continue;
       const atCap = members.some((key) => Object.values(records).filter((record) => record.status === "active" && record.type !== "idol" && (personKey(record.subject) === key || personKey(record.partner) === key)).length >= relationshipSoftCap(activeSeasons[key] ?? 1));
       if (accumulated < minimum * (atCap ? 1.5 : 1)) continue;
-      records[id] = { id, type: item.type, subject: item.a, partner: item.b, rating: Math.min(50, 35 + Math.floor(item.score / 4)), source: "career", reason: item.reason, status: "active", createdSeason: season, lastActiveSeason: season, exposure: accumulated };
+      records[id] = withMilestones({ id, type: item.type, subject: item.a, partner: item.b, rating: Math.min(50, 35 + Math.floor(item.score / 4)), source: "career", reason: item.reason, status: "active", createdSeason: season, lastActiveSeason: season, exposure: accumulated }, pendingMilestones[id] ?? []);
       delete pending[id];
+      delete pendingMilestones[id];
       members.forEach((key) => createdThisSeason.set(key, (createdThisSeason.get(key) ?? 0) + 1));
     } else if (existing.type !== "idol" && existing.type !== "domestic_roots") {
-      const gain = Math.min(12, Math.max(1, Math.floor(item.score / 3))) * (1 - existing.rating / 130);
-      records[id] = { ...grow(existing, gain, season, seasonGains), status: "active", lastActiveSeason: season, exposure: existing.exposure + item.count, reason: item.reason };
+      const gain = Math.min(12, 2 + item.score / 2) * Math.max(0.4, 1 - existing.rating / 180);
+      const milestones = Array.from(item.milestones.values());
+      if (!existing.milestones?.length && milestones.some((entry) => entry.team) && continuedPlayingRelationships.has(existing.type)) {
+        const shared = sharedSeasonClub(existing, players);
+        if (shared) milestones.push({ season: existing.lastActiveSeason, team: shared.teamId, detail: `Both appeared for ${shared.teamId} in ${shared.season}.` });
+      }
+      records[id] = withMilestones({ ...grow(existing, gain, season, seasonGains), status: "active", lastActiveSeason: season, exposure: existing.exposure + item.count }, milestones);
+    }
+  }
+  const convertedByPlayer = new Map(Object.values(staff.generatedProfiles).map((profile) => [profile.source_player_id, profile]));
+  const continuedLinks = new Set<string>();
+  const playingBonds = Object.values(records).filter((record) => continuedPlayingRelationships.has(record.type))
+    .sort((a, b) => b.rating - a.rating || Number(Boolean(b.milestones?.length)) - Number(Boolean(a.milestones?.length)));
+  for (const bond of playingBonds) {
+    for (const [formerPlayer, teammate] of [[bond.subject, bond.partner], [bond.partner, bond.subject]]) {
+      if (formerPlayer.kind !== "player" || teammate.kind !== "player" || !(input.developedPlayers ?? players)[teammate.id]) continue;
+      const profile = convertedByPlayer.get(formerPlayer.id);
+      if (!profile) continue;
+      const coach: RelationshipPerson = { kind: "staff", id: profile.slug, name: profile.full_name };
+      const id = relationshipId("former_teammates", teammate, coach);
+      if (continuedLinks.has(id)) continue;
+      continuedLinks.add(id);
+      const prior = records[id];
+      if (prior?.source === "documented") continue;
+      const playingHistory = prior?.playingHistory ?? `${describeCareerRelationship({ ...bond, status: "active" }, players)} ${coach.name} became a coach in ${profile.converted_in_season}.`;
+      const link: CareerRelationship = {
+        ...prior, id, type: "former_teammates", subject: teammate, partner: coach, source: "career",
+        rating: prior?.playingHistory ? prior.rating : Math.max(prior?.rating ?? 0, bond.rating),
+        status: prior?.status ?? "historical", createdSeason: prior?.createdSeason ?? season,
+        lastActiveSeason: prior?.lastActiveSeason ?? bond.lastActiveSeason, exposure: prior?.exposure ?? bond.exposure,
+        reason: playingHistory, playingHistory, formerPlayerId: formerPlayer.id,
+      };
+      records[id] = link;
+      const contract = staff.contracts[profile.id];
+      const team = contract?.status === "contracted" && (contract.startSeason ?? season) <= season ? contract.teamId : null;
+      const matches = team && contract ? seasonMatches.filter(({ match, team: side }) => side.teamId === team && side.playerIds.includes(teammate.id) && rolesOn(contract, team, match.date).length > 0).length : 0;
+      if (team && matches > 0) {
+        const detail = `${teammate.name} played ${matches} IPL ${matches === 1 ? "match" : "matches"} for ${team} in ${season} with former teammate ${coach.name} on the coaching staff.`;
+        records[id] = withMilestones({
+          ...grow(link, Math.min(6, matches), season, seasonGains),
+          status: "active", lastActiveSeason: season, exposure: link.exposure + matches,
+        }, [{ season, team, count: matches, detail }]);
+      }
     }
   }
   for (const [id, record] of Object.entries(records)) {
@@ -341,8 +689,13 @@ export function progressCareerRelationships(input: {
     }
   }
   const seasonalTypes = new Set(["franchise_teammates", "opening_partners", "pace_tandem", "spin_twins", "on_field_rivalry", "coached", "specialist_tutelage", "captain_coach_synergy", "trusted_colleague", "mentor_coach", "mentor_protege", "domestic_roots", "former_teammates", "preferred_assistant", "inner_circle_assistant", "personal_bond", "tactical_friction", "philosophical_clash", "talent_champion"]);
-  Object.keys(pending).forEach((id) => { if (seasonalTypes.has(id.split(":")[0]) && !evidence.has(id)) delete pending[id]; });
-  return { ...state, records, activeSeasons, pending, seasonGains, processedEvents, processedSeasons: [...state.processedSeasons, season] };
+  Object.keys(pending).forEach((id) => {
+    if (seasonalTypes.has(id.split(":")[0]) && !evidence.has(id)) {
+      delete pending[id];
+      delete pendingMilestones[id];
+    }
+  });
+  return { ...state, records, activeSeasons, pending, pendingMilestones, seasonGains, processedEvents, processedSeasons: [...state.processedSeasons, season] };
 }
 
 /** Explicit logged events cover relationship types that cannot be inferred from a scorecard. */
@@ -373,35 +726,42 @@ export function applyCareerRelationshipEvent(state: CareerRelationshipState, eve
   const rating = grown?.rating ?? Math.min(50, Math.max(35, event.strength ?? 40));
   return { ...state, pending, seasonGains, processedEvents: [...state.processedEvents, event.id], records: {
     ...state.records,
-    [id]: prior ? { ...prior, rating, reason: event.reason, status: "active", lastActiveSeason: event.season, exposure: prior.exposure + 1 }
+    [id]: withMilestones(prior ? { ...prior, rating, status: "active", lastActiveSeason: event.season, exposure: prior.exposure + 1 }
       : { id, type: event.type, subject: event.subject, partner: event.partner, rating, source: "career", reason: event.reason, status: "active", createdSeason: event.season, lastActiveSeason: event.season, exposure: 1 },
+      [{ season: event.season, team: event.team, detail: event.reason }]),
   } };
 }
 
 export function progressInternationalRelationships(input: {
   state: CareerRelationshipState;
-  fixtures: Array<{ id: string; played: boolean; xiA?: string[]; xiB?: string[] }>;
+  fixtures: Array<{ id: string; played: boolean; xiA?: string[]; xiB?: string[]; teamA?: string; teamB?: string; date?: string }>;
   players: Record<string, Player>;
   staff: CareerStaffState;
   season: number;
+  teamName?: (id: string) => string;
 }): CareerRelationshipState {
   const unseen = input.fixtures.filter((fixture) => fixture.played && !input.state.processedEvents.includes(`international:${fixture.id}`));
   if (unseen.length === 0) return input.state;
   const records = { ...documentedRelationships(input.players, input.staff), ...input.state.records };
   const pending = { ...(input.state.pending ?? {}) };
+  const pendingMilestones = { ...input.state.pendingMilestones };
   const seasonGains = { ...(input.state.seasonGains ?? {}) };
   const activeSeasons = { ...input.state.activeSeasons };
   const processedEvents = [...input.state.processedEvents];
-  const exposure = new Map<string, { a: RelationshipPerson; b: RelationshipPerson; count: number }>();
+  const exposure = new Map<string, { a: RelationshipPerson; b: RelationshipPerson; count: number; milestones: Map<string, RelationshipMilestone> }>();
   for (const fixture of unseen) {
     processedEvents.push(`international:${fixture.id}`);
-    for (const xi of [fixture.xiA, fixture.xiB]) {
+    for (const [xi, teamId] of [[fixture.xiA, fixture.teamA], [fixture.xiB, fixture.teamB]] as const) {
       if (!xi) continue;
+      const season = Number(fixture.date?.slice(0, 4)) || input.season;
+      const team = teamId ? input.teamName?.(teamId) ?? teamId : undefined;
+      const key = `${season}:${team ?? ""}`;
       pairwise(xi.filter((id) => Boolean(input.players[id])), (left, right) => {
         const a: RelationshipPerson = { kind: "player", id: left, name: input.players[left].name };
         const b: RelationshipPerson = { kind: "player", id: right, name: input.players[right].name };
         const id = relationshipId("national_teammates", a, b);
-        const item = exposure.get(id) ?? { a, b, count: 0 };
+        const item = exposure.get(id) ?? { a, b, count: 0, milestones: new Map<string, RelationshipMilestone>() };
+        item.milestones.set(key, { season, team, count: (item.milestones.get(key)?.count ?? 0) + 1 });
         item.count += 1;
         exposure.set(id, item);
       });
@@ -418,17 +778,19 @@ export function progressInternationalRelationships(input: {
   for (const [id, item] of Array.from(exposure.entries()).sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))) {
     const prior = records[id];
     if (prior) {
-      if (prior.type !== "idol") records[id] = { ...grow(prior, item.count * 2, input.season, seasonGains), status: "active", lastActiveSeason: input.season, exposure: prior.exposure + item.count, reason: "Played international matches together." };
+      if (prior.type !== "idol") records[id] = withMilestones({ ...grow(prior, item.count * 2, input.season, seasonGains), status: "active", lastActiveSeason: input.season, exposure: prior.exposure + item.count }, Array.from(item.milestones.values()));
       continue;
     }
     pending[id] = (pending[id] ?? 0) + item.count;
+    pendingMilestones[id] = mergeMilestones(pendingMilestones[id], Array.from(item.milestones.values()));
     const members = [personKey(item.a), personKey(item.b)];
     if (members.some((key) => (newBonds.get(key) ?? 0) >= 1)) continue;
     const atCap = members.some((key) => Object.values(records).filter((record) => record.status === "active" && record.type !== "idol" && (personKey(record.subject) === key || personKey(record.partner) === key)).length >= relationshipSoftCap(activeSeasons[key] ?? 1));
     if (pending[id] < 5 * (atCap ? 1.5 : 1)) continue;
-    records[id] = { id, type: "national_teammates", subject: item.a, partner: item.b, rating: 38, source: "career", reason: "Played international matches together.", status: "active", createdSeason: input.season, lastActiveSeason: input.season, exposure: pending[id] };
+    records[id] = withMilestones({ id, type: "national_teammates", subject: item.a, partner: item.b, rating: 38, source: "career", reason: "Played international matches together.", status: "active", createdSeason: input.season, lastActiveSeason: input.season, exposure: pending[id] }, pendingMilestones[id]);
     delete pending[id];
+    delete pendingMilestones[id];
     members.forEach((key) => newBonds.set(key, (newBonds.get(key) ?? 0) + 1));
   }
-  return { ...input.state, records, pending, seasonGains, activeSeasons, processedEvents };
+  return { ...input.state, records, pending, pendingMilestones, seasonGains, activeSeasons, processedEvents };
 }

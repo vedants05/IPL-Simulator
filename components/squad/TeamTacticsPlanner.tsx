@@ -7,6 +7,8 @@ import { useMemo, useState } from "react";
 import { ArrowRight, CheckCircle2, SlidersHorizontal, Sparkles, Target, TriangleAlert } from "lucide-react";
 
 import type { Player } from "@/lib/types";
+import { isIplMatchUnavailable } from "@/lib/logic/matchAvailability";
+import { MatchAvailabilityMarker } from "@/components/shared/MatchAvailabilityMarker";
 
 import { getPlayableBowlingOptions, getPlayerPhaseRating, projectBatFirstImpact } from "@/lib/logic/matchSimulation";
 
@@ -88,6 +90,9 @@ export default function TeamTacticsPlanner(props: Props) {
   const [oppositionTeamId, setOppositionTeamId] = useState("");
   const leagueTeams = useGameStore(state => state.teams);
   const userTeamId = useGameStore(state => state.userTeamId);
+  const availabilityPeriods = useGameStore(state => state.availabilityPeriods);
+  const availabilitySeason = useGameStore(state => state.currentSeason);
+  const availabilityDate = useGameStore(state => state.currentDate);
   const oppositionTeams = Object.values(leagueTeams)
     .filter(team => team.id !== userTeamId)
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -102,7 +107,9 @@ export default function TeamTacticsPlanner(props: Props) {
 
   const subs = scenario === "battingFirst" ? props.battingFirstImpactSubs : props.bowlingFirstImpactSubs;
 
-  const playerList = Array.from(new Set([...xi, ...subs])).map(id => players[id]).filter((p): p is Player => Boolean(p));
+  const playerList = Array.from(new Set([...xi, ...subs]))
+    .filter(id => !isIplMatchUnavailable(id, availabilitySeason, availabilityDate, availabilityPeriods))
+    .map(id => players[id]).filter((p): p is Player => Boolean(p));
 
   const chaseOrder = [...xi];
   const maxOverseas = useGameStore(state => state.worldRules.maxOverseasInXI);
@@ -147,7 +154,7 @@ export default function TeamTacticsPlanner(props: Props) {
       }, players)
     : null;
   const attackIds = [...xi.filter(id => id !== impact?.outgoing.id), ...(impact ? [impact.incoming.id] : [])];
-  const attack = getPlayableBowlingOptions(attackIds.map(id => players[id]).filter((p): p is Player => Boolean(p)));
+  const attack = getPlayableBowlingOptions(playerList.filter(player => attackIds.includes(player.id)));
   const warnings = bowlingPlanWarnings(plan, bowlers.map(p => p.id));
   if (suggestionIncomplete) warnings.push("Some overs remain automatic. Review fixed assignments and available bowlers.");
   if (plan.overs.some(slot => slot?.mode === "fixed" && !attack.some(p => p.id === slot.playerId))) {
@@ -232,9 +239,9 @@ export default function TeamTacticsPlanner(props: Props) {
 
     <div className={tab === "bowling" ? "bowling-plan-layout grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 xl:grid-cols-[minmax(0,1fr)_245px]" : `${tab === "opposition" ? "opposition-tactics-content " : ""}min-h-0 flex-1 overflow-y-auto p-3`}>
 
-      <main className={`flex min-w-0 flex-col gap-3 ${tab === "batting" ? "min-h-full" : tab === "opposition" ? "h-full min-h-0" : ""}`}>
+      <main className={`flex min-w-0 flex-col gap-3 ${tab === "batting" ? "min-h-full" : tab === "opposition" || tab === "oppositionTactics" ? "h-full min-h-0" : ""}`}>
 
-        {tab === "oppositionTactics" && developerToolsEnabled && <DeveloperOppositionTactics teams={oppositionTeams} players={players} scenario={scenario} getPlans={props.getOppositionPlans} onOpenPlayer={onOpenPlayer} />}
+        {tab === "oppositionTactics" && developerToolsEnabled && <DeveloperOppositionTactics teams={oppositionTeams} players={players} scenario={scenario === "battingFirst" ? "bowlingFirst" : "battingFirst"} getPlans={props.getOppositionPlans} onOpenPlayer={onOpenPlayer} />}
 
         {tab === "bowling" && <>
 
@@ -268,7 +275,7 @@ export default function TeamTacticsPlanner(props: Props) {
                     player.id === impact?.incoming.id
                       ? <small className="ml-1 rounded bg-sky-500/20 px-1 text-sky-400" title="Projected to bowl after the Bat First substitution">SELECTED</small>
                       : <small className="ml-1 text-accent">IMPACT</small>
-                  )}</div><div className="shrink-0 whitespace-nowrap font-space-mono text-[10px] text-text-secondary">{player.currentBowling}</div></div></div>
+                  )}<div><MatchAvailabilityMarker playerId={player.id} season={availabilitySeason} date={availabilityDate} /></div></div><div className="shrink-0 whitespace-nowrap font-space-mono text-[10px] text-text-secondary">{player.currentBowling}</div></div></div>
 
                   {plan.overs.map((slot, i) => {
 

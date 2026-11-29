@@ -1,4 +1,5 @@
 "use client";
+import { MatchAvailabilityMarker } from "@/components/shared/MatchAvailabilityMarker";
 import { useState, useEffect } from "react";
 import { useGameStore } from "@/lib/store/gameStore";
 import {
@@ -90,6 +91,7 @@ function MegaRetentionPhase() {
           {squadPlayers.map((player) => {
             const retainedIdx = retainedIds.indexOf(player.id);
             const isRetained = retainedIdx !== -1;
+            const tradeCommitment = player.megaTradeRetentionSeason === currentSeason && player.lastTradedToTeamId === userTeamId;
             const slot = isRetained ? retainedIdx + 1 : null;
             const cost = getPlayerRetentionCost(player.id, retainedIds, players);
 
@@ -119,7 +121,7 @@ function MegaRetentionPhase() {
                     </div>
                   )}
                   <div>
-                    <div className="font-barlow font-semibold text-[14px] text-text-primary">{player.name}</div>
+                    <div className="flex flex-wrap items-center gap-1 font-barlow font-semibold text-[14px] text-text-primary">{player.name}<MatchAvailabilityMarker playerId={player.id} season={currentSeason} auction /></div>
                     <div className="font-space-mono text-[9px] tracking-wider text-text-secondary mt-0.5">
                       {player.role.toUpperCase()} · {player.isCapped ? "CAPPED" : "UNCAPPED"} · AGE {player.age}
                       {player.nationality === "Overseas" && " · OVERSEAS"}
@@ -141,9 +143,11 @@ function MegaRetentionPhase() {
                   {isRetained ? (
                     <button
                       onClick={() => releaseRetention(player.id)}
-                      className="font-space-mono font-bold text-[10px] tracking-wider text-danger border border-danger px-3 py-1.5 rounded-[3px] hover:bg-danger hover:text-white transition-colors"
+                      disabled={tradeCommitment}
+                      title={tradeCommitment ? "This superstar must be retained as part of their pre-auction trade." : undefined}
+                      className="font-space-mono font-bold text-[10px] tracking-wider text-danger border border-danger px-3 py-1.5 rounded-[3px] hover:bg-danger hover:text-white transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                     >
-                      RELEASE
+                      {tradeCommitment ? "TRADE COMMITMENT" : "RELEASE"}
                     </button>
                   ) : (
                     <button

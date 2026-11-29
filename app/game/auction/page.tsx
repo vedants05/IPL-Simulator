@@ -1,4 +1,6 @@
 "use client";
+import { isIplAuctionWithdrawn } from "@/lib/logic/matchAvailability";
+
 import { useState, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useGameStore, getActiveSeasonYear } from "@/lib/store/gameStore";
@@ -29,7 +31,7 @@ import {
 } from "@/lib/config/featureFlags";
 import { AcceleratedNominationsScreen, AcceleratedPlanningResultsScreen } from "@/components/auction/AcceleratedPlanning";
 
-type PopupTab = "sold" | "unsold" | "left" | null;
+type PopupTab = "sold" | "unsold" | "left" | "unavailable" | null;
 
 export default function AuctionPage() {
   const router = useRouter();
@@ -40,6 +42,12 @@ export default function AuctionPage() {
     auctionTargets: state.auctionTargets,
     acceleratedPlanningState: state.acceleratedPlanningState,
   })));
+  const players = useGameStore(state => state.players);
+  const availabilityPeriods = useGameStore(state => state.availabilityPeriods);
+  const unavailablePlayerIds = Array.from(new Set(availabilityPeriods
+    .filter(period => period.season === auction?.season && players[period.playerId]
+      && isIplAuctionWithdrawn(period.playerId, period.season, availabilityPeriods))
+    .map(period => period.playerId)));
   const startAuction = useGameStore((s) => s.startAuction);
   const [activePopup, setActivePopup] = useState<PopupTab>(null);
   const [showTargetNotice, setShowTargetNotice] = useState(false);
@@ -192,6 +200,13 @@ export default function AuctionPage() {
 
         <div className="flex gap-[6px]" data-tour="auction-player-counts">
           <button
+            type="button"
+            onClick={() => togglePlayerPopup("unavailable")}
+            className="flex items-center justify-center rounded-[5px] border-[1.5px] border-warning bg-warning/15 px-[11px] py-[7px] font-space-mono text-[10px] font-bold uppercase tracking-wider text-text-primary transition-all hover:bg-warning/25"
+          >
+            Unavailable {unavailablePlayerIds.length}
+          </button>
+          <button
             onClick={() => togglePlayerPopup("sold")}
             className="px-[11px] py-[7px] hover:brightness-95 transition-all flex items-center justify-center rounded-[5px]"
             style={{
@@ -322,7 +337,7 @@ export default function AuctionPage() {
 
       {/* Player list popup */}
       {activePopup && (
-        <PlayerListPopup type={activePopup} onClose={closePlayerPopup} />
+        <PlayerListPopup type={activePopup} onClose={closePlayerPopup} unavailablePlayerIds={unavailablePlayerIds} />
       )}
 
       {/* Accelerated Planning Overlays */}

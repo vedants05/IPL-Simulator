@@ -182,6 +182,7 @@ const players: Record<string, Player> = Object.fromEntries(["A", "B"].flatMap(te
   const id = `${team}-${i}`;
   return [id, {id, name: id, role: i < 6 ? "Batsman" : "Pace Bowler", nationality: "Indian", currentBatting: i < 6 ? 85 : 35, currentBowling: i < 6 ? 0 : 80, potentialBatting: 85, potentialBowling: 80, reputation: 5, battingAggression: 65, bowlingEconomyControl: 70} as Player];
 })));
+for (const side of ["A", "B"]) for (const index of [5, 6, 7]) players[`${side}-${index}`].canFloat = true;
 const team = (id: string) => ({id, name: id, squad: Object.keys(players).filter(key => key.startsWith(id))} as Team);
 function instructions(id: string, offset: number): TacticalMatchPlan {
   const result = emptyTacticalMatchPlan();
@@ -224,6 +225,24 @@ const baseline = simulateInstantMatch(input);
   }
 }
 const userBowlingInnings = baseline.innings[0].battingTeamId === "A" ? 2 : 1;
+{
+  const typedPlayers = Object.fromEntries(Object.entries(players).map(([id, player]) => [id,
+    id.endsWith("-5") ? { ...player, currentBatting: 99, deathBatting: 99, battingAggression: 99, isFinisher: true } : player]));
+  const typedPlans = (id: string) => {
+    const result = plans(id);
+    for (const scenario of ["battingFirst", "bowlingFirst"] as const) {
+      result.tactics.matchPlans![scenario] = { ...result.tactics.matchPlans![scenario]!, floater: null,
+        floaters: [{ playerId: `${id}-5`, kind: "finisher", earliestPosition: 3, latestPosition: 5,
+          fromOver: 1, trigger: "over", requiredRate: 10 }] };
+    }
+    return result;
+  };
+  const typed = simulateInstantMatch({ ...input, players: typedPlayers, teamAPlans: typedPlans("A"), teamBPlans: typedPlans("B") });
+  for (const innings of typed.innings) {
+    assert.equal(innings.batting.filter(row => !row.didNotBat)[2]?.id, `${innings.battingTeamId}-5`, "Typed finisher promotion reaches the actual match engine");
+    assert.ok(JSON.stringify(innings.oversDetail).includes("to finish aggressively"), "Promotion commentary explains the purpose");
+  }
+}
 const userBattingInnings = 3 - userBowlingInnings;
 const decisions = {tossDecision: baseline.tossDecision, tossResultAcknowledged: true, deliveryControls: {}, bowlerByOver: {[`${userBowlingInnings}-1`]: "A-10"}, batterByWicket: {[`${userBattingInnings}-1`]: "A-4"}};
 const live = simulatePlayableMatch(input, "A", decisions, 10000);
@@ -348,6 +367,176 @@ const openingPlan = suggestBowlingOvers(openingAttack, emptyTacticalMatchPlan().
 assert.equal(openingPlan[0]?.playerId, "1");
 assert.equal(openingPlan[2]?.playerId, "1");
 
+const newBallAttack: Player[] = attack.map((bowler, index) => ({
+  ...bowler,
+  role: index < 2 ? "Pace Bowler" : "Spin Bowler",
+  currentBowling: index < 2 ? 76 - index : 91 - index,
+  powerplayBowling: index < 2 ? 54 : 86,
+  middleOversBowling: index < 2 ? 50 : 65,
+  deathBowling: index < 2 ? 70 : 64,
+  bowlingEconomyControl: 70,
+}));
+for (const autocomplete of [false, true]) {
+  const start = emptyTacticalMatchPlan().overs;
+  if (autocomplete) start[15] = { playerId: "3", mode: "preferred" };
+  const newBallPlan = suggestBowlingOvers(newBallAttack, start, "balanced", autocomplete);
+  assert.deepEqual(new Set(newBallPlan.slice(0, 2).map(slot => slot?.playerId)), new Set(["0", "1"]));
+  assert.deepEqual(newBallPlan.slice(0, 2).map(slot => slot?.playerId), newBallPlan.slice(2, 4).map(slot => slot?.playerId));
+  assert.ok(newBallPlan.slice(0, 4).every(slot => slot?.mode === "fixed"));
+  assert.ok(newBallPlan.slice(4, 6).every(slot => slot?.mode === "preferred"));
+}
+{
+  const overrideInput = { ...input, players: { ...players }, teamAPlans: plans("A"), teamBPlans: plans("B") };
+  for (const fielding of [overrideInput.teamAPlans, overrideInput.teamBPlans]) {
+    const opponent = fielding.teamId === "A" ? "B" : "A";
+    const spinnerId = `${fielding.teamId}-8`;
+    overrideInput.players[spinnerId] = { ...players[spinnerId], role: "Spin Bowler" };
+    const firstFour = [6, 7, 6, 7].map(index => ({ playerId: `${fielding.teamId}-${index}`, mode: "fixed" as const, suggested: true as const }));
+    for (const scenario of ["battingFirst", "bowlingFirst"] as const) {
+      fielding.tactics.matchPlans![scenario] = { ...emptyTacticalMatchPlan(), overs: [...firstFour, ...Array(16).fill(null)] };
+    }
+    const changes = { batting: {}, bowling: { 0: { playerId: spinnerId, mode: "fixed" as const } } };
+    fielding.tactics.opponentPlanChanges = { [opponent]: { battingFirst: changes, bowlingFirst: changes } };
+  }
+  for (const innings of simulateInstantMatch(overrideInput).innings) {
+    const fielding = innings.battingTeamId === "A" ? "B" : "A";
+    assert.deepEqual(innings.oversDetail.slice(0, 4).map(over => over.bowlerId), [8, 7, 6, 7].map(index => `${fielding}-${index}`),
+      "An opponent-specific spin over takes priority over the default pace opener");
+  }
+}
+
+const mixedAbilityAttack = [
+  [80, 65, 48, 48], [68, 90, 40, 40], [83, 48, 70, 47],
+  [82, 48, 72, 48], [81, 42, 45, 74], [80, 44, 46, 76],
+].map(([currentBowling, powerplayBowling, middleOversBowling, deathBowling], i) => ({
+  ...attack[i], currentBowling, powerplayBowling, middleOversBowling, deathBowling, bowlingEconomyControl: 70,
+}));
+const mixedPowerplay = suggestBowlingOvers(mixedAbilityAttack, emptyTacticalMatchPlan().overs, "balanced").slice(0, 6);
+assert.ok(mixedPowerplay.filter(slot => slot?.playerId === "0").length >= mixedPowerplay.filter(slot => slot?.playerId === "1").length,
+  "The lower-rated specialist does not get more powerplay work than the stronger bowler; paired opening spells can be equal");
+const openFirstOver = [null, "2", "3", "0", "4", "1", "5", "2", "3", "4", "5", "0", "2", "3", "4", "5", "1", "2", "3", "4"]
+  .map(playerId => playerId === null ? null : { playerId, mode: "preferred" as const });
+const completedFirstOver = suggestBowlingOvers(mixedAbilityAttack, openFirstOver, "balanced", true);
+assert.equal(completedFirstOver[0]?.playerId, "0", "Autocomplete prefers the 80-rated bowler when both candidates are available");
+assert.deepEqual(completedFirstOver.slice(1), openFirstOver.slice(1));
+
+const dualPhaseAttack = [
+  { id: "dual-phase", role: "Pace Bowler", currentBowling: 87, powerplayBowling: 75, middleOversBowling: 46, deathBowling: 79 },
+  { id: "middle-pacer", role: "All-Rounder", bowlingStyle: "Right Arm Medium", currentBowling: 82, powerplayBowling: 44, middleOversBowling: 76, deathBowling: 53 },
+  { id: "death-spinner", role: "Spin Bowler", currentBowling: 89, powerplayBowling: 48, middleOversBowling: 55, deathBowling: 83 },
+  { id: "middle-spinner", role: "Spin Bowler", currentBowling: 80, powerplayBowling: 36, middleOversBowling: 85, deathBowling: 42 },
+  { id: "second-pacer", role: "Pace Bowler", currentBowling: 80, powerplayBowling: 64, middleOversBowling: 48, deathBowling: 84 },
+  { id: "new-ball-option", role: "All-Rounder", bowlingStyle: "Right Arm Medium", currentBowling: 68, powerplayBowling: 85, middleOversBowling: 43, deathBowling: 45 },
+  { id: "part-time-option", role: "All-Rounder", bowlingStyle: "Right Arm Medium", currentBowling: 69, powerplayBowling: 57, middleOversBowling: 47, deathBowling: 70 },
+  { id: "extra-pacer", role: "All-Rounder", bowlingStyle: "Right Arm Medium", currentBowling: 70, powerplayBowling: 49, middleOversBowling: 49, deathBowling: 49 },
+].map(profile => ({ ...attack[0], ...profile, bowlingEconomyControl: 70 })) as Player[];
+const splitSpell = suggestBowlingOvers(dualPhaseAttack, emptyTacticalMatchPlan().overs, "balanced");
+assert.ok(splitSpell.slice(0, 2).some(slot => slot?.playerId === "dual-phase"), "The strongest new-ball pacer keeps capacity for an opening spell");
+assert.equal(splitSpell.slice(0, 6).filter(slot => slot?.playerId === "dual-phase").length, 2);
+assert.equal(splitSpell.slice(15).filter(slot => slot?.playerId === "dual-phase").length, 2);
+
+const phaseBalancedAttack = [
+  ["Pace Bowler", 90, 75, 40, 80],
+  ["Pace Bowler", 88, 72, 40, 78],
+  ["Pace Bowler", 84, 65, 65, 72],
+  ["Spin Bowler", 87, 60, 80, 40],
+  ["Spin Bowler", 85, 40, 78, 40],
+  ["Spin Bowler", 78, 40, 85, 35],
+  ["Pace Bowler", 35, 60, 60, 60],
+].map(([role, currentBowling, powerplayBowling, middleOversBowling, deathBowling], index) => ({
+  ...attack[0], id: `balanced-${index}`, role, currentBowling, powerplayBowling,
+  middleOversBowling, deathBowling, bowlingEconomyControl: 70,
+})) as Player[];
+for (const autocomplete of [false, true]) {
+  const plan = suggestBowlingOvers(phaseBalancedAttack, emptyTacticalMatchPlan().overs, "balanced", autocomplete);
+  const count = (index: number) => plan.filter(slot => slot?.playerId === `balanced-${index}`).length;
+  assert.ok(plan.every(Boolean), "A balanced attack covers all twenty overs");
+  assert.ok(plan.every((slot, over) => {
+    const bowler = phaseBalancedAttack.find(player => player.id === slot?.playerId)!;
+    return (over < 6 ? bowler.powerplayBowling! : over < 15 ? bowler.middleOversBowling! : bowler.deathBowling!) > 45;
+  }), "Avoid weak and poor phases when suitable alternatives can cover the innings");
+  assert.ok(count(5) >= 1 && count(5) <= 2, "A useful sixth bowler gets occasional middle overs");
+  assert.equal(count(6), 0, "A token part-timer over must not displace clearly stronger bowlers");
+  assert.ok(count(0) >= 3 && count(1) >= 3, "The strongest bowlers retain most of their quota");
+  assert.ok(plan.every((slot, over) => ![2, 4, 6].every(offset => plan[over + offset]?.playerId === slot?.playerId)),
+    "Avoid four uninterrupted alternate overs");
+  assert.ok(plan.every((slot, over) => slot?.playerId !== plan[over + 1]?.playerId));
+  assert.ok(phaseBalancedAttack.every(player => plan.filter(slot => slot?.playerId === player.id).length <= 4));
+  assert.ok(plan.slice(0, 3).every(slot => Number(slot?.playerId.split("-")[1]) < 3));
+  assert.ok(plan.slice(15).every(slot => Number(slot?.playerId.split("-")[1]) < 3));
+  assert.ok(plan.slice(4, 6).some(slot => Number(slot?.playerId.split("-")[1]) >= 3));
+  assert.deepEqual(suggestBowlingOvers(phaseBalancedAttack, emptyTacticalMatchPlan().overs, "balanced", autocomplete), plan,
+    "Occasional part-time overs are based on suitability, not random selection");
+}
+
+// A competitive new-ball specialist must not lose their only useful window
+// to two slightly stronger pacers who can also cover the death.
+const constrainedAttack = [
+  ["Pace Bowler", 86, 70, 58, 78],
+  ["Pace Bowler", 85, 70, 58, 78],
+  ["Pace Bowler", 80, 80, 35, 35],
+  ["Spin Bowler", 84, 55, 80, 45],
+  ["Spin Bowler", 83, 50, 78, 50],
+  ["Pace Bowler", 76, 50, 65, 65],
+].map(([role, currentBowling, powerplayBowling, middleOversBowling, deathBowling], index) => ({
+  ...attack[0], id: `constrained-${index}`, role, currentBowling, powerplayBowling,
+  middleOversBowling, deathBowling, bowlingEconomyControl: 70,
+})) as Player[];
+for (const autocomplete of [false, true]) {
+  const preset = emptyTacticalMatchPlan().overs;
+  preset[19] = { playerId: "constrained-0", mode: "fixed" };
+  const plan = suggestBowlingOvers(constrainedAttack, preset, "balanced", autocomplete);
+  assert.ok(plan.slice(0, 6).filter(slot => slot?.playerId === "constrained-2").length >= 2,
+    "A competitive powerplay-only bowler gets a meaningful opening spell");
+  assert.ok(plan.slice(6).every(slot => slot?.playerId !== "constrained-2"),
+    "Do not manufacture a quota by moving the specialist to poor phases");
+  assert.ok(plan.slice(15).filter(slot => ["constrained-0", "constrained-1"].includes(slot?.playerId ?? "")).length >= 4,
+    "Versatile pacers cover the death instead");
+  assert.deepEqual(plan[19], preset[19]);
+  assert.ok(plan.every(Boolean));
+  assert.ok(plan.every((slot, over) => slot?.playerId !== plan[over + 1]?.playerId));
+  assert.ok(constrainedAttack.every(player => plan.filter(slot => slot?.playerId === player.id).length <= 4));
+  const weakerSpecialist = constrainedAttack.map(player => player.id === "constrained-2" ? { ...player, currentBowling: 55 } : player);
+  const weakerPlan = suggestBowlingOvers(weakerSpecialist, preset, "balanced", autocomplete);
+  assert.ok(weakerPlan.filter(slot => slot?.playerId === "constrained-2").length < plan.filter(slot => slot?.playerId === "constrained-2").length,
+    "Having only one suitable phase does not guarantee a much weaker player overs");
+}
+
+const spinHeavyAttack = [
+  ["pace", 83], ["pace", 82], ["pace", 80], ["spin", 80],
+  ["pace", 78], ["pace", 77], ["spin", 69],
+].map(([family, rating], index) => ({
+  ...attack[0], id: `spin-heavy-${index}`, role: family === "spin" ? "Spin Bowler" : "Pace Bowler",
+  currentBowling: rating as number, powerplayBowling: 60, middleOversBowling: 60, deathBowling: 60,
+  bowlingEconomyControl: 70,
+})) as Player[];
+const spinHeavyPlan = suggestBowlingOvers(spinHeavyAttack, emptyTacticalMatchPlan().overs, "spin-choke");
+const partTimeOvers = spinHeavyPlan.filter(slot => slot?.playerId === "spin-heavy-6").length;
+assert.ok(partTimeOvers <= 2, "A much lower-rated spinner should not gain a large workload just to meet the spin target");
+assert.ok(spinHeavyPlan.filter(slot => slot?.playerId === "spin-heavy-5").length >= partTimeOvers,
+  "A stronger available bowler should not receive fewer overs than the part-timer when phase fits are equal");
+
+const flexibleAttack = [
+  { id: "flexible-spinner", role: "Spin Bowler", currentBowling: 89, powerplayBowling: 65, middleOversBowling: 65, deathBowling: 81 },
+  { id: "middle-pacer", role: "Pace Bowler", currentBowling: 82, powerplayBowling: 52, middleOversBowling: 68, deathBowling: 56 },
+  { id: "a", role: "Pace Bowler", currentBowling: 85, powerplayBowling: 66, middleOversBowling: 50, deathBowling: 65 },
+  { id: "b", role: "Spin Bowler", currentBowling: 82, powerplayBowling: 48, middleOversBowling: 68, deathBowling: 52 },
+  { id: "c", role: "Pace Bowler", currentBowling: 81, powerplayBowling: 60, middleOversBowling: 64, deathBowling: 61 },
+].map(profile => ({ ...attack[0], ...profile, bowlingEconomyControl: 70 })) as Player[];
+const latePowerplayAndMiddleOpen = [
+  "a", "b", "a", "b", "c", null, "a", "middle-pacer", "flexible-spinner", "b",
+  "middle-pacer", "c", null, "a", "middle-pacer", "b", "c", "flexible-spinner", "c", "flexible-spinner",
+];
+for (const autocomplete of [false, true]) {
+  const preset = latePowerplayAndMiddleOpen.map(playerId => playerId === null ? null : {
+    playerId, mode: autocomplete ? "preferred" as const : "fixed" as const,
+  });
+  const refined = suggestBowlingOvers(flexibleAttack, preset, "balanced", autocomplete);
+  assert.equal(refined[5]?.playerId, "flexible-spinner", "The flexible spinner gets the available powerplay over");
+  assert.equal(refined[12]?.playerId, "middle-pacer", "The middle specialist gets the available middle over");
+  assert.ok(preset.every((slot, i) => !slot || refined[i] === slot), "The phase swap respects existing assignments");
+}
+
 const { defaultBattingRule, resolveBattingRule } = require("../lib/logic/tacticalMatchPlan") as typeof import("../lib/logic/tacticalMatchPlan");
 const recovery = { ...defaultBattingRule, balls: 6 };
 const chaseRule = { ...defaultBattingRule, trigger: "required-rate", action: "attack", threshold: 11, releaseRate: 10 } as const;
@@ -447,3 +636,36 @@ for (const [phase, firstOver] of [["earlyMiddle", 7], ["lateMiddle", 12]] as con
   assert.deepEqual(overs.slice(0, firstOver - 1), baselineOvers.slice(0, firstOver - 1));
   assert.notDeepEqual(overs.slice(firstOver - 1), baselineOvers.slice(firstOver - 1), `${phase} changes the simulated innings`);
 }
+
+for (const [firstInningsOvers, secondInningsOvers] of [[12, 12], [20, 17], [15, 11], [9, 5]]) {
+  const rainInput: MatchSimulationInput = {
+    ...input,
+    weatherScenario: {
+      kind: "multiple-showers", rainDelayMinutes: 60, firstInningsOvers, secondInningsOvers, summary: "Rain",
+    },
+  };
+  const instant = simulateInstantMatch(rainInput);
+  const bowlingInnings = instant.innings[0].bowlingTeamId === "A" ? 1 : 2;
+  const overrides = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [
+    `${bowlingInnings}-${index + 1}`, `A-${6 + index % 5}`,
+  ]));
+  const played = simulatePlayableMatch(rainInput, "A", { ...decisions, tossDecision: instant.tossDecision, bowlerByOver: overrides }, 10000);
+  assert.ok(played.complete && played.simulation);
+  for (const match of [instant, played.simulation]) {
+    for (const [index, innings] of Array.from(match.innings.entries())) {
+      const limit = index === 0 ? firstInningsOvers : secondInningsOvers;
+      const base = limit < 10 ? 2 : Math.floor(limit / 5);
+      const extra = limit < 10 ? 0 : limit % 5;
+      const counts = new Map<string, number>();
+      innings.oversDetail.forEach((over, i) => {
+        assert.notEqual(over.bowlerId, innings.oversDetail[i - 1]?.bowlerId);
+        counts.set(over.bowlerId, (counts.get(over.bowlerId) ?? 0) + 1);
+      });
+      const workloads = Array.from(counts.values());
+      assert.ok(workloads.every(overs => overs <= base + Number(extra > 0)));
+      assert.ok(workloads.filter(overs => overs > base).length <= extra);
+      assert.ok(innings.legalBalls === limit * 6 || innings.wickets === 10 || (innings.target && innings.runs >= innings.target));
+    }
+  }
+}
+console.log("Verified per-innings rain bowling quotas in instant and playable matches.");

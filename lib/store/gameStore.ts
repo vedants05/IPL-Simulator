@@ -1,4 +1,7 @@
 "use client";
+import { IPL_AVAILABILITY, isIplAuctionWithdrawn, iplAvailabilityWindow, type AvailabilityPeriod } from "@/lib/logic/matchAvailability";
+import { generateSeasonAvailability, reviewSeasonAvailability } from "@/lib/logic/seasonAvailabilityReview";
+import { internationalProgrammePreview, type InternationalCareerState } from "@/lib/logic/international";
 import { type PitchPreparationPlan, type PitchPreparations } from "@/lib/logic/pitchPreparation";
 import { staffRolesAreCompatible } from "@/lib/logic/staffRoleRules";
 import { create } from "zustand";
@@ -23,12 +26,18 @@ import {
   TradeRecord,
 } from "@/lib/types";
 import { calculateBasePrice, fetchPlayersFromSupabase } from "@/lib/supabase/fetchPlayers";
+import { buildOpeningTradeRecords } from "@/lib/data/openingTrades";
+import { recoverHistoricalTrades } from "@/lib/logic/playerHistory";
+import { OPENING_RETENTIONS } from "@/lib/data/openingRetentionLists";
+import { isRemovedPlayingProfile, REMOVED_PLAYING_PROFILE_IDS } from "@/lib/data/removedPlayingProfiles";
+import { correctIplCareerStats } from "@/lib/data/iplCareerCorrections";
 import { fetchTeamsFromSupabase } from "@/lib/supabase/fetchTeams";
-import { enforceBattingPositionEligibility } from "@/lib/logic/playerBattingPositions";
-import { addInjuryDays, createPlayerInjury, INJURY_CATALOGUE } from "@/lib/logic/injuries";
+import { correctNarineBattingPosition, correctWillJacksOpeningRole, enforceBattingPositionEligibility } from "@/lib/logic/playerBattingPositions";
+import { addInjuryDays, createPlayerInjury, INJURY_CATALOGUE, normalizeShoulderInjury } from "@/lib/logic/injuries";
 import { calculateStaffRoleRatings, isStaffRatingRole, type StaffRatingAttributes } from "@/lib/logic/staffRatings";
 import { loadStaffDirectory } from "@/lib/logic/staffDirectoryClient";
 import type { ClubFigureProgression, ClubFigureTier, ClubFigureTierOverrides } from "@/lib/data/clubFigures";
+import { getClubLegendTradeLocks } from "@/lib/data/clubFigures";
 import { processClubFigureSeason } from "@/lib/logic/clubFigureProgression";
 import { applyCareerRelationshipEvent, documentedRelationships, emptyCareerRelationshipState, progressCareerRelationships, relationshipId, type CareerRelationshipState, type RelationshipEvent, type RelationshipMatch } from "@/lib/logic/careerRelationships";
 import { applyOffseasonStatsToCareer, generateOffseasonStats, offseasonPeriodKey, type OffseasonStatsPeriod } from "@/lib/logic/offseasonStats";
@@ -157,20 +166,28 @@ import {
 } from "@/lib/logic/injuryReplacements";
 import {
   calculateTeamTradeValue,
+  requestedTradeValue,
   getRequestedTradePremium,
   calculateTradePackageValue,
   getTeamTradeWillingness,
   isTradeBalanced,
+  isAITradeDay,
+  getTradeWindowDates,
+  getTradeNegotiationCloseDate,
   isTradeWindowOpen,
   getTradeSalaryBand,
   isLegalTradeSalary,
   getMiniTradeOverdraftLakhs,
   tradeRecordForOffer,
 } from "@/lib/logic/tradeEngine";
+import { getTradeablePlayers } from "@/lib/logic/tradeAvailability";
+import { reviewCaptain, captaincySuccessor } from "@/lib/logic/captaincyReview";
+import { mergeDeveloperActivity, staffReviewActivities, internationalRetirementActivities, type DeveloperActivity } from "@/lib/logic/developerActivity";
 import {
   createHistoricalPlayerSnapshot,
   initializeCareerPlayers,
   normalizeCareerSeasonPerformance,
+  normalizeRegenName,
   prepareRetentionPlayerPool,
   processPostAuctionCareer,
   processPostSeasonCareer,
@@ -192,11 +209,15 @@ import {
 } from "@/lib/logic/scoutingAssignments";
 import {
   getMiniAuctionPurseLakhs,
+  getMiniRetentionDeduction,
+  getOfficialMiniAuctionKeeps,
+  hasOfficialOpeningRetentions,
   calculateMiniAuctionKeptSalary,
   enforceMiniAuctionRetentionLimits,
   getMiniAuctionContractPrice,
   repairMiniAuctionRetentionState,
   selectAIMiniAuctionKeeps,
+  reviewAIMiniAuctionRetentions,
   validateMiniAuctionRetentions,
 } from "@/lib/logic/miniAuctionRetention";
 import { getAuctionTypeForSeason } from "@/lib/logic/auctionCycle";
@@ -241,8 +262,8 @@ export function getSeasonDates(activeSeason: number) {
   const offseasonYear = activeSeason - 1;
   if (activeSeason === INITIAL_ACTIVE_SEASON) {
     return {
-      retentionDate: `${offseasonYear}-11-15`,
-      auctionDate: `${offseasonYear}-12-15`
+      retentionDate: `${offseasonYear}-11-18`,
+      auctionDate: `${offseasonYear}-12-16`
     };
   }
   
@@ -306,6 +327,7 @@ interface GameStateAdditions {
   careerSeasonArchives: Array<{
     season: number;
     fixtures: unknown[];
+    timelineFixtures?: unknown[];
     standings: unknown[];
     playerStats: Record<string, unknown>;
     playerMatchLogs?: Record<string, unknown[]>;
@@ -330,8 +352,14 @@ interface GameStateAdditions {
   processedInjuryDateKeys: string[];
   injuryReplacementRecords: InjuryReplacementRecord[];
   tradeRecords: TradeRecord[];
+  tradeNegotiations?: Array<{ offer: TradeRecord; closesOn: string; status: "pending" | "completed" | "collapsed"; resolvedOn?: string }>;
   tradeOffers: TradeOffer[];
   tradeNegotiationCooldowns: Record<string, string>;
+  clubTradeLabels: Record<string, Record<string, "untradeable" | "trade_block">>;
+  developerActivity: DeveloperActivity[];
+  availabilityPeriods: readonly AvailabilityPeriod[];
+  reviewedAvailabilitySeason: number;
+  refreshSeasonAvailability: (international?: InternationalCareerState | null) => void;
   processedAITradeDateKeys: string[];
   auctionMarketProfile: AuctionMarketProfile | null;
   retiredPlayerSnapshots: Record<string, HistoricalPlayerSnapshot>;
@@ -402,6 +430,7 @@ function archivedFixtureSeason(archive: { fixtures: unknown[] }): number | null 
 interface GameActions {
   initNewGame: (userTeamId: string) => Promise<void>;
   refreshPlayersFromSupabase: () => Promise<void>;
+  refreshFloaterEligibility: () => Promise<void>;
   retainPlayer: (playerId: string) => void;
   releaseRetention: (playerId: string) => void;
   confirmRetentions: () => void;
@@ -449,14 +478,17 @@ interface GameActions {
     viceCaptainIdsByTeam?: Record<string, string | null | undefined>,
     auctionType?: AuctionType,
     onStage?: (stage: string) => void,
+    previousInternational?: InternationalCareerState | null,
   ) => Promise<boolean>;
   archiveCareerSeason: (archive: {
     season: number;
     fixtures: unknown[];
+    timelineFixtures?: unknown[];
     standings: unknown[];
     playerStats: Record<string, unknown>;
     playerMatchLogs?: Record<string, unknown[]>;
     relationshipMatches?: RelationshipMatch[];
+    captainIdsByTeam?: Record<string, string | null>;
     leagueRecords?: OtherLeagueRecord[];
     reputationAchievements?: CareerReputationAchievements;
   }, onStage?: (stage: string) => void) => Promise<void>;
@@ -531,8 +563,10 @@ interface GameActions {
     auctionType?: AuctionType;
     explanation?: string;
     validateOnly?: boolean;
+    stageNegotiation?: boolean;
   }) => boolean;
   setTradeNegotiationCooldown: (teamId: string, recoversOn: string | null) => void;
+  setClubTradeLabel: (teamId: string, playerId: string, label: "untradeable" | "trade_block" | null) => void;
   processAITrades: (input: { date: string; finalDate?: string; standingsTeamIds: string[] }) => TradeRecord[];
   startScoutingAssignment: (input: {
     market: ScoutingMarket;
@@ -620,11 +654,12 @@ function appendHistoricalRetirees(
   const records = new Map(lifecycle.retirements.map((record) => [record.playerId, record]));
   const output = { ...existing };
   lifecycle.retiredPlayers.forEach((player) => {
+    if (isRemovedPlayingProfile(player.id, player.name)) return;
     const record = records.get(player.id);
-    // Every retiree needs a snapshot while retirement coverage is active.
-    // Filtering this to major players caused lower-appearance careers to lose
-    // their real IPL totals and be misreported as zero-match retirements.
-    if (!record) return;
+    // Season history can retain appearances even if an older aggregate is incomplete.
+    const hasIplAppearance = (player.iplStats?.matches ?? 0) > 0
+      || (player.iplHistory ?? []).some((season) => (season.seasonStats?.matches ?? 0) > 0);
+    if (!record || !hasIplAppearance) return;
     output[player.id] = createHistoricalPlayerSnapshot(player, record);
   });
   return output;
@@ -682,6 +717,11 @@ function withEditedPlayer(
     ...state.players,
     [playerId]: enforceBattingPositionEligibility({ ...state.players[playerId], ...patch }),
   };
+  if (patch.captaincy !== undefined && editedPlayers[playerId].careerState) {
+    editedPlayers[playerId] = { ...editedPlayers[playerId], careerState: {
+      ...editedPlayers[playerId].careerState!, captaincyDevelopmentVersion: 1,
+    } };
+  }
   const retiredPlayerIds = getRetiredPlayerIds(state);
   const activePlayers = Object.fromEntries(
     Object.entries(editedPlayers).filter(([id]) => !retiredPlayerIds.has(id)),
@@ -791,6 +831,7 @@ function pinFrozenPlayerAttributes(
 
 function getRetiredPlayerIds(state: Pick<Store, "careerRetirementHistory" | "lastCareerRetirements" | "retiredPlayerSnapshots">): Set<string> {
   return new Set([
+    ...REMOVED_PLAYING_PROFILE_IDS,
     ...state.careerRetirementHistory.map((record) => record.playerId),
     ...state.lastCareerRetirements.map((record) => record.playerId),
     ...Object.keys(state.retiredPlayerSnapshots),
@@ -798,6 +839,7 @@ function getRetiredPlayerIds(state: Pick<Store, "careerRetirementHistory" | "las
 }
 
 const normalizeRecordPlayerName = (name: string) => name
+  .replace(/\s*\(R\)\s*$/i, "")
   .normalize("NFKD")
   .replace(/[\u0300-\u036f]/g, "")
   .toLocaleLowerCase("en-GB")
@@ -1134,6 +1176,8 @@ function allSetsComplete(sets: AuctionSet[]): boolean {
 function getAvailableAuctionPlayerIds(
   players: Record<string, Player>,
   teams: Record<string, Team>,
+  season: number,
+  periods: readonly AvailabilityPeriod[],
   resolvedPlayerIds: Iterable<string> = [],
 ): string[] {
   const contractedPlayerIds = new Set(Object.values(teams).flatMap((team) => team.squad));
@@ -1142,6 +1186,7 @@ function getAvailableAuctionPlayerIds(
     .filter((player) => (
       !contractedPlayerIds.has(player.id)
       && !resolved.has(player.id)
+      && !isIplAuctionWithdrawn(player.id, season, periods)
       && isPlayerAuctionEligible(player)
     ))
     .map((player) => player.id);
@@ -1432,6 +1477,8 @@ function getAIAcceleratedNominationsAndBackups(
 // ---------------------------------------------------------------------------
 // Store
 // ---------------------------------------------------------------------------
+let tradeBlockCache: { players: Store["players"]; teams: Store["teams"]; archives: Store["careerSeasonArchives"]; injuries: Store["activeInjuries"]; trades: Store["tradeRecords"]; season: number; finalDate?: string; idsByTeam: Map<string, Set<string>> } | undefined;
+
 export const useGameStore = create<Store>()(
   persist(
     (rawSet, get) => {
@@ -1511,6 +1558,10 @@ export const useGameStore = create<Store>()(
       tradeRecords: [],
       tradeOffers: [],
       tradeNegotiationCooldowns: {},
+      clubTradeLabels: {},
+      developerActivity: [],
+      availabilityPeriods: IPL_AVAILABILITY,
+      reviewedAvailabilitySeason: INITIAL_ACTIVE_SEASON,
       processedAITradeDateKeys: [],
       auctionMarketProfile: null,
       retiredPlayerSnapshots: {},
@@ -1613,6 +1664,7 @@ export const useGameStore = create<Store>()(
           seed: newSaveId,
           baselineMarketProfile: auctionMarketProfile,
           initialSeason: INITIAL_ACTIVE_SEASON,
+          preserveContractedPlayers: true,
           previousEmergingWinnerNames: HISTORICAL_LEAGUE_HISTORY
             .filter((record) => record.season < INITIAL_ACTIVE_SEASON && record.emergingPlayer)
             .map((record) => record.emergingPlayer!.name),
@@ -1630,9 +1682,11 @@ export const useGameStore = create<Store>()(
             retainedByTeamId: openingAuctionType === "mini" ? teamId : null,
           }];
         })));
-        teamsMap = Object.fromEntries(Object.entries(preparedPool.teams).map(([id, team]) => {
+        teamsMap = Object.fromEntries(Object.entries(preparedPool.teams).map(([id, preparedTeam]) => {
+          const official = openingAuctionType === "mini" ? OPENING_RETENTIONS[id] : undefined;
+          const team = official ? { ...preparedTeam, openingRetentionDeduction: official.deduction } : preparedTeam;
           const retainedPlayers = openingAuctionType === "mini"
-            ? enforceMiniAuctionRetentionLimits(
+            ? getOfficialMiniAuctionKeeps(team, INITIAL_ACTIVE_SEASON) ?? enforceMiniAuctionRetentionLimits(
                 team,
                 team.squad.filter((playerId) => Boolean(playersMap[playerId])),
                 playersMap,
@@ -1641,13 +1695,20 @@ export const useGameStore = create<Store>()(
             : [];
           const spentAmount = openingAuctionType === "mini"
             ? calculateMiniAuctionKeptSalary(retainedPlayers, id, playersMap, INITIAL_ACTIVE_SEASON)
+              + getMiniRetentionDeduction(team, INITIAL_ACTIVE_SEASON)
             : 0;
+          const totalPurse = openingAuctionType === "mini"
+            ? getMiniAuctionPurseLakhs(team, INITIAL_ACTIVE_SEASON) : getTotalPurseLakhs();
+          if (official) {
+            const validation = validateMiniAuctionRetentions({ team, keptIds: retainedPlayers, players: playersMap, season: INITIAL_ACTIVE_SEASON });
+            if (!validation.valid) throw new Error(`${team.name}: ${validation.errors.join(" ")}`);
+          }
           return [id, {
             ...team,
             retainedPlayers,
-            totalPurse: openingAuctionType === "mini" ? getMiniAuctionPurseLakhs() : getTotalPurseLakhs(),
+            totalPurse,
             spentAmount,
-            remainingPurse: Math.max(0, (openingAuctionType === "mini" ? getMiniAuctionPurseLakhs() : getTotalPurseLakhs()) - spentAmount),
+            remainingPurse: Math.max(0, totalPurse - spentAmount),
             rtmCardsTotal: openingAuctionType === "mini" ? 0 : getRtmCardsForRetentions(0),
           }];
         }));
@@ -1708,9 +1769,14 @@ export const useGameStore = create<Store>()(
           processedInjuryMatchIds: [],
           processedInjuryDateKeys: [],
           injuryReplacementRecords: [],
-          tradeRecords: [],
+          tradeRecords: buildOpeningTradeRecords(playersMap),
+          tradeNegotiations: [],
           tradeOffers: [],
           tradeNegotiationCooldowns: {},
+          clubTradeLabels: {},
+          developerActivity: [],
+          availabilityPeriods: IPL_AVAILABILITY,
+          reviewedAvailabilitySeason: INITIAL_ACTIVE_SEASON,
           processedAITradeDateKeys: [],
           auctionMarketProfile,
           retiredPlayerSnapshots: appendHistoricalRetirees(
@@ -1757,6 +1823,16 @@ export const useGameStore = create<Store>()(
           speed: 1,
           skipSetSummary: null,
         });
+      },
+
+      refreshFloaterEligibility: async () => {
+        const fresh = await fetchPlayersFromSupabase(true);
+        if (!fresh.length) return;
+        const eligibility = new Map(fresh.filter(player => typeof player.canFloat === "boolean").map(player => [player.id, player.canFloat]));
+        set(state => ({ players: Object.fromEntries(Object.entries(state.players).map(([id, player]) => {
+          const canFloat = state.playerOverrides[id]?.canFloat ?? eligibility.get(id);
+          return [id, canFloat === undefined ? player : { ...player, canFloat }];
+        })) }));
       },
 
       refreshPlayersFromSupabase: async () => {
@@ -1854,6 +1930,7 @@ export const useGameStore = create<Store>()(
             careerState: savedPlayer.careerState,
             currentTeamId: savedPlayer.currentTeamId,
             isRetained: savedPlayer.isRetained,
+            retainedByTeamId: savedPlayer.retainedByTeamId,
             iplStats: {
               ...freshPlayer.iplStats,
               ...(savedPlayer.iplStats ?? {}),
@@ -2011,9 +2088,9 @@ export const useGameStore = create<Store>()(
               [userTeamId]: {
                 ...team,
                 retainedPlayers: newRetained,
-                totalPurse: getMiniAuctionPurseLakhs(),
+                totalPurse: getMiniAuctionPurseLakhs(team, currentSeason),
                 remainingPurse: validation.remainingPurse,
-                spentAmount: validation.totalSalary,
+                spentAmount: validation.totalSalary + getMiniRetentionDeduction(team, currentSeason),
               },
             },
             players: {
@@ -2063,11 +2140,12 @@ export const useGameStore = create<Store>()(
         if (!team.retainedPlayers.includes(playerId)) return;
 
         const player = players[playerId];
+        if (auction?.type === "mega" && player?.megaTradeRetentionSeason === currentSeason && player.lastTradedToTeamId === userTeamId) return;
         const newRetained = team.retainedPlayers.filter((id) => id !== playerId);
         const newTotalCost = auction?.type === "mini"
-          ? calculateMiniAuctionKeptSalary(newRetained, userTeamId, players, currentSeason)
+          ? calculateMiniAuctionKeptSalary(newRetained, userTeamId, players, currentSeason) + getMiniRetentionDeduction(team, currentSeason)
           : calculateTotalRetentionCost(newRetained, players);
-        const totalPurse = auction?.type === "mini" ? getMiniAuctionPurseLakhs() : getTotalPurseLakhs();
+        const totalPurse = auction?.type === "mini" ? getMiniAuctionPurseLakhs(team, currentSeason) : getTotalPurseLakhs();
 
         set((state) => ({
           teams: {
@@ -2093,7 +2171,7 @@ export const useGameStore = create<Store>()(
         if (!team) return;
 
         if (auction?.type === "mini") {
-          const autoRetainedIds = selectAIMiniAuctionKeeps(team, players, currentSeason);
+          const autoRetainedIds = getOfficialMiniAuctionKeeps(team, currentSeason) ?? selectAIMiniAuctionKeeps(team, players, currentSeason, get().availabilityPeriods, [...get().injuryHistory, ...Object.values(get().activeInjuries)]);
           const validation = validateMiniAuctionRetentions({ team, keptIds: autoRetainedIds, players, season: currentSeason });
           if (!validation.valid) return;
           const retainedSet = new Set(autoRetainedIds);
@@ -2113,9 +2191,9 @@ export const useGameStore = create<Store>()(
               [userTeamId]: {
                 ...team,
                 retainedPlayers: autoRetainedIds,
-                totalPurse: getMiniAuctionPurseLakhs(),
+                totalPurse: getMiniAuctionPurseLakhs(team, currentSeason),
                 remainingPurse: validation.remainingPurse,
-                spentAmount: validation.totalSalary,
+                spentAmount: validation.totalSalary + getMiniRetentionDeduction(team, currentSeason),
                 rtmCardsTotal: 0,
               },
             },
@@ -2139,7 +2217,7 @@ export const useGameStore = create<Store>()(
           spentAmount: 0,
         };
 
-        const autoRetainedIds = decideAIRetentions(resetTeams[userTeamId], resetPlayers);
+        const autoRetainedIds = decideAIRetentions(resetTeams[userTeamId], resetPlayers, currentSeason);
 
         autoRetainedIds.forEach((pid) => {
           const p = resetPlayers[pid];
@@ -2162,7 +2240,25 @@ export const useGameStore = create<Store>()(
         });
       },
 
+      refreshSeasonAvailability: (international) => {
+        const state = get();
+        const periods = reviewSeasonAvailability(state.availabilityPeriods, state.currentSeason, state.currentDate, state.activeInjuries, state.injuryHistory, international, state.players);
+        if (periods.length === state.availabilityPeriods.length && periods.every((period, index) => period === state.availabilityPeriods[index])) return;
+        const changes: DeveloperActivity[] = state.availabilityPeriods.flatMap(previous => {
+          const period = periods.find(candidate => candidate.id === previous.id);
+          if (period === previous) return [];
+          return [{
+            id: [previous.id, "review", state.currentDate, period?.status, period?.endsOn].join(":"),
+            season: previous.season, date: state.currentDate, category: "availability" as const,
+            title: (state.players[previous.playerId]?.name ?? previous.playerId) + (period && period.status !== "cleared" ? " · availability updated" : " · availability cleared"),
+            detail: period ? period.reason + " · " + iplAvailabilityWindow(period) : previous.reason,
+          }];
+        });
+        set({ availabilityPeriods: periods, developerActivity: mergeDeveloperActivity(state.developerActivity, changes) });
+      },
+
       confirmRetentions: () => {
+        get().refreshSeasonAvailability();
         const currentState = get();
         const { teams, userTeamId } = currentState;
         const retiredPlayerIds = getRetiredPlayerIds(currentState);
@@ -2186,10 +2282,19 @@ export const useGameStore = create<Store>()(
 
         if (currentState.auction?.type === "mini") {
           const selections: Record<string, string[]> = {};
+          const reviewEvents: DeveloperActivity[] = [];
           for (const team of Object.values(teams)) {
-            const keptIds = team.id === userTeamId
-              ? team.retainedPlayers
-              : selectAIMiniAuctionKeeps(team, players, currentState.currentSeason);
+            const official = getOfficialMiniAuctionKeeps(team, currentState.currentSeason);
+            const review = team.id !== userTeamId && !official
+              ? reviewAIMiniAuctionRetentions(team, players, currentState.currentSeason, currentState.availabilityPeriods,
+                  [...currentState.injuryHistory, ...Object.values(currentState.activeInjuries)])
+              : undefined;
+            const keptIds = team.id === userTeamId ? team.retainedPlayers : official ?? review?.keptIds ?? [];
+            Object.entries(review?.releases ?? {}).forEach(([id, detail]) => reviewEvents.push({
+              id: "mini-retention-release:" + currentState.currentSeason + ":" + id,
+              season: currentState.currentSeason, date: currentState.currentDate, category: "auction",
+              title: team.name + " released " + players[id].name, detail,
+            }));
             const validation = validateMiniAuctionRetentions({
               team,
               keptIds,
@@ -2247,10 +2352,11 @@ export const useGameStore = create<Store>()(
               team.id,
               players,
               currentState.currentSeason,
-            );
+            ) + getMiniRetentionDeduction(team, currentState.currentSeason);
+            const totalPurse = getMiniAuctionPurseLakhs(team, currentState.currentSeason);
             return [team.id, {
               ...team,
-              totalPurse: getMiniAuctionPurseLakhs(),
+              totalPurse,
               retainedPlayers: keptIds,
               squad: keptIds,
               captainContinuityId: keptIds.includes(team.captainContinuityId ?? "")
@@ -2260,7 +2366,7 @@ export const useGameStore = create<Store>()(
                 ? team.viceCaptainContinuityId
                 : null,
               spentAmount: totalSalary,
-              remainingPurse: Math.max(0, getMiniAuctionPurseLakhs() - totalSalary),
+              remainingPurse: Math.max(0, totalPurse - totalSalary),
               overseasPlayersCurrent: keptIds.filter(
                 (playerId) => updatedPlayers[playerId]?.nationality === "Overseas",
               ).length,
@@ -2268,7 +2374,7 @@ export const useGameStore = create<Store>()(
               rtmCardsUsed: 0,
             }];
           })) as Record<string, Team>;
-          const allPlayerIds = getAvailableAuctionPlayerIds(updatedPlayers, updatedTeams);
+          const allPlayerIds = getAvailableAuctionPlayerIds(updatedPlayers, updatedTeams, currentState.currentSeason, currentState.availabilityPeriods);
           const sets = buildAuctionSets(allPlayerIds.map((id) => updatedPlayers[id]).filter(Boolean));
           const teamPurses = buildInitialTeamPurses(updatedTeams);
           const dates = getSeasonDates(currentState.currentSeason);
@@ -2277,6 +2383,7 @@ export const useGameStore = create<Store>()(
             players: updatedPlayers,
             auctionMarketProfile,
             currentDate: dates.auctionDate,
+            developerActivity: mergeDeveloperActivity(state.developerActivity, reviewEvents),
             isSetupComplete: true,
             auction: state.auction ? {
               ...state.auction,
@@ -2290,13 +2397,18 @@ export const useGameStore = create<Store>()(
           return;
         }
 
+        // Never release a superstar acquired with a pre-mega trade commitment,
+        // including when loading a save created partway through retention.
+        const userRequired = (teams[userTeamId]?.squad ?? []).filter((id) => players[id]?.megaTradeRetentionSeason === currentState.currentSeason && players[id]?.lastTradedToTeamId === userTeamId);
+        if (userRequired.some((id) => !teams[userTeamId]?.retainedPlayers.includes(id))) return;
+
         // Fresh per-auction AI quirks (fuzzed roster targets, temperament,
         // budget envelopes) — sampled once per auction inside the engine
         resetAuctionQuirks();
 
         // Build player pool: all non-retained players
         const allPlayerIds = Object.values(players)
-          .filter((p) => !retiredPlayerIds.has(p.id) && !p.isRetained && isPlayerAuctionEligible(p))
+          .filter((p) => !retiredPlayerIds.has(p.id) && !p.isRetained && !isIplAuctionWithdrawn(p.id, currentState.currentSeason, currentState.availabilityPeriods) && isPlayerAuctionEligible(p))
           .map((p) => p.id);
 
         // AI teams: engine weighs each player's estimated worth against the
@@ -2319,7 +2431,11 @@ export const useGameStore = create<Store>()(
         Object.values(teams).forEach((team) => {
           if (team.id === userTeamId) return;
 
-          const retainedIds = decideAIRetentions(team, players);
+          const retainedIds = decideAIRetentions({
+            ...team,
+            squad: team.squad.filter(id => !isIplAuctionWithdrawn(id, currentState.currentSeason, currentState.availabilityPeriods)
+              || players[id]?.megaTradeRetentionSeason === currentState.currentSeason),
+          }, players, currentState.currentSeason);
           const releasedCaptainId = team.captainContinuityId;
           if (
             releasedCaptainId
@@ -2457,7 +2573,7 @@ export const useGameStore = create<Store>()(
         let activeSets = auction.sets;
         if (!activeSets || activeSets.length === 0) {
           const resolvedPlayerIds = [...auction.soldPlayerIds, ...auction.unsoldPlayerIds];
-          const availablePlayerIds = getAvailableAuctionPlayerIds(players, teams, resolvedPlayerIds);
+          const availablePlayerIds = getAvailableAuctionPlayerIds(players, teams, auction.season, get().availabilityPeriods, resolvedPlayerIds);
           const availablePlayers = availablePlayerIds
             .map((playerId) => players[playerId])
             .filter(Boolean)
@@ -2518,7 +2634,7 @@ export const useGameStore = create<Store>()(
 
       placeBid: (teamId, amount) => {
         const { auction, teams, players } = get();
-        if (!auction || !auction.currentPlayer) return;
+        if (!auction?.currentPlayer || isIplAuctionWithdrawn(auction.currentPlayer.id, auction.season, get().availabilityPeriods)) return;
 
         const team = teams[teamId];
         if (!team) return;
@@ -2760,7 +2876,8 @@ export const useGameStore = create<Store>()(
       },
 
       setAuctionTarget: (playerId, maxBidLakhs, priority = "medium") => {
-        const { players, teams, userTeamId, auctionTargets } = get();
+        const { players, teams, userTeamId, auctionTargets, auction, currentSeason } = get();
+        if (isIplAuctionWithdrawn(playerId, auction?.season ?? currentSeason, get().availabilityPeriods)) return;
         const player = players[playerId];
         const userTeam = teams[userTeamId];
         if (!player || !Number.isFinite(maxBidLakhs) || maxBidLakhs < player.basePrice) return;
@@ -4920,7 +5037,8 @@ export const useGameStore = create<Store>()(
             type: "essential_staff",
             subject: leader,
             partner: colleague,
-            reason: "A trusted colleague was explicitly retained in the head coach's staff structure.",
+            team: member.teamId ?? undefined,
+            reason: `${member.fullName} renewed with ${member.teamId} in ${state.currentSeason}, remaining on ${head.fullName}'s coaching staff.`,
           });
           return { careerStaff: next, careerRelationships };
         });
@@ -4966,7 +5084,7 @@ export const useGameStore = create<Store>()(
         return { careerStaff: { ...state.careerStaff, activeNegotiations } };
       }),
 
-      beginNextSeasonRetention: async (captainIdsByTeam, viceCaptainIdsByTeam, requestedAuctionType, onStage) => {
+      beginNextSeasonRetention: async (captainIdsByTeam, viceCaptainIdsByTeam, requestedAuctionType, onStage, previousInternational) => {
           const state = get();
           const stage = async (message: string) => {
             onStage?.(message);
@@ -5103,7 +5221,10 @@ export const useGameStore = create<Store>()(
             // rollover. Never let that transient value erase valid persisted
             // continuity: the incumbent keeps the role if and only if they
             // remain in this team's retention-candidate squad.
-            const incumbentCaptainId = captainIdsByTeam?.[id] ?? team.captainContinuityId ?? null;
+            const reviewedCaptainId = team.captainReview?.season === completedSeason && team.captainReview.replace && id !== state.userTeamId
+              ? captaincySuccessor(team, resetPlayers, nextSeason)?.id : undefined;
+            const incomingCaptain = team.captainContinuityId && resetPlayers[team.captainContinuityId]?.lastTradedSeason === completedSeason && resetPlayers[team.captainContinuityId]?.lastTradedToTeamId === id ? team.captainContinuityId : undefined;
+            const incumbentCaptainId = reviewedCaptainId ?? incomingCaptain ?? captainIdsByTeam?.[id] ?? team.captainContinuityId ?? null;
             const incumbentViceCaptainId = viceCaptainIdsByTeam?.[id] ?? team.viceCaptainContinuityId ?? null;
             const miniKeptIds = nextAuctionType === "mini"
               ? enforceMiniAuctionRetentionLimits(
@@ -5116,6 +5237,8 @@ export const useGameStore = create<Store>()(
             const miniKeptSalary = nextAuctionType === "mini"
               ? calculateMiniAuctionKeptSalary(miniKeptIds, team.id, resetPlayers, nextSeason)
               : 0;
+            const megaRequiredIds = nextAuctionType === "mega" ? eligibleSquadIds.filter((playerId) => resetPlayers[playerId]?.megaTradeRetentionSeason === nextSeason && resetPlayers[playerId]?.lastTradedToTeamId === id) : [];
+            const megaRequiredCost = calculateTotalRetentionCost(megaRequiredIds, resetPlayers);
             return [id, {
               ...team,
               squad: eligibleSquadIds,
@@ -5123,7 +5246,7 @@ export const useGameStore = create<Store>()(
               // choose from it. confirmRetentions releases everyone else.
               retainedPlayers: nextAuctionType === "mini"
                 ? miniKeptIds
-                : [],
+                : megaRequiredIds,
               captainContinuityId: incumbentCaptainId && eligibleSquadIdSet.has(incumbentCaptainId)
                 ? incumbentCaptainId
                 : null,
@@ -5135,8 +5258,8 @@ export const useGameStore = create<Store>()(
               totalPurse: nextAuctionType === "mini" ? getMiniAuctionPurseLakhs() : getTotalPurseLakhs(),
               remainingPurse: nextAuctionType === "mini"
                 ? Math.max(0, getMiniAuctionPurseLakhs() - miniKeptSalary)
-                : getTotalPurseLakhs(),
-              spentAmount: miniKeptSalary,
+                : getTotalPurseLakhs() - megaRequiredCost,
+              spentAmount: nextAuctionType === "mini" ? miniKeptSalary : megaRequiredCost,
               rtmCardsTotal: nextAuctionType === "mini" ? 0 : getRtmCardsForRetentions(0),
               // RTM usage belongs to one auction only. Carrying this counter
               // across seasons is invisible in the first 2028 mega auction,
@@ -5146,6 +5269,13 @@ export const useGameStore = create<Store>()(
               softSquadTarget: id === state.userTeamId ? 24 : pickSoftSquadTarget(),
             }];
           }));
+          const captainEvents: DeveloperActivity[] = Object.entries(resetTeams).flatMap(([id, team]) => {
+            const review = state.teams[id]?.captainReview;
+            if (!review?.replace || id === state.userTeamId || !team.captainContinuityId || team.captainContinuityId === review.captainId) return [];
+            return [{ id: `captain-review:${id}:${completedSeason}:${review.captainId}`, date: dates.retentionDate, season: completedSeason, category: "captaincy" as const,
+              title: `${state.players[review.captainId]?.name ?? review.captainId} replaced as ${team.shortName} captain`,
+              detail: `${review.reason} Successor: ${resetPlayers[team.captainContinuityId]?.name ?? team.captainContinuityId}.` }];
+          });
           const retainedPlayerIds = new Set(
             Object.values(resetTeams).flatMap((team) => team.retainedPlayers),
           );
@@ -5167,6 +5297,17 @@ export const useGameStore = create<Store>()(
             preparedPool,
             getReferencedRecordPlayerIds(state.players, state.careerSeasonArchives),
           );
+          const generatedAvailability = generateSeasonAvailability({
+            season: nextSeason, seed: state.saveId || state.fixtureSeed, players: resetPlayers,
+            activeInjuries: state.activeInjuries, injuryHistory: state.injuryHistory,
+            performance: archivedPerformance, international: internationalProgrammePreview(nextSeason), previousInternational,
+          });
+          const availabilityEvents: DeveloperActivity[] = generatedAvailability.map(period => ({
+            id: period.id, season: nextSeason, date: dates.retentionDate, category: "availability",
+            title: resetPlayers[period.playerId].name + " · " + (period.status === "provisional"
+              ? "availability provisional" : period.status === "restricted" ? "restricted return" : "IPL absence confirmed"),
+            detail: [period.reason, iplAvailabilityWindow(period), period.detail].filter(Boolean).join(" · "),
+          }));
           await stage(`Retention 11/11 · Persisting ${Object.keys(resetPlayers).length} players and opening retention...`);
           set({
             currentSeason: nextSeason,
@@ -5175,6 +5316,9 @@ export const useGameStore = create<Store>()(
             fixtureSeed: uuidv4(),
             players: resetPlayers,
             teams: resetTeams,
+            availabilityPeriods: [...state.availabilityPeriods.filter(period => period.season !== nextSeason), ...generatedAvailability],
+            reviewedAvailabilitySeason: nextSeason,
+            developerActivity: mergeDeveloperActivity(state.developerActivity, [...captainEvents, ...availabilityEvents]),
             auction: {
               type: nextAuctionType,
               season: nextSeason,
@@ -5217,10 +5361,7 @@ export const useGameStore = create<Store>()(
             injuryHistory: [],
             processedInjuryMatchIds: [],
             processedInjuryDateKeys: [],
-            // Trade records are scoped to the active season's trade window.
-            // Start the new retention phase with a clean ledger so prior-season
-            // completed trades do not appear in the current season's history.
-            tradeRecords: [],
+            tradeNegotiations: [],
             tradeOffers: [],
             tradeNegotiationCooldowns: {},
             processedAITradeDateKeys: state.processedAITradeDateKeys,
@@ -5261,7 +5402,7 @@ export const useGameStore = create<Store>()(
             }];
           }));
           await stage(`Archive 2/14 · Building compact archive from ${archive.fixtures.length} playoff fixtures...`);
-          const { reputationAchievements, relationshipMatches, ...archiveForHistory } = archive;
+          const { reputationAchievements, relationshipMatches, captainIdsByTeam, ...archiveForHistory } = archive;
           const previousArchive = state.careerSeasonArchives.find((record) => record.season === archive.season);
           // Aggregated season totals are tiny compared with delivery archives
           // and are the authoritative repair source for player profile history.
@@ -5270,7 +5411,7 @@ export const useGameStore = create<Store>()(
           const archivedStats = Object.keys(archive.playerStats ?? {}).length > 0
             ? archive.playerStats
             : previousArchive?.playerStats ?? {};
-          const compactArchive = { ...archiveForHistory, playerStats: archivedStats };
+          const compactArchive = { ...archiveForHistory, timelineFixtures: archive.timelineFixtures ?? previousArchive?.timelineFixtures, playerStats: archivedStats };
           const careerSeasonArchives = [
             compactArchive,
             ...state.careerSeasonArchives.filter((record) => record.season !== archive.season),
@@ -5456,6 +5597,13 @@ export const useGameStore = create<Store>()(
             leagueHistory: [...HISTORICAL_LEAGUE_HISTORY, ...state.simulatedLeagueHistory],
             seed: state.saveId || state.fixtureSeed,
           });
+          const reviewedTeams = Object.fromEntries(Object.entries(lifecycle.teams).map(([teamId, team]) => {
+            const review = reviewedCareerStaff.performanceReviews?.find((item) => item.season === archive.season && item.teamId === teamId);
+            const wonPreviousSeason = state.simulatedLeagueHistory.some((item) => item.season === archive.season - 1 && item.championTeamId === teamId);
+            const captainId = captainIdsByTeam?.[teamId] ?? team.captainContinuityId;
+            const reviewTeam = { ...team, captainContinuityId: captainId };
+            return [teamId, review ? { ...reviewTeam, captainReview: reviewCaptain(reviewTeam, review, wonPreviousSeason, captainId ? normalizedPlayers[captainId] : undefined) } : reviewTeam];
+          }));
           await stage(`Archive 12/14 · Applying annual staff development...`);
           const developedCareerStaff = processAnnualStaffDevelopment({
             state: reviewedCareerStaff,
@@ -5487,7 +5635,7 @@ export const useGameStore = create<Store>()(
             offseasonStats: offseason.period,
             careerT20ProcessedOffseasonKeys: Array.from(new Set([...state.careerT20ProcessedOffseasonKeys, offseasonKey])),
             players: developedPlayersWithSeasonStats,
-            teams: lifecycle.teams,
+            teams: reviewedTeams,
             activeInjuries: withoutRetiredInjuries(state.activeInjuries, retiredIds),
             injuryHistory: withoutRetiredInjuryHistory(state.injuryHistory, retiredIds),
             auctionTargets: removeResolvedAuctionTargets(state.auctionTargets, retiredIds),
@@ -5506,6 +5654,7 @@ export const useGameStore = create<Store>()(
             ].filter((record, index, records) => records.findIndex((candidate) => candidate.playerId === record.playerId && candidate.season === record.season) === index),
             careerStaff,
             careerRelationships,
+            developerActivity: mergeDeveloperActivity(state.developerActivity, [ ...staffReviewActivities(reviewedCareerStaff, state.teams, careerSeasonArchives), ...internationalRetirementActivities(normalizedPlayers) ]),
           });
       },
 
@@ -5586,7 +5735,7 @@ export const useGameStore = create<Store>()(
             teams: state.teams,
             activeInjuries: state.activeInjuries,
             records: state.injuryReplacementRecords,
-            unsoldPlayerIds: getInjuryReplacementPoolIds(state.players, state.auction),
+            unsoldPlayerIds: getInjuryReplacementPoolIds(state.players, state.auction, state.currentSeason, state.availabilityPeriods),
           });
           if (!result) return state;
           signed = true;
@@ -5619,7 +5768,7 @@ export const useGameStore = create<Store>()(
               seasonFinalDate: input.seasonFinalDate,
               teamFinalLeagueDate,
             })) return;
-            const replacementPoolIds = getInjuryReplacementPoolIds(players, state.auction);
+            const replacementPoolIds = getInjuryReplacementPoolIds(players, state.auction, state.currentSeason, state.availabilityPeriods);
             const candidates = eligibleInjuryReplacementCandidates({
               injury,
               players,
@@ -5669,7 +5818,8 @@ export const useGameStore = create<Store>()(
         set((state) => {
           const auctionType = input.auctionType ?? getAuctionTypeForSeason(state.currentSeason + 1);
           if (
-            !isTradeWindowOpen(input.date, input.finalDate, state.currentSeason)
+            state.auction?.phase === "retention"
+            || !isTradeWindowOpen(input.date, input.finalDate, state.currentSeason)
             || input.proposerTeamId === input.recipientTeamId
             || input.offeredPlayerIds.length < 1
             || input.offeredPlayerIds.length > 3
@@ -5685,11 +5835,15 @@ export const useGameStore = create<Store>()(
           const retiredPlayerIds = getRetiredPlayerIds(state);
           if (allIds.some((id) => retiredPlayerIds.has(id))) return state;
           if (state.tradeRecords.some((record) => (
-            record.season === state.currentSeason
+            record.source !== "opening"
+            && record.season === state.currentSeason
             && [...record.outgoingPlayerIds, ...record.incomingPlayerIds].some((id) => allIds.includes(id))
           ))) return state;
           if (!input.offeredPlayerIds.every((id) => proposer.squad.includes(id))
             || !input.requestedPlayerIds.every((id) => recipient.squad.includes(id))) return state;
+          if ([proposer, recipient].some(team => getClubLegendTradeLocks(
+            team, state.players, state.clubFigureTierOverrides, state.clubFigureProgression,
+          ).some(id => allIds.includes(id)))) return state;
 
           const offeredPlayers = input.offeredPlayerIds.map((id) => state.players[id]);
           const requestedPlayers = input.requestedPlayerIds.map((id) => state.players[id]);
@@ -5699,6 +5853,19 @@ export const useGameStore = create<Store>()(
           ];
           const proposerSquad = projectedSquad(proposer, input.offeredPlayerIds, input.requestedPlayerIds);
           const recipientSquad = projectedSquad(recipient, input.requestedPlayerIds, input.offeredPlayerIds);
+          if (auctionType === "mega") {
+            const canCommit = (ids: string[], incoming: Player[]) => {
+              const incomingIds = new Set(incoming.map((p) => p.id));
+              const required = ids.map((id) => state.players[id]).filter((p): p is Player => Boolean(p) && (
+                p.megaTradeRetentionSeason === state.currentSeason + 1 || (incomingIds.has(p.id) && Math.max(p.currentBatting, p.currentBowling) >= 86)
+              ));
+              const capped = required.filter((p) => p.isCapped || p.nationality === "Overseas").length;
+              return required.length <= getMaxTotalRetentions() && capped <= getMaxCappedRetentions()
+                && required.length - capped <= getMaxUncappedRetentions()
+                && calculateTotalRetentionCost(required.map((p) => p.id), state.players) <= getTotalPurseLakhs();
+            };
+            if (!canCommit(proposerSquad, requestedPlayers) || !canCommit(recipientSquad, offeredPlayers)) return state;
+          }
           const overseasCount = (ids: string[]) => ids.filter((id) => state.players[id]?.nationality !== "Indian").length;
           const tradeOverseasLimit = (team: Team) => Math.max(
             team.overseasPlayersMax ?? worldRules().maxOverseasInSquad,
@@ -5721,7 +5888,18 @@ export const useGameStore = create<Store>()(
             season: state.currentSeason,
             currentInjured: Boolean(state.activeInjuries[player.id]),
           });
-          const recipientOutgoingValue = calculateTradePackageValue(requestedPlayers.map((player) => value(recipient, player)));
+          if (!tradeBlockCache || tradeBlockCache.players !== state.players || tradeBlockCache.teams !== state.teams || tradeBlockCache.archives !== state.careerSeasonArchives || tradeBlockCache.injuries !== state.activeInjuries || tradeBlockCache.trades !== state.tradeRecords || tradeBlockCache.season !== state.currentSeason || tradeBlockCache.finalDate !== input.finalDate) {
+            const listed = getTradeablePlayers({
+              players: state.players, teams: state.teams, season: state.currentSeason,
+              seasonStats: Object.fromEntries(state.careerSeasonArchives.map((archive) => [archive.season, archive.playerStats])),
+              excludedIds: new Set([...Object.keys(state.activeInjuries), ...state.tradeRecords.filter((record) => record.season === state.currentSeason && isTradeWindowOpen(record.date, input.finalDate, state.currentSeason)).flatMap((record) => [...record.outgoingPlayerIds, ...record.incomingPlayerIds])]),
+            });
+            const idsByTeam = new Map<string, Set<string>>();
+            listed.filter((entry) => entry.kind === "club").forEach((entry) => { const ids = idsByTeam.get(entry.teamId) ?? new Set<string>(); ids.add(entry.playerId); idsByTeam.set(entry.teamId, ids); });
+            tradeBlockCache = { players: state.players, teams: state.teams, archives: state.careerSeasonArchives, injuries: state.activeInjuries, trades: state.tradeRecords, season: state.currentSeason, finalDate: input.finalDate, idsByTeam };
+          }
+          const clubListedIds = tradeBlockCache.idsByTeam.get(recipient.id) ?? new Set<string>();
+          const recipientOutgoingValue = calculateTradePackageValue(requestedPlayers.map((player) => requestedTradeValue(value(recipient, player), player.id, clubListedIds)));
           const recipientIncomingValue = calculateTradePackageValue(offeredPlayers.map((player) => value(recipient, player)));
           const recipientWillingness = requestedPlayers.reduce((best, player) => {
             const current = willingness(recipient, player);
@@ -5773,6 +5951,7 @@ export const useGameStore = create<Store>()(
               currentTeamId: toTeamId,
               lastTradedSeason: state.currentSeason,
               lastTradedToTeamId: toTeamId,
+              megaTradeRetentionSeason: auctionType === "mega" && Math.max(player.currentBatting, player.currentBowling) >= 86 ? state.currentSeason + 1 : undefined,
               basePrice: salary,
               isRetained: auctionType === "mega",
               retainedByTeamId: auctionType === "mega" ? toTeamId : null,
@@ -5811,6 +5990,16 @@ export const useGameStore = create<Store>()(
             completed = true;
             return state;
           }
+          const tradeDeadline = input.stageNegotiation && input.finalDate
+            ? getTradeWindowDates(input.finalDate, state.currentSeason).endsOn : undefined;
+          if (tradeDeadline
+            && input.date < tradeDeadline) {
+            const closesOn = getTradeNegotiationCloseDate(input.date, tradeDeadline, `${state.saveId || state.fixtureSeed}:${proposer.id}:${requestedPlayers[0].id}`);
+            completed = true;
+            return { tradeNegotiations: [...(state.tradeNegotiations ?? []), {
+              offer: record, closesOn, status: "pending",
+            }] };
+          }
           completed = true;
           return {
             players: nextPlayers,
@@ -5832,19 +6021,41 @@ export const useGameStore = create<Store>()(
         else delete next[teamId];
         return { tradeNegotiationCooldowns: next };
       }),
+      setClubTradeLabel: (teamId, playerId, label) => set((state) => {
+        if (!state.teams[teamId]?.squad.includes(playerId) || teamId !== state.userTeamId) return state;
+        const labels = { ...(state.clubTradeLabels[teamId] ?? {}) };
+        const limit = label === "untradeable" ? 5 : 3;
+        if (label && labels[playerId] !== label && state.teams[teamId].squad.filter((id) => labels[id] === label).length >= limit) return state;
+        if (label) labels[playerId] = label;
+        else delete labels[playerId];
+        return { clubTradeLabels: { ...state.clubTradeLabels, [teamId]: labels } };
+      }),
 
       processAITrades: ({ date, finalDate, standingsTeamIds }) => {
         const snapshot = get();
-        if (!isTradeWindowOpen(date, finalDate, snapshot.currentSeason) || snapshot.processedAITradeDateKeys.includes(date)) return [];
-        // Calendar simulation advances between fixtures rather than visiting
-        // every calendar day. Do not require a handful of exact day numbers,
-        // otherwise most saves never invoke the AI trade pass at all.
+        const pendingDeals = (snapshot.tradeNegotiations ?? []).filter(item => item.status === "pending" && item.offer.season === snapshot.currentSeason);
+        const dueDeals = finalDate ? pendingDeals.filter(item => item.closesOn <= date) : [];
+        for (const pending of dueDeals) {
+          const offer = pending.offer;
+          const completed = get().executeTrade({ proposerTeamId: offer.fromTeamId, recipientTeamId: offer.toTeamId,
+            offeredPlayerIds: offer.outgoingPlayerIds, requestedPlayerIds: offer.incomingPlayerIds,
+            salaries: offer.salaries, explanation: offer.explanation, date, finalDate });
+          set(state => ({ tradeNegotiations: state.tradeNegotiations?.map(item => item === pending
+            ? { ...item, status: completed ? "completed" : "collapsed", resolvedOn: date } : item) }));
+        }
+        if (dueDeals.length) {
+          if (!snapshot.processedAITradeDateKeys.includes(date)) {
+            set(state => ({ processedAITradeDateKeys: [...state.processedAITradeDateKeys, date] }));
+          }
+          return get().tradeRecords.slice(snapshot.tradeRecords.length);
+        }
+        if (!isAITradeDay(date, finalDate, snapshot.currentSeason, snapshot.saveId || snapshot.fixtureSeed) || snapshot.processedAITradeDateKeys.includes(date)) return [];
         set((state) => ({ processedAITradeDateKeys: [...state.processedAITradeDateKeys, date] }));
         const state = get();
         const auctionType = getAuctionTypeForSeason(state.currentSeason + 1);
         const family = (player: Player) => player.role === "Pace Bowler" ? "pace" : player.role === "Spin Bowler" ? "spin" : player.role === "WK-Batsman" ? "keeper" : player.role === "All-Rounder" ? "allrounder" : "bat";
         const strength = (player: Player) => Math.max(player.currentBatting ?? 0, player.currentBowling ?? 0);
-        const tradeCount = (teamId: string) => state.tradeRecords.filter((record) => record.season === state.currentSeason && (record.fromTeamId === teamId || record.toTeamId === teamId)).length;
+        const tradeCount = (teamId: string) => [...state.tradeRecords, ...pendingDeals.map(item => item.offer)].filter((record) => record.source !== "opening" && record.season === state.currentSeason && (record.fromTeamId === teamId || record.toTeamId === teamId)).length;
         const rankOf = (teamId: string) => { const index = standingsTeamIds.indexOf(teamId); return index >= 0 ? index + 1 : 5; };
           const desiredRoleDepth: Record<string, number> = {
             bat: 5,
@@ -5862,8 +6073,76 @@ export const useGameStore = create<Store>()(
           };
         const capFor = (team: Team) => { const rank = rankOf(team.id); if (rank <= 3) return 1; if (rank >= 9) return severeWeakness(team) ? 4 : 3; if (rank >= 7) return severeWeakness(team) ? 3 : 2; return severeWeakness(team) ? 2 : 1; };
         const hash = (value: string) => Array.from(value).reduce((total, char) => ((total * 31) + char.charCodeAt(0)) >>> 0, 2166136261);
+        // Clubs are reluctant to move a player straight after acquiring them.
+        // Keep a small, season-stable chance so exceptional deals remain possible.
+        const negotiatingIds = new Set(pendingDeals.flatMap(({ offer }) => [...offer.incomingPlayerIds, ...offer.outgoingPlayerIds]));
+        const legendIds = new Set(Object.values(state.teams).flatMap(team =>
+          getClubLegendTradeLocks(team, state.players, state.clubFigureTierOverrides, state.clubFigureProgression)));
+        const eligibleForAITrade = (player: Player) => !legendIds.has(player.id) && !negotiatingIds.has(player.id) && (player.lastTradedSeason !== state.currentSeason - 1
+          || hash(`${state.saveId || state.fixtureSeed}:${state.currentSeason}:${player.id}:repeat-trade`) % 100 < 15);
         const teams = Object.values(state.teams).filter((team) => team.id !== state.userTeamId && tradeCount(team.id) < capFor(team));
         const ordered = teams.sort((a, b) => rankOf(b.id) - rankOf(a.id));
+        // A club under captaincy pressure can seek an established leader when
+        // its own squad has no credible successor. A rejected deal never changes leadership.
+        const successionBlock = getTradeablePlayers({
+          players: state.players, teams: state.teams, season: state.currentSeason,
+          seasonStats: Object.fromEntries(state.careerSeasonArchives.map((archive) => [archive.season, archive.playerStats])),
+          excludedIds: new Set([...Object.keys(state.activeInjuries), ...state.tradeRecords.filter((record) => record.season === state.currentSeason && isTradeWindowOpen(record.date, finalDate, state.currentSeason)).flatMap((record) => [...record.outgoingPlayerIds, ...record.incomingPlayerIds])]),
+        }).filter((entry) => entry.kind === "player");
+        for (const seeker of ordered) {
+          if (auctionType === "mega" || seeker.captainReview?.season !== state.currentSeason || !seeker.captainReview.replace || captaincySuccessor(seeker, state.players, state.currentSeason)) continue;
+          const targets = successionBlock.filter((entry) => entry.teamId !== seeker.id && entry.teamId !== state.userTeamId)
+            .map((entry) => ({ entry, player: state.players[entry.playerId], team: state.teams[entry.teamId] }))
+            .filter(({ player, team }) => player && team && eligibleForAITrade(player) && strength(player) >= 82 && (player.captaincy ?? 0) >= 75 && !player.isIplCaptaincyUnavailable && (player.iplCaptaincyUninterestedThroughSeason ?? 0) < state.currentSeason && team.captainContinuityId !== player.id && tradeCount(team.id) < capFor(team))
+            .sort((a, b) => Number(b.entry.motive === "captaincy") - Number(a.entry.motive === "captaincy") || (b.player.captaincy ?? 0) - (a.player.captaincy ?? 0) || strength(b.player) - strength(a.player));
+          if (targets.length) set((current) => ({ developerActivity: mergeDeveloperActivity(current.developerActivity, [{ id: `captain-targets:${state.currentSeason}:${seeker.id}`, date, season: state.currentSeason, category: "captaincy", title: `${seeker.shortName} sought a captaincy successor`, detail: `Trade targets considered: ${targets.map(({ player, entry }) => `${player.name}${entry.motive === "captaincy" ? " (seeking captaincy)" : " (seeking a move)"}`).join(", ")}. No trade is guaranteed.` }]) }));
+          const outgoing = seeker.squad.map(id => state.players[id]).filter((p): p is Player => Boolean(p) && eligibleForAITrade(p) && p.id !== seeker.captainContinuityId && p.id !== seeker.viceCaptainContinuityId && !state.activeInjuries[p.id]).sort((a, b) => strength(b) - strength(a)).slice(0, 15);
+          for (const { player, team } of targets) for (const offered of outgoing) {
+            const incomingValue = calculateTeamTradeValue({ player, team: seeker, players: state.players, season: state.currentSeason, auctionType });
+            const outgoingValue = calculateTeamTradeValue({ player: offered, team: seeker, players: state.players, season: state.currentSeason, auctionType });
+            if (incomingValue < outgoingValue * 0.9) continue;
+            const before = get().tradeRecords.length;
+            const completed = get().executeTrade({ proposerTeamId: seeker.id, recipientTeamId: team.id, offeredPlayerIds: [offered.id], requestedPlayerIds: [player.id], salaries: { [player.id]: getTradeSalaryBand(player, state.currentSeason).demand }, date, finalDate, auctionType, explanation: `${seeker.shortName} traded for ${player.name} as a captaincy successor after consecutive disappointing seasons.` });
+            if (completed) {
+              set((current) => ({ teams: { ...current.teams, [seeker.id]: { ...current.teams[seeker.id], captainContinuityId: player.id, viceCaptainContinuityId: current.teams[seeker.id].viceCaptainContinuityId === player.id ? null : current.teams[seeker.id].viceCaptainContinuityId, captainReview: undefined } }, developerActivity: mergeDeveloperActivity(current.developerActivity, [{ id: `captain-trade:${seeker.id}:${state.currentSeason}:${player.id}`, date, season: state.currentSeason, category: "captaincy", title: `${player.name} appointed ${seeker.shortName} captain`, detail: `Traded in to replace ${state.players[seeker.captainReview!.captainId]?.name ?? "the previous captain"} after consecutive disappointing seasons.` }]) }));
+              return get().tradeRecords.slice(before);
+            }
+          }
+        }
+        // Explore a star-for-star deal roughly every third season. Avoid the
+        // pre-mega window: there is no sensible reason to pay a premium for a
+        // player who may immediately enter the auction. Normal validation still
+        // decides whether either roster, purse and the receiving club permit it.
+        const recentStarTrade = Object.values(state.players).some((player) =>
+          strength(player) >= 86 && (player.lastTradedSeason ?? 0) >= state.currentSeason - 2,
+        );
+        if (auctionType !== "mega" && !recentStarTrade) {
+          const block = getTradeablePlayers({
+            players: state.players, teams: state.teams, season: state.currentSeason,
+            seasonStats: Object.fromEntries(state.careerSeasonArchives.map((archive) => [archive.season, archive.playerStats])),
+            excludedIds: new Set([...Object.keys(state.activeInjuries), ...state.tradeRecords.filter((record) => record.season === state.currentSeason && isTradeWindowOpen(record.date, finalDate, state.currentSeason)).flatMap((record) => [...record.outgoingPlayerIds, ...record.incomingPlayerIds])]),
+          }).filter((entry) => entry.rating >= 86);
+          for (const entry of block) {
+            const partner = ordered.find((team) => team.id === entry.teamId);
+            const requested = state.players[entry.playerId];
+            if (!partner || !requested || !eligibleForAITrade(requested) || requested.id === partner.captainContinuityId) continue;
+            for (const seeker of ordered) {
+              if (seeker.id === partner.id) continue;
+              const options = seeker.squad.map((id) => state.players[id]).filter((player): player is Player => Boolean(player)
+                && eligibleForAITrade(player) && strength(player) >= 82 && player.id !== seeker.captainContinuityId && player.id !== seeker.viceCaptainContinuityId
+                && !state.activeInjuries[player.id] && strength(player) <= strength(requested) + 2)
+                .sort((a, b) => strength(b) - strength(a));
+              for (const offered of options) {
+                const incoming = calculateTeamTradeValue({ player: requested, team: seeker, players: state.players, season: state.currentSeason, auctionType });
+                const outgoing = calculateTeamTradeValue({ player: offered, team: seeker, players: state.players, season: state.currentSeason, auctionType });
+                if (incoming < outgoing * 0.9) continue;
+                const before = get().tradeRecords.length;
+                const completed = get().executeTrade({ proposerTeamId: seeker.id, recipientTeamId: partner.id, offeredPlayerIds: [offered.id], requestedPlayerIds: [requested.id], salaries: { [requested.id]: getTradeSalaryBand(requested, state.currentSeason).demand }, date, finalDate, auctionType, stageNegotiation: true });
+                if (completed) return get().tradeRecords.slice(before);
+              }
+            }
+          }
+        }
         for (const seeker of ordered) {
           if (rankOf(seeker.id) <= 3 && hash(`${date}:${seeker.id}`) % 100 >= 8) continue;
           const seekerPlayers = seeker.squad.map((id) => state.players[id]).filter((p): p is Player => Boolean(p));
@@ -5889,11 +6168,11 @@ export const useGameStore = create<Store>()(
           })[0];
           const likelyStartingIds = new Set(seekerPlayers.slice().sort((a, b) => strength(b) - strength(a)).slice(0, 11).map((p) => p.id));
           const outgoing = seekerPlayers
-            .filter((p) => family(p) === surplusRole && p.id !== seeker.captainContinuityId && p.id !== seeker.viceCaptainContinuityId && strength(p) <= 84)
+            .filter((p) => eligibleForAITrade(p) && family(p) === surplusRole && p.id !== seeker.captainContinuityId && p.id !== seeker.viceCaptainContinuityId && strength(p) <= 84)
             .sort((a, b) => Number(likelyStartingIds.has(a.id)) - Number(likelyStartingIds.has(b.id)) || strength(a) - strength(b));
           for (const partner of ordered) {
             if (partner.id === seeker.id || tradeCount(partner.id) >= capFor(partner)) continue;
-            const targets = partner.squad.map((id) => state.players[id]).filter((p): p is Player => Boolean(p) && family(p) === need && p.id !== partner.captainContinuityId && p.id !== partner.viceCaptainContinuityId).sort((a, b) => strength(b) - strength(a));
+            const targets = partner.squad.map((id) => state.players[id]).filter((p): p is Player => Boolean(p) && eligibleForAITrade(p) && family(p) === need && p.id !== partner.captainContinuityId && p.id !== partner.viceCaptainContinuityId).sort((a, b) => strength(b) - strength(a));
             for (const offered of outgoing) for (const requested of targets) {
               const offeredRating = strength(offered);
               const requestedRating = strength(requested);
@@ -5913,7 +6192,7 @@ export const useGameStore = create<Store>()(
               if (seekerIncoming < seekerOutgoing * 0.94) continue;
               if (!isTradeBalanced({ offeredValue: partnerIncoming, requestedValue: partnerOutgoing, requestedWillingness: getTeamTradeWillingness({ player: requested, team: partner, players: state.players, season: state.currentSeason, currentInjured: Boolean(state.activeInjuries[requested.id]) }), requestedPremium: getRequestedTradePremium([requested]) })) continue;
               const before = get().tradeRecords.length;
-              const completed = get().executeTrade({ proposerTeamId: seeker.id, recipientTeamId: partner.id, offeredPlayerIds: [offered.id], requestedPlayerIds: [requested.id], salaries: { [requested.id]: getTradeSalaryBand(requested, state.currentSeason).demand }, date, finalDate, auctionType, explanation: `AI trade: ${seeker.shortName} addressed ${need} depth` });
+              const completed = get().executeTrade({ proposerTeamId: seeker.id, recipientTeamId: partner.id, offeredPlayerIds: [offered.id], requestedPlayerIds: [requested.id], salaries: { [requested.id]: getTradeSalaryBand(requested, state.currentSeason).demand }, date, finalDate, auctionType, stageNegotiation: true, explanation: `${seeker.shortName} sought more ${need === "bat" ? "batting" : need === "keeper" ? "wicketkeeping" : need} depth` });
               if (completed) return get().tradeRecords.slice(before);
             }
           }
@@ -5940,7 +6219,7 @@ export const useGameStore = create<Store>()(
           })[0] ?? "pace";
           const likelyStartingIds = new Set(seekerPlayers.slice().sort((a, b) => strength(b) - strength(a)).slice(0, 11).map((player) => player.id));
           const outgoingPool = seekerPlayers
-            .filter((player) => !likelyStartingIds.has(player.id)
+            .filter((player) => eligibleForAITrade(player) && !likelyStartingIds.has(player.id)
               && player.id !== seeker.captainContinuityId
               && player.id !== seeker.viceCaptainContinuityId
               && strength(player) <= 81)
@@ -5952,7 +6231,7 @@ export const useGameStore = create<Store>()(
             if (partner.id === seeker.id || tradeCount(partner.id) >= capFor(partner)) continue;
             const targets = partner.squad
               .map((id) => state.players[id])
-              .filter((player): player is Player => Boolean(player)
+              .filter((player): player is Player => Boolean(player) && eligibleForAITrade(player)
                 && family(player) === need
                 && player.id !== partner.captainContinuityId
                 && player.id !== partner.viceCaptainContinuityId
@@ -6058,13 +6337,15 @@ export const useGameStore = create<Store>()(
       completeOffseasonAutomatically: async () => {
         const initial = get();
         if (initial.auction?.phase !== "retention") return false;
-        initial.autoRetainPlayers();
+        const userTeam = initial.teams[initial.userTeamId];
+        const officialOpening = userTeam && hasOfficialOpeningRetentions(userTeam, initial.currentSeason);
+        if (!officialOpening) initial.autoRetainPlayers();
         get().confirmRetentions();
         // Retention validation can reject a stale/corrupted selection without
         // changing the auction phase. Retry once from the freshly updated
         // store state, then stop safely instead of entering an auction with
         // no committed retention lists.
-        if (get().auction?.phase === "retention") {
+        if (!officialOpening && get().auction?.phase === "retention") {
           get().autoRetainPlayers();
           get().confirmRetentions();
         }
@@ -6143,8 +6424,13 @@ export const useGameStore = create<Store>()(
           processedInjuryDateKeys: [],
           injuryReplacementRecords: [],
           tradeRecords: [],
+          tradeNegotiations: [],
           tradeOffers: [],
           tradeNegotiationCooldowns: {},
+          clubTradeLabels: {},
+          developerActivity: [],
+          availabilityPeriods: IPL_AVAILABILITY,
+          reviewedAvailabilitySeason: INITIAL_ACTIVE_SEASON,
           processedAITradeDateKeys: [],
           auctionMarketProfile: null,
           retiredPlayerSnapshots: {},
@@ -6175,6 +6461,8 @@ export const useGameStore = create<Store>()(
         fixtureSeed: state.fixtureSeed,
         currentDate: state.currentDate,
         currentSeason: state.currentSeason,
+        availabilityPeriods: state.availabilityPeriods,
+        reviewedAvailabilitySeason: state.reviewedAvailabilitySeason,
         auctionCycle: state.auctionCycle,
         players: state.players,
         teams: state.teams,
@@ -6220,8 +6508,11 @@ export const useGameStore = create<Store>()(
         processedInjuryDateKeys: state.processedInjuryDateKeys,
         injuryReplacementRecords: state.injuryReplacementRecords,
         tradeRecords: state.tradeRecords,
+        tradeNegotiations: state.tradeNegotiations,
         tradeOffers: state.tradeOffers,
         tradeNegotiationCooldowns: state.tradeNegotiationCooldowns,
+        clubTradeLabels: state.clubTradeLabels,
+        developerActivity: state.developerActivity,
         processedAITradeDateKeys: state.processedAITradeDateKeys,
         auctionMarketProfile: state.auctionMarketProfile,
         retiredPlayerSnapshots: state.retiredPlayerSnapshots,
@@ -6266,34 +6557,69 @@ export const useGameStore = create<Store>()(
           p.players ? { ...p.players } : current.players,
           migratedCurrentSeason - 1,
         );
-        const persistedRetiredPlayerIds = new Set([
-          ...(p.careerRetirementHistory ?? p.lastCareerRetirements ?? []).map((record) => record.playerId),
-          ...Object.keys(p.retiredPlayerSnapshots ?? {}),
+        const willJacks = migratedPlayers["will-jacks"];
+        if (willJacks) {
+          const corrected = correctWillJacksOpeningRole(willJacks);
+          const positionOverride = p.playerOverrides?.[willJacks.id];
+          migratedPlayers[willJacks.id] = {
+            ...corrected,
+            isOpener: positionOverride?.isOpener ?? corrected.isOpener,
+            onlyOpensOrBenched: positionOverride?.onlyOpensOrBenched ?? corrected.onlyOpensOrBenched,
+          };
+        }
+        const narine = migratedPlayers["sunil-narine"];
+        if (narine && p.playerOverrides?.[narine.id]?.hasBattedAt3 === undefined) {
+          migratedPlayers[narine.id] = correctNarineBattingPosition(narine);
+        }
+        const careerRetirementHistory = (p.careerRetirementHistory ?? p.lastCareerRetirements ?? []).map((record) =>
+          record.playerId.startsWith("regen-") ? { ...record, name: normalizeRegenName(record.name) } : record,
+        );
+        const retiredPlayerSnapshots = Object.fromEntries(Object.entries(p.retiredPlayerSnapshots ?? {})
+          .filter(([id, player]) => !isRemovedPlayingProfile(id, player.name)).map(([id, player]) => [
+          id,
+          id.startsWith("regen-") ? {
+            ...player, name: normalizeRegenName(player.name),
+          } : correctIplCareerStats(player),
+        ]));
+        const persistedRetiredPlayerIds = new Set<string>([
+          ...REMOVED_PLAYING_PROFILE_IDS,
+          ...Object.values(migratedPlayers).filter(player => isRemovedPlayingProfile(player.id, player.name)).map(player => player.id),
+          ...Object.values(p.retiredPlayerSnapshots ?? {}).filter(player => isRemovedPlayingProfile(player.id, player.name)).map(player => player.id),
+          ...careerRetirementHistory.map((record) => record.playerId),
+          ...Object.keys(retiredPlayerSnapshots),
         ]);
         persistedRetiredPlayerIds.forEach((playerId) => delete migratedPlayers[playerId]);
         Object.entries(migratedPlayers).forEach(([id, player]) => {
-          if (player.name.trim().toLocaleLowerCase("en-GB") === "ajinkya rahane") {
-            delete migratedPlayers[id];
-          } else if (player.name === "MS Dhoni" && player.isCapped) {
-            migratedPlayers[id] = { ...player, isCapped: false };
-          } else if (!player.isCapped && (player.internationalDebutDate || (player.t20iStats?.matches ?? 0) > 0)) {
-            migratedPlayers[id] = { ...player, isCapped: true };
+          const corrected = correctIplCareerStats(player);
+          if (!player.isCapped && (player.internationalDebutDate || (player.t20iStats?.matches ?? 0) > 0)) {
+            migratedPlayers[id] = { ...corrected, isCapped: true };
+          } else {
+            migratedPlayers[id] = corrected;
           }
         });
-        const cleanedTeams = Object.fromEntries(Object.entries(migratedTeams).map(([id, team]) => [
-          id,
-          {
+        const cleanedTeams = Object.fromEntries(Object.entries(migratedTeams).map(([id, team]) => {
+          const retainedPlayers = team.retainedPlayers.filter((playerId) => Boolean(migratedPlayers[playerId]));
+          const retentionPurse = migratedAuction?.phase === "retention"
+            && hasOfficialOpeningRetentions(team, migratedCurrentSeason)
+            && retainedPlayers.length !== team.retainedPlayers.length
+            ? validateMiniAuctionRetentions({ team, keptIds: retainedPlayers, players: migratedPlayers, season: migratedCurrentSeason })
+            : undefined;
+          return [id, {
             ...team,
             squad: team.squad.filter((playerId) => Boolean(migratedPlayers[playerId])),
-            retainedPlayers: team.retainedPlayers.filter((playerId) => Boolean(migratedPlayers[playerId])),
+            retainedPlayers,
+            ...(retentionPurse ? {
+              remainingPurse: retentionPurse.remainingPurse,
+              spentAmount: retentionPurse.totalSalary + getMiniRetentionDeduction(team, migratedCurrentSeason),
+            } : {}),
             captainContinuityId: team.captainContinuityId && migratedPlayers[team.captainContinuityId]
               ? team.captainContinuityId
               : null,
             viceCaptainContinuityId: team.viceCaptainContinuityId && migratedPlayers[team.viceCaptainContinuityId]
               ? team.viceCaptainContinuityId
               : null,
-          },
-        ]));
+          }];
+        }));
         Object.entries(migratedPlayers).forEach(([id, player]) => {
           if (player.name !== "Riyan Parag") return;
           migratedPlayers[id] = {
@@ -6303,22 +6629,45 @@ export const useGameStore = create<Store>()(
           };
         });
         const persistedAuctionSeason = String(migratedAuction?.season ?? migratedCurrentSeason);
+        let reviewedAvailabilitySeason = p.reviewedAvailabilitySeason ?? INITIAL_ACTIVE_SEASON;
+        let availabilityPeriods = [
+          ...IPL_AVAILABILITY,
+          ...(p.availabilityPeriods ?? []).filter(period => !IPL_AVAILABILITY.some(fixed => fixed.id === period.id)),
+        ];
+        if (migratedAuction?.phase === "retention" && reviewedAvailabilitySeason < migratedCurrentSeason) {
+          const generated = generateSeasonAvailability({
+            season: migratedCurrentSeason, seed: p.saveId || migratedFixtureSeed, players: migratedPlayers,
+            activeInjuries: p.activeInjuries ?? {}, injuryHistory: p.injuryHistory ?? [],
+            performance: normalizeCareerSeasonPerformance(p.careerSeasonArchives?.find(archive => archive.season === migratedCurrentSeason - 1)?.playerStats),
+            international: internationalProgrammePreview(migratedCurrentSeason),
+          });
+          availabilityPeriods = [...availabilityPeriods, ...generated];
+          reviewedAvailabilitySeason = migratedCurrentSeason;
+        }
+        availabilityPeriods = reviewSeasonAvailability(availabilityPeriods, migratedCurrentSeason,
+          p.currentDate ?? "", p.activeInjuries ?? {}, p.injuryHistory ?? [], undefined, migratedPlayers);
+        const isPendingAuctionRemoval = (id: string) => persistedRetiredPlayerIds.has(id) || (
+          migratedAuction?.phase === "live" && !migratedAuction.soldPlayerIds.includes(id)
+          && isIplAuctionWithdrawn(id, migratedAuction.season, availabilityPeriods)
+        );
+        const dropCurrentLot = Boolean(migratedAuction?.currentPlayer && isPendingAuctionRemoval(migratedAuction.currentPlayer.id));
         const sanitizedAuction = migratedAuction
           ? {
               ...migratedAuction,
-              allPlayerIds: migratedAuction.allPlayerIds.filter((id) => !persistedRetiredPlayerIds.has(id)),
+              allPlayerIds: migratedAuction.allPlayerIds.filter((id) => !isPendingAuctionRemoval(id)),
               soldPlayerIds: migratedAuction.soldPlayerIds.filter((id) => !persistedRetiredPlayerIds.has(id)),
-              unsoldPlayerIds: migratedAuction.unsoldPlayerIds.filter((id) => !persistedRetiredPlayerIds.has(id)),
-              sets: migratedAuction.sets.map((set) => ({
-                ...set,
-                playerIds: set.playerIds.filter((id) => !persistedRetiredPlayerIds.has(id)),
-              })),
+              unsoldPlayerIds: migratedAuction.unsoldPlayerIds.filter((id) => !isPendingAuctionRemoval(id)),
+              sets: migratedAuction.sets.map((set) => {
+                const playerIds = set.playerIds.filter((id) => !isPendingAuctionRemoval(id));
+                const currentIndex = set.playerIds.slice(0, set.currentIndex).filter((id) => !isPendingAuctionRemoval(id)).length;
+                return { ...set, playerIds, currentIndex, isCompleted: currentIndex >= playerIds.length };
+              }),
               saleHistory: migratedAuction.saleHistory.filter((sale) => !persistedRetiredPlayerIds.has(sale.playerId)),
-              currentPlayer: migratedAuction.currentPlayer && persistedRetiredPlayerIds.has(migratedAuction.currentPlayer.id)
+              currentPlayer: dropCurrentLot
                 ? null
                 : migratedAuction.currentPlayer,
-              ...(migratedAuction.currentPlayer && persistedRetiredPlayerIds.has(migratedAuction.currentPlayer.id)
-                ? { currentBid: 0, currentHighBidderTeamId: null, biddingHistory: [] }
+              ...(dropCurrentLot
+                ? { currentBid: 0, currentHighBidderTeamId: null, biddingHistory: [], rtm: null }
                 : {}),
             }
           : migratedAuction;
@@ -6359,6 +6708,7 @@ export const useGameStore = create<Store>()(
         if (
           sanitizedAuction?.phase === "retention"
           && expectedRetentionAuctionType === "mini"
+          && !Object.values(cleanedTeams).some(team => hasOfficialOpeningRetentions(team, sanitizedAuction.season))
         ) {
           const repairedCycle = repairMiniAuctionRetentionState({
             teams: cleanedTeams,
@@ -6434,7 +6784,10 @@ export const useGameStore = create<Store>()(
           auction: cycleAuction ?? null,
           teams: cycleTeams,
           players: pinFrozenPlayerAttributes(migratedCyclePlayers, p.frozenPlayerAttributes ?? {}),
-          auctionTargets: removeResolvedAuctionTargets(p.auctionTargets ?? {}, persistedRetiredPlayerIds),
+          auctionTargets: removeResolvedAuctionTargets(p.auctionTargets ?? {}, [
+            ...Array.from(persistedRetiredPlayerIds),
+            ...Object.keys(p.auctionTargets ?? {}).filter(id => isIplAuctionWithdrawn(id, migratedAuction?.season ?? migratedCurrentSeason, availabilityPeriods)),
+          ]),
           auctionTargetPriorities: removeResolvedAuctionTargets(p.auctionTargetPriorities ?? {}, persistedRetiredPlayerIds),
           playerShortlist: Array.from(new Set(p.playerShortlist ?? [])).filter((playerId) => Boolean(migratedCyclePlayers[playerId])),
           playerOverrides: p.playerOverrides ?? {},
@@ -6456,23 +6809,28 @@ export const useGameStore = create<Store>()(
           careerT20ProcessedMatchKeys: p.careerT20ProcessedMatchKeys ?? [],
           careerIplTrackingSeason: p.careerIplTrackingSeason ?? null,
           careerFastForwardTargetDate: p.careerFastForwardTargetDate ?? null,
-          activeInjuries: p.activeInjuries ?? {},
-          injuryHistory: p.injuryHistory ?? [],
+          availabilityPeriods,
+          reviewedAvailabilitySeason,
+          activeInjuries: Object.fromEntries(Object.entries(p.activeInjuries ?? {}).map(([id, injury]) => [id, normalizeShoulderInjury(injury as PlayerInjury)])),
+          injuryHistory: (p.injuryHistory ?? []).map(normalizeShoulderInjury),
           processedInjuryMatchIds: p.processedInjuryMatchIds ?? [],
           processedInjuryDateKeys: p.processedInjuryDateKeys ?? [],
           injuryReplacementRecords,
-          tradeRecords: p.tradeRecords ?? [],
+          tradeRecords: recoverHistoricalTrades(p.tradeRecords ?? [], { ...retiredPlayerSnapshots, ...migratedPlayers }, migratedCurrentSeason),
+          tradeNegotiations: p.tradeNegotiations ?? [],
           tradeOffers: p.tradeOffers ?? [],
           tradeNegotiationCooldowns: p.tradeNegotiationCooldowns ?? {},
+          clubTradeLabels: p.clubTradeLabels ?? {},
+          developerActivity: p.developerActivity ?? [],
           processedAITradeDateKeys: p.processedAITradeDateKeys ?? [],
           auctionMarketProfile,
-          retiredPlayerSnapshots: p.retiredPlayerSnapshots ?? {},
+          retiredPlayerSnapshots,
           lastCareerPostseasonSeason: repairedLastPostseasonSeason,
           lastCareerAgedSeason: p.lastCareerAgedSeason ?? null,
           lastCareerAuctionProcessedSeason: p.lastCareerAuctionProcessedSeason ?? null,
           pendingRetirementIntake: p.pendingRetirementIntake ?? 0,
           lastCareerRetirements: [],
-          careerRetirementHistory: p.careerRetirementHistory ?? p.lastCareerRetirements ?? [],
+          careerRetirementHistory,
           lastCareerGeneratedPlayerIds: [],
           scoutingAssignments: (p.scoutingAssignments ?? []).filter((assignment) => assignment.regionId !== "pakistan"),
           scoutingReports: (p.scoutingReports ?? []).filter((report) => report.regionId !== "pakistan"),
@@ -7120,6 +7478,7 @@ function ensureMinimumSquadSizes(
     );
   });
   const userTeamId = useGameStore.getState().userTeamId;
+  const season = Number(getActiveSeasonYear());
   const isWK = (p: Player) => !!(p.isWicketkeeper || p.isPartTimeWk || p.role === "WK-Batsman");
   const isFullTimeKeeper = (p: Player) => !!((p.isWicketkeeper || p.role === "WK-Batsman") && !p.isPartTimeWk);
   const isIndianBatter = (p: Player) => p.nationality === "Indian" && (p.role === "Batsman" || p.role === "WK-Batsman");
@@ -7153,6 +7512,7 @@ function ensureMinimumSquadSizes(
     p => !p.isRetained
       && !takenPlayerIds.has(p.id)
       && p.currentTeamId === null
+      && !isIplAuctionWithdrawn(p.id, season, useGameStore.getState().availabilityPeriods)
       && isPlayerAuctionEligible(p)
   );
 

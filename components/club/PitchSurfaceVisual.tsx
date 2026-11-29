@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useMemo } from "react";
+import { getPitchSurfaceStyle } from "./pitchSurfacePalette";
 import type { CuratorPitch } from "@/lib/data/pitchCurator";
 import { pitchCondition, type PitchPreparation } from "@/lib/logic/pitchPreparation";
 
@@ -29,39 +30,6 @@ const SURFACE_STYLES = {
   turner:   { grass: 0.43, dust: 0.78, cracks: 0.36, polish: 0.20 },
   cracked:  { grass: 0.39, dust: 0.66, cracks: 0.85, polish: 0.12 },
 } as const;
-
-const SURFACE_STYLE_BY_TYPE: Partial<Record<string, readonly [keyof typeof SURFACE_STYLES, string]>> = {
-  "Flat Track": ["batting", "#d4a574"],
-  "Hard Flat Deck": ["batting", "#d7b78e"],
-  "Ultra-Flat Track": ["batting", "#e4c093"],
-  "Belter": ["batting", "#d99962"],
-  "Ultra-Flat Batting Track": ["batting", "#e1b380"],
-  "Flat Batting Track": ["batting", "#c99464"],
-  "Hard Red Soil with High Bounce": ["pace", "#bd6948"],
-  "Hard and Bouncy": ["pace", "#b37357"],
-  "High Bounce and Pace": ["pace", "#a95740"],
-  "High Pace and Bounce": ["pace", "#b87951"],
-  "Green and Moist": ["seam", "#547544"],
-  "Seam Friendly": ["seam", "#71844b"],
-  "Grass and Seam Friendly": ["seam", "#638346"],
-  "Balanced Clay": ["balanced", "#927355"],
-  "Even Contest": ["balanced", "#aa8666"],
-  "Balanced True-Bounce Surface": ["balanced", "#b59872"],
-  "Balanced Contest": ["balanced", "#a18465"],
-  "Slow and Dry": ["turner", "#b29c77"],
-  "Turn and Bounce": ["turner", "#c08359"],
-  "Traditional Dry and Low": ["turner", "#c4a77e"],
-  "Low and Slow": ["turner", "#80705b"],
-  "Low and Gripping": ["turner", "#958270"],
-  "Low Bounce and Spin": ["turner", "#a08b6c"],
-  "Low and Dry": ["turner", "#bba784"],
-  "Extreme Spin and Grip": ["turner", "#9f8b75"],
-  "Dry and Spin Friendly": ["turner", "#c09c71"],
-  "Slow and Difficult to Time": ["turner", "#a89376"],
-  "Dry and Cracked": ["cracked", "#bda78d"],
-  "Variable and Uneven": ["cracked", "#aa9075"],
-  "Dry, Worn and Low Scoring": ["cracked", "#c7aa80"],
-};
 
 function surfaceSeed(pitchId: string) {
   let seed = 2166136261;
@@ -149,7 +117,7 @@ export default function PitchSurfaceVisual({ pitch, preparation, date, projected
   const seed = surfaceSeed(pitch.id);
   const cracks = useMemo(() => createCracks(seed), [seed]);
   const { soil, sliders } = pitchCondition(pitch, preparation, date);
-  const [family, tint] = SURFACE_STYLE_BY_TYPE[pitch.type] ?? ["balanced", "#a48563"];
+  const [family, tint] = getPitchSurfaceStyle(pitch.type);
   const style = SURFACE_STYLES[family];
   const clay = soil === "black" ? { light: "#8c7967", dark: "#56483c" } : { light: "#cf9d75", dark: "#8f5d42" };
   const grass = sliders.grassCover / 10;

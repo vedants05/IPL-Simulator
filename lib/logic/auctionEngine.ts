@@ -2048,7 +2048,8 @@ export function estimateRetentionWorth(player: Player, team: Team): number {
 
 export function decideAIRetentions(
   team: Team,
-  allPlayers: Record<string, Player>
+  allPlayers: Record<string, Player>,
+  retentionSeason?: number,
 ): string[] {
   const squad = team.squad
     .map(id => allPlayers[id])
@@ -2088,6 +2089,9 @@ export function decideAIRetentions(
 
   // Sort: rep-10 legends first, then cornerstones, then all others — all sub-sorted by worth
   allCandidates.sort((a, b) => {
+    const protectedTrade = (p: Player) => retentionSeason !== undefined && p.lastTradedToTeamId === team.id && (p.megaTradeRetentionSeason === retentionSeason || (p.lastTradedSeason === retentionSeason - 1 && ratingOf(p) >= 86));
+    const tradePriority = Number(protectedTrade(b.p)) - Number(protectedTrade(a.p));
+    if (tradePriority) return tradePriority;
     const aRep10 = a.isRep10 ? 2 : a.cornerstone ? 1 : 0;
     const bRep10 = b.isRep10 ? 2 : b.cornerstone ? 1 : 0;
     if (bRep10 !== aRep10) return bRep10 - aRep10;
@@ -2128,12 +2132,13 @@ export function decideAIRetentions(
       const slabCost = isCapped ? (slabs[cappedUsed] ?? slabs[slabs.length - 1] ?? 0) : UNCAPPED_SLAB;
       const spendCap = cornerstone ? cornerstoneSpendCap : maxRetentionSpend;
 
-      if (totalSpend + slabCost > spendCap && !isRep10) {
+      const protectedTrade = retentionSeason !== undefined && p.lastTradedToTeamId === team.id && (p.megaTradeRetentionSeason === retentionSeason || (p.lastTradedSeason === retentionSeason - 1 && ratingOf(p) >= 86));
+      if (totalSpend + slabCost > spendCap && !isRep10 && !protectedTrade) {
         if (cornerstone) continue; // never let a cheaper non-icon block the queue
         continue;
       }
 
-      if (cornerstone) {
+      if (cornerstone || protectedTrade) {
         retainedList.push(p.id);
         if (isCapped) cappedUsed++; else uncappedUsed++;
         totalSpend += slabCost;

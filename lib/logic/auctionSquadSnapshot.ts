@@ -13,7 +13,7 @@ export function getAuctionEndSquadIds(input: {
   // may itself have been traded, so reversing in this order restores the true
   // post-auction squad rather than accidentally adding that replacement back.
   [...input.tradeRecords]
-    .filter((record) => record.season === input.auctionSeason)
+    .filter((record) => record.source !== "opening" && record.season === input.auctionSeason)
     .reverse()
     .forEach((record) => {
       if (record.fromTeamId === input.team.id) {

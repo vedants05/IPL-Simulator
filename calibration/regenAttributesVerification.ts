@@ -328,7 +328,8 @@ const legacyRegens = Object.fromEntries(Array.from({ length: 100 }, (_, index) =
     country: "India",
     preferredRole: "BAT",
   });
-  const legacy = { ...generated };
+  assert.doesNotMatch(generated.name, /\(R\)$/i, "new regens should have unmarked names");
+  const legacy = { ...generated, name: `${generated.name}-2 (R)` };
   delete legacy.stamina;
   delete legacy.battingConsistency;
   delete legacy.consistency;
@@ -340,6 +341,8 @@ const migratedLegacy = initializeCareerPlayers(legacyRegens, 2028);
 const repeatedMigration = initializeCareerPlayers(legacyRegens, 2028);
 const reloadedMigration = initializeCareerPlayers(JSON.parse(JSON.stringify(migratedLegacy)), 2029);
 for (const [id, player] of Object.entries(migratedLegacy)) {
+  assert.equal(player.name, legacyRegens[id].name.replace(/-2 \(R\)$/, ""));
+  assert.equal(reloadedMigration[id].name, player.name);
   assert.ok(Number.isInteger(player.bowlingEconomyControl));
   assert.ok(player.bowlingEconomyControl! >= 1 && player.bowlingEconomyControl! <= 99);
   assert.equal(player.bowlingEconomyControl, repeatedMigration[id].bowlingEconomyControl);

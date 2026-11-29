@@ -1,4 +1,4 @@
-import type { IPLHistoryEntry, TradeRecord } from "@/lib/types";
+import type { IPLHistoryEntry, Player, TradeRecord } from "@/lib/types";
 
 interface SaleWithBids {
   teamId: string;
@@ -135,7 +135,8 @@ export function protectCompletedSeasonTeamsFromTrades(
 ): IPLHistoryEntry[] {
   return history.map((entry) => {
     const trade = tradeRecords.find((record) => (
-      String(record.season) === String(entry.season)
+      record.source !== "opening"
+      && String(record.season) === String(entry.season)
       && (record.outgoingPlayerIds.includes(playerId) || record.incomingPlayerIds.includes(playerId))
     ));
     if (!trade) return entry;
@@ -145,4 +146,33 @@ export function protectCompletedSeasonTeamsFromTrades(
       : trade.toTeamId;
     return entry.teamId === previousTeamId ? entry : { ...entry, teamId: previousTeamId };
   });
+}
+
+/** Older saves cleared the trade ledger but kept transfer markers on player histories. */
+export function recoverHistoricalTrades(
+  records: readonly TradeRecord[],
+  players: Record<string, Pick<Player, "iplHistory">>,
+  beforeSeason: number,
+): TradeRecord[] {
+  const known = new Set(records.map(record => record.id.replace(/^trade:/, "")));
+  const recovered = new Map<string, TradeRecord>();
+  for (const [playerId, player] of Object.entries(players)) {
+    for (const entry of player.iplHistory ?? []) {
+      const { tradeId, tradedFromTeamId: from, tradedToTeamId: to } = entry;
+      const match = tradeId && /^trade-(\d{4})-\d+-(\d{4}-\d{2}-\d{2})$/.exec(tradeId);
+      if (!tradeId || !match || known.has(tradeId) || match[1] !== String(entry.season)
+        || Number(match[1]) >= beforeSeason || !from || !to || from === to) continue;
+      let record = recovered.get(tradeId);
+      if (!record) {
+        record = { id: `trade:${tradeId}`, season: Number(match[1]), date: match[2], fromTeamId: from, toTeamId: to,
+          outgoingPlayerIds: [], incomingPlayerIds: [], salaries: {} };
+        recovered.set(tradeId, record);
+      }
+      const side = from === record.fromTeamId && to === record.toTeamId ? record.outgoingPlayerIds
+        : from === record.toTeamId && to === record.fromTeamId ? record.incomingPlayerIds : undefined;
+      if (side && !side.includes(playerId)) side.push(playerId);
+    }
+  }
+  return [...records, ...Array.from(recovered.values()).filter(record => record.incomingPlayerIds.length && record.outgoingPlayerIds.length)]
+    .sort((a, b) => a.date.localeCompare(b.date));
 }

@@ -6,6 +6,7 @@ import { projectedAiBattingOrder, projectedAiBowlingAttack } from "@/lib/logic/a
 import { getPlayerPhaseRating, type MatchTeamPlans } from "@/lib/logic/matchSimulation";
 import { emptyTacticalMatchPlan, getFloaterRules, type BattingSpecialRule, type BattingTargetMode } from "@/lib/logic/tacticalMatchPlan";
 import { developerPlayerRatings } from "@/lib/logic/developerTools";
+import { describeFloaterRule } from "@/lib/logic/floaterTactics";
 import BattingPlanEditor from "./BattingPlanEditor";
 import { ChoiceControl, choiceGroups } from "./TeamTacticsControls";
 
@@ -17,7 +18,7 @@ function RuleTile({ label, entries }: { label: string; entries: RuleSummary[] })
   let lines = 0;
   for (const entry of entries) {
     const estimatedLines = Math.max(1, Math.ceil(entry.text.length / 43));
-    if (!pages.length || pages[pages.length - 1].length === 3 || lines + estimatedLines > 7) {
+    if (!pages.length || pages[pages.length - 1].length === 3 || lines + estimatedLines > (label === "Batting floaters" ? 9 : 7)) {
       pages.push([]);
       lines = 0;
     }
@@ -25,7 +26,7 @@ function RuleTile({ label, entries }: { label: string; entries: RuleSummary[] })
     lines += estimatedLines;
   }
   const current = Math.min(page, Math.max(0, pages.length - 1));
-  return <div className="h-[126px] min-w-0 overflow-hidden rounded border border-border bg-surface p-2.5">
+  return <div className="h-full min-h-[126px] min-w-0 overflow-hidden rounded border border-border bg-surface p-2.5">
     <div className="flex items-center justify-between gap-1"><h4 className="font-anton text-xs uppercase">{label}</h4>{pages.length > 1 && <div className="flex items-center gap-1 font-space-mono text-[9px] text-text-secondary" aria-label={`${label} pages`}><button type="button" aria-label={`Previous ${label} page`} disabled={current === 0} onClick={() => setPage(current - 1)} className="rounded border border-border px-1 disabled:opacity-40">‹</button><span>{current + 1} / {pages.length}</span><button type="button" aria-label={`Next ${label} page`} disabled={current === pages.length - 1} onClick={() => setPage(current + 1)} className="rounded border border-border px-1 disabled:opacity-40">›</button></div>}</div>
     {entries.length ? <ul className={`mt-1 space-y-1 text-[10px] leading-[1.2] text-text-secondary ${label === "Team batting rules" ? "" : "list-disc pl-3"}`}>{pages[current]?.map(({ text, priority }, index) => <li key={index} className={priority ? "flex items-start gap-1.5" : undefined}>{priority && <span role="img" aria-label={`Priority: ${priority === 1 ? "Guidance" : priority === 2 ? "Strong" : "Must do"}`} title={priority === 1 ? "Guidance" : priority === 2 ? "Strong" : "Must do"} className="mt-0.5 inline-flex h-4 shrink-0 items-center rounded border border-accent/40 bg-accent/10 px-1 text-accent"><span aria-hidden="true" className="flex h-3 items-end gap-0.5">{([1, 2, 3] as const).map(level => <span key={level} className={`w-[3px] rounded-[1px] ${level <= priority ? "bg-current" : "bg-text-secondary/20"}`} style={{ height: `${level * 3 + 2}px` }} />)}</span></span>}<span>{text}</span></li>)}</ul> : <p className="mt-1 text-[10px] text-text-secondary">None set.</p>}
   </div>;
@@ -80,13 +81,13 @@ export default function DeveloperOppositionTactics({ teams, players, scenario, g
     return `${action[rule.kind]} from over ${rule.fromOver} through over ${rule.untilOver}.`;
   };
   const cards: [string, RuleSummary[]][] = [
-    ["Batting floaters", getFloaterRules(plan).map(rule => ({ text: `${name(rule.playerId)} may be promoted to positions ${rule.earliestPosition}–${rule.latestPosition} from over ${rule.fromOver}${rule.untilOver ? ` through over ${rule.untilOver}` : ""} when ${rule.trigger === "over" ? "the over window is reached" : rule.trigger === "spin" || rule.trigger === "pace" ? `facing ${rule.trigger}` : rule.trigger === "required-rate" ? `the required rate reaches ${rule.requiredRate} runs per over` : `${rule.wickets ?? 3} wickets are down`}${rule.protectCollapse ? ", unless early wickets have caused a collapse" : ""}.` }))],
+    ["Batting floaters", getFloaterRules(plan).map(rule => ({ text: describeFloaterRule(rule, name(rule.playerId), true) }))],
     ["Target spin", formatTargets("spin").map(text => ({ text }))],
     ["Target pace", formatTargets("pace").map(text => ({ text }))],
     ["Team batting rules", [...(plan.battingTeamRules ?? [])].sort((a, b) => (b.priority ?? 2) - (a.priority ?? 2)).map(rule => ({ text: describeTeamRule(rule), priority: rule.priority ?? 2 }))],
   ];
-  return <section className="space-y-3">
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-1.5">
+  return <section className="flex min-h-0 flex-1 flex-col gap-3">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-1.5">
       <div className="grid min-w-0 flex-1 grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-9" role="group" aria-label="Opposition team">
         {teams.map(team => {
           const active = team.id === teamId;
@@ -99,7 +100,7 @@ export default function DeveloperOppositionTactics({ teams, players, scenario, g
       </div>
       <div className="flex shrink-0 rounded border border-border p-0.5" role="group" aria-label="Opposition plan view">{(["batting", "bowling"] as const).map(value => <button key={value} type="button" aria-pressed={view === value} onClick={() => setView(value)} className={`rounded px-3 py-1 font-space-mono text-[10px] font-bold uppercase ${view === value ? "bg-accent text-black" : "text-text-secondary hover:text-text-primary"}`}>{value} plan</button>)}</div>
     </div>
-    {view === "batting" && <section id="opposition-batting-plan" className="space-y-3">
+    {view === "batting" && <section id="opposition-batting-plan" className="flex flex-1 flex-col gap-3 [&>*]:shrink-0">
     <div className={`grid grid-cols-1 gap-2 sm:grid-cols-2 ${scenario === "bowlingFirst" ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
       <ChoiceControl title="Powerplay" value={batting.powerplay} options={choiceGroups.battingPowerplay} descriptionInHeader compact={scenario === "bowlingFirst"} readOnly onChange={() => {}} />
       <ChoiceControl title="Middle overs" value={batting.middle} options={choiceGroups.battingMiddle} descriptionInHeader compact={scenario === "bowlingFirst"} readOnly onChange={() => {}} />
@@ -108,7 +109,7 @@ export default function DeveloperOppositionTactics({ teams, players, scenario, g
       {scenario === "bowlingFirst" && <ChoiceControl title="Chase pressure" value={batting.chaseApproach} options={choiceGroups.chase} descriptionInHeader compact readOnly onChange={() => {}} />}
     </div>
       <BattingPlanEditor plan={plan} otherPlan={plans.tactics.matchPlans?.[scenario === "battingFirst" ? "bowlingFirst" : "battingFirst"]} players={battingPlayers} order={battingOrder} tactics={plans.tactics} chasing={scenario === "bowlingFirst"} readOnly onChange={() => {}} onOpenPlayer={onOpenPlayer} impact={scenario === "bowlingFirst" && lineup.plannedImpactPlayerId && lineup.plannedOutgoingPlayerId ? { incoming: lineup.plannedImpactPlayerId, outgoing: name(lineup.plannedOutgoingPlayerId) } : undefined} />
-      <div className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">{cards.map(([label, sentences]) => <RuleTile key={`${teamId}-${scenario}-${label}`} label={label} entries={sentences} />)}</div>
+      <div className="grid min-h-[126px] flex-1 gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">{cards.map(([label, sentences]) => <RuleTile key={`${teamId}-${scenario}-${label}`} label={label} entries={sentences} />)}</div>
     </section>}
     {view === "bowling" && <section id="opposition-bowling-plan" className="space-y-3"><h3 className="font-anton uppercase">Bowling plan</h3>
     <div className="grid grid-cols-1 gap-2 md:grid-cols-3">

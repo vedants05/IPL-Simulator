@@ -184,7 +184,6 @@ export function processStaffSeasonPerformanceReview(input: {
   const actualDepartments = actualDepartmentRanks(teamIds, input.standings, input.playerStats);
   const priorReviews = state.performanceReviews ?? [];
   const reviews: StaffSeasonReview[] = [];
-  let newsEvents = [...state.newsEvents];
 
   teamIds.forEach((teamId) => {
     const finalPosition = actualOverall[teamId];
@@ -224,7 +223,6 @@ export function processStaffSeasonPerformanceReview(input: {
 
     if (headDismissed && headCoach) {
       state = releaseCareerStaff(state, headCoach.staffId, "club_sacked", input.completedSeason, `${input.completedSeason}-06-01`);
-      newsEvents.push({ id: `staff-news:head-sacked:${teamId}:${input.completedSeason}`, kind: "head_coach_sacked", teamId, staffId: headCoach.staffId, publishedOn: `${input.completedSeason}-06-01` });
       originalTeam.filter((contract) => contract.staffId !== headCoach.staffId && contract.roles.includes("assistant_coach")).forEach((assistant) => {
         state = releaseCareerStaff(state, assistant.staffId, "club_sacked", input.completedSeason, `${input.completedSeason}-06-01`);
         assistantDismissals.push(assistant.staffId);
@@ -262,6 +260,5 @@ export function processStaffSeasonPerformanceReview(input: {
     ...state,
     performanceReviews: [...priorReviews.filter((review) => review.season >= input.completedSeason - 1), ...reviews],
     lastReviewedSeason: input.completedSeason,
-    newsEvents,
   };
 }

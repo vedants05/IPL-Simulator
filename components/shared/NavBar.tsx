@@ -8,8 +8,11 @@ import { useShallow } from "zustand/react/shallow";
 import { switchColorMode } from "./TeamThemeProvider";
 import ThemeSelector from "./ThemeSelector";
 import UIDesignSelector from "./UIDesignSelector";
+import PlayerProfilePresentationSetting from "@/components/player/PlayerProfilePresentation";
+import { getPlayerProfileTab } from "@/lib/logic/gameNavigation";
 import EditorAccessSettings from "./EditorAccessSettings";
 import GameSearch from "./GameSearch";
+import ModernLayoutPortal from "./ModernLayoutPortal";
 import {
   getStoredAppearanceTheme,
   type AppearanceTheme,
@@ -113,6 +116,8 @@ export default function NavBar() {
   const activeTabFromUrl = searchParams.get("tab") || "home";
   const [continuedToSeason, setContinuedToSeason] = useState<boolean | null>(null);
   const isAuctionPage = pathname.startsWith("/game/auction");
+  const isPlayerProfilePage = pathname.startsWith("/game/players/") || pathname.startsWith("/game/staff/");
+  const playerProfileTab = isPlayerProfilePage ? getPlayerProfileTab(searchParams.get("returnTo")) : null;
   const isTradeHubPage = pathname === "/game/overview"
     && activeTabFromUrl === "league"
     && searchParams.get("subtab") === "trades";
@@ -139,9 +144,9 @@ export default function NavBar() {
   }, [userTeamId, saveId, pathname]);
 
   useEffect(() => {
-    if (continuedToSeason === null || seasonPagesUnlocked || isAuctionPage) return;
+    if (continuedToSeason === null || seasonPagesUnlocked || isAuctionPage || isPlayerProfilePage) return;
     router.replace("/game/auction");
-  }, [continuedToSeason, isAuctionPage, router, seasonPagesUnlocked]);
+  }, [continuedToSeason, isAuctionPage, isPlayerProfilePage, router, seasonPagesUnlocked]);
 
   useEffect(() => {
     if (!seasonPagesUnlocked || !teamProfilePrefetchKey) return;
@@ -301,10 +306,12 @@ export default function NavBar() {
           const Icon = item.icon;
           let active = false;
           if (item.href === "/game/auction") {
-            active = pathname.startsWith("/game/auction");
+            active = isAuctionPage || (isPlayerProfilePage && !playerProfileTab);
           } else {
             const itemTab = new URLSearchParams(item.href.split("?")[1]).get("tab");
-            active = pathname.startsWith("/game/overview") && activeTabFromUrl === itemTab;
+            active = pathname.startsWith("/game/overview")
+              ? activeTabFromUrl === itemTab
+              : playerProfileTab === itemTab;
           }
           return (
             <Link
@@ -313,11 +320,18 @@ export default function NavBar() {
               data-active={active ? "true" : "false"}
               aria-current={active ? "page" : undefined}
               onClick={(e) => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 e.preventDefault();
                 if (item.href.includes("tab=")) {
                   const targetTab = new URLSearchParams(item.href.split("?")[1]).get("tab");
                   if (targetTab && typeof window !== "undefined") {
                     window.dispatchEvent(new CustomEvent("ipl_switch_tab", { detail: { tab: targetTab } }));
+                    if (pathname === "/game/overview") {
+                      if (window.location.pathname + window.location.search !== item.href) {
+                        window.history.pushState(null, "", item.href);
+                      }
+                      return;
+                    }
                   }
                 }
                 router.push(item.href);
@@ -342,7 +356,7 @@ export default function NavBar() {
       <div className="flex-1" />
 
       <div className="app-navbar-actions flex items-center gap-4 font-space-mono text-[10px]">
-        {!isAuctionPage && (
+        {!isAuctionPage && (!isPlayerProfilePage || seasonPagesUnlocked) && (
           <>
             <div className="app-career-skip-controls flex items-center gap-1">
               {[
@@ -360,6 +374,7 @@ export default function NavBar() {
                 </button>
               ))}
             </div>
+            <div id="modern-settings-slot" className="modern-layout-slot" />
             <span className="app-navbar-date tracking-wider" style={{ color: "var(--chrome-nav-muted)" }}>{formatDisplayDate(currentDate).replace(/-/g, "/")}</span>
           </>
         )}
@@ -646,6 +661,7 @@ export default function NavBar() {
         )}
 
         {/* Settings Button */}
+        <ModernLayoutPortal targetId="modern-settings-slot">
         <div className="app-settings-anchor relative flex items-center">
           <button
             onClick={handleSettingsClick}
@@ -687,7 +703,8 @@ export default function NavBar() {
                   <ThemeSelector value={appearanceTheme} onChange={handleThemeChange} />
                 </div>
                 <UIDesignSelector />
-                <EditorAccessSettings teamId={userTeamId} currentDate={currentDate} />
+                <PlayerProfilePresentationSetting />
+                <EditorAccessSettings teamId={userTeamId} currentDate={currentDate} onNavigate={() => setShowSettings(false)} />
                 {(isAuctionPage || isTradeHubPage) && <div className="flex flex-col gap-2 border-t border-[var(--ink)]/15 pt-2">
                   <span className="text-[9px] font-bold text-text-secondary uppercase tracking-wider">
                     Guides
@@ -724,6 +741,8 @@ export default function NavBar() {
             </>
           )}
         </div>
+        </ModernLayoutPortal>
+        <div id="modern-season-actions-slot" className="modern-layout-slot" />
       </div>
 
       {false && (

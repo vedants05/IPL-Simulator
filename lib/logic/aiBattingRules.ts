@@ -2,6 +2,7 @@ import type { Player } from "@/lib/types";
 import type { TeamTactics } from "./teamTactics";
 import { BATTING_COVERAGE_INTENTS, battingCoveragePhase, type BattingCoverage, type BattingSpecialRule, type BattingTargets, type FloaterRule } from "./tacticalMatchPlan";
 import { battingIntent } from "./matchSimulation";
+import { finishingSuitability, recoverySuitability, shouldOvertakeBatter } from "./floaterTactics";
 
 /** Only explicitly marked batters may be picked automatically as floaters. */
 export function generateAiFloaterRules(players: readonly Player[]): FloaterRule[] {
@@ -13,14 +14,25 @@ export function generateAiFloaterRules(players: readonly Player[]): FloaterRule[
     const matchup: "spin" | "pace" | null = typeof pace === "number" && typeof spin === "number" && Math.abs(pace - spin) >= 10 && Math.max(pace, spin) >= 65
       ? spin > pace ? "spin" : "pace" : null;
     const aggression = player.battingAggression ?? player.aggression ?? 65;
-    if (!matchup && aggression < 75 && !player.isFinisher) return [];
     return [{ player, position, matchup, aggression, score: player.currentBatting + (matchup ? Math.abs(spin! - pace!) * 0.5 : 0) + (player.isFinisher ? 3 : 0) }];
-  }).sort((a, b) => b.score - a.score || a.position - b.position);
-  const candidate = eligible[0];
-  if (!candidate) return [];
-  return [{ playerId: candidate.player.id, earliestPosition: 4, latestPosition: Math.min(6, candidate.position - 1),
-    fromOver: candidate.matchup ? 7 : 12, untilOver: candidate.matchup ? 15 : 20,
-    trigger: candidate.matchup ?? "over", requiredRate: 10, protectCollapse: true }];
+  });
+  const rules: FloaterRule[] = [];
+  const finisher = eligible.filter(candidate => (candidate.aggression >= 75 || candidate.player.isFinisher)
+    && players.slice(3, candidate.position - 1).some(next => shouldOvertakeBatter(candidate.player, next, "finisher", 36)))
+    .sort((a, b) => finishingSuitability(b.player) - finishingSuitability(a.player) || a.position - b.position)[0];
+  if (finisher) rules.push({ kind: "finisher", playerId: finisher.player.id, earliestPosition: 4,
+    latestPosition: Math.min(6, finisher.position - 1), fromOver: (finisher.player.deathBatting ?? 50) >= 75 ? 14 : 15,
+    untilOver: 20, trigger: "over", requiredRate: 10, protectCollapse: true,
+    ...(finisher.matchup ? { preferredBowling: finisher.matchup } : {}) });
+  const stabiliser = eligible.filter(candidate => candidate.player.id !== finisher?.player.id
+    && !candidate.player.isFinisher && candidate.aggression < 85
+    && players.slice(3, candidate.position - 1).some(next => shouldOvertakeBatter(candidate.player, next, "stabiliser")))
+    .sort((a, b) => recoverySuitability(b.player) - recoverySuitability(a.player) || a.position - b.position)[0];
+  if (stabiliser) rules.push({ kind: "stabiliser", playerId: stabiliser.player.id, earliestPosition: 4,
+    latestPosition: Math.min(6, stabiliser.position - 1), fromOver: 4, untilOver: 13,
+    trigger: "over", requiredRate: 10,
+    ...(stabiliser.matchup ? { preferredBowling: stabiliser.matchup } : {}) });
+  return rules;
 }
 
 /** Add targeted instructions only when there is evidence of a clear matchup. */

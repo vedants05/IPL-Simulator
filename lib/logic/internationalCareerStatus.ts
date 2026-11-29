@@ -17,6 +17,37 @@ export type InternationalCareerStatus =
 
 const clamp = (value: number) => Math.max(0, Math.min(100, value));
 
+export function getLastInternationalSelection(player: Player, career: InternationalCareerState | null | undefined, date: string) {
+  if (isT20IRetiredOn(player, date)) return { label: "Retired", date: player.t20iRetirement?.effectiveOn };
+  const nation = INTERNATIONAL_TEAMS.find((team) => team.name === (player.country ?? (player.nationality === "Indian" ? "India" : "")));
+  const nationalTeam = nation && career?.teams[nation.id];
+  if (!nation || !career || !nationalTeam) return { label: "Not recorded" };
+  const id = `full:${player.id}`;
+  const fixtures = [...career.fixtures, ...career.history.flatMap((season) => season.fixtures)]
+    .filter((fixture) => fixture.date <= date && (fixture.teamA === nation.id || fixture.teamB === nation.id))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.matchNumber - a.matchNumber);
+  const latest = fixtures.find((fixture) => {
+    const key = fixture.stage === "bilateral" ? fixture.seriesId : `wc:${Number(fixture.date.slice(0, 4))}`;
+    return nationalTeam.seriesSquads?.[key] !== undefined;
+  });
+  const key = latest && (latest.stage === "bilateral" ? latest.seriesId : `wc:${Number(latest.date.slice(0, 4))}`);
+  const squad = key ? nationalTeam.seriesSquads?.[key] ?? nationalTeam.squad : nationalTeam.squad;
+  const latestXI = latest && (latest.teamA === nation.id ? latest.xiA : latest.xiB);
+  if (latestXI?.includes(id) || !latest && nationalTeam.preferredXI.includes(id)) return { label: "Playing", date: latest?.date };
+  if (squad.includes(id)) return { label: "Selected", date: latest?.date };
+  if (key && nationalTeam.seriesRested?.[key]?.includes(id)) return { label: "Rested", date: latest?.date };
+  const profile = career.profiles[id];
+  if (!profile || !isT20IEligible(profile, date)) return { label: "Not selected", date: latest?.date };
+  const peers = Object.values(career.profiles).filter((candidate) => candidate.countryId === nation.id && roleOf(candidate) === roleOf(profile) && isT20IEligible(candidate, date))
+    .sort((a, b) => merit(b, undefined, undefined) - merit(a, undefined, undefined) || a.id.localeCompare(b.id));
+  const priorAppearances = fixtures.filter((fixture) => fixture.played && (!latest || fixture.date < latest.date)).slice(0, 5)
+    .filter((fixture) => (fixture.teamA === nation.id ? fixture.xiA : fixture.xiB)?.includes(id)).length;
+  const roleRank = peers.findIndex((candidate) => candidate.id === id);
+  if (key && !nationalTeam.seriesRested?.[key] && priorAppearances >= 3 && roleRank >= 0 && roleRank < 2) return { label: "Rested", date: latest?.date };
+  const outside = peers.filter((candidate) => !squad.includes(candidate.id));
+  return { label: outside.findIndex((candidate) => candidate.id === id) < 2 && outside.some((candidate) => candidate.id === id) ? "Nearly selected" : "Not selected", date: latest?.date };
+}
+
 function roleOf(profile: InternationalPlayerProfile): string {
   if (profile.role === "WK-Batsman" || profile.isWicketkeeper) return "keeper";
   if (profile.role === "Pace Bowler") return "pace";
@@ -46,6 +77,34 @@ function merit(profile: InternationalPlayerProfile, player: Player | undefined, 
   const recentWeight = Math.min(1, recent.length / 5);
   return ability * 0.5 + (50 + (seasonImpact - 50) * seasonWeight) * 0.35
     + (50 + (recentImpact - 50) * recentWeight) * 0.15;
+}
+
+export function internationalSelectionCompetition(player: Player, career: InternationalCareerState | null | undefined, players: Record<string, Player>, performance: Record<string, SelectionPerformance>, date: string) {
+  if (isT20IRetiredOn(player, date)) return { message: "Retired from T20 internationals." } as const;
+  const profile = career?.profiles[`full:${player.id}`];
+  const team = profile && career?.teams[profile.countryId];
+  if (!career || !profile || !team) return { message: "Squad selection is not tracked for this player." } as const;
+  if (!isT20IEligible(profile, date)) return { message: "Currently unavailable for international selection." } as const;
+  const score = (candidate: InternationalPlayerProfile) => merit(candidate, candidate.fullPlayerId ? players[candidate.fullPlayerId] : undefined, candidate.fullPlayerId ? performance[candidate.fullPlayerId] : undefined);
+  const peers = Object.values(career.profiles).filter((candidate) => candidate.countryId === profile.countryId && roleOf(candidate) === roleOf(profile) && isT20IEligible(candidate, date))
+    .sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  const selected = team.squad.includes(profile.id);
+  const squad = peers.filter((candidate) => team.squad.includes(candidate.id));
+  const challengers = peers.filter((candidate) => !team.squad.includes(candidate.id));
+  const ahead = selected ? [] : challengers.slice(0, Math.max(0, challengers.findIndex((candidate) => candidate.id === profile.id)));
+  const vulnerable = [...squad].reverse().find((candidate) => candidate.id !== team.captainId) ?? null;
+  const row = (candidate: InternationalPlayerProfile) => ({
+    id: candidate.id, playerId: candidate.fullPlayerId, name: candidate.name,
+    age: candidate.age,
+    rating: candidate.role === "Pace Bowler" || candidate.role === "Spin Bowler" ? candidate.bowling
+      : candidate.role === "All-Rounder" ? Math.round((candidate.batting + candidate.bowling) / 2) : candidate.batting,
+    detail: team.captainId === candidate.id ? "Captain" : team.preferredXI.includes(candidate.id) ? "First XI" : team.squad.includes(candidate.id) ? "Squad" : "Challenger",
+  });
+  return {
+    selected, ahead: ahead.map(row), vulnerable: vulnerable && row(vulnerable),
+    squad: squad.map(row), challengers: challengers.slice(0, 3).map(row),
+    role: ({ keeper: "Wicketkeepers", pace: "Pace bowlers", spin: "Spin bowlers", "all-rounder": "All-rounders", opener: "Opening batters", batter: "Middle-order batters" } as Record<string, string>)[roleOf(profile)],
+  };
 }
 
 export function getInternationalCareerStatus(

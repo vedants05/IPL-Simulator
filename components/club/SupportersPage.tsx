@@ -82,7 +82,7 @@ function ApprovalBar({ label, score }: { label: string; score: number }) {
           style={{ left: `clamp(16px, ${Math.max(0, Math.min(100, score))}%, calc(100% - 16px))` }}
         >{score}%</span>
       </div>
-      <div role="meter" aria-label={`${label} supporter happiness`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={score} className="h-2 overflow-hidden rounded-full border border-border/40 bg-text-secondary/20">
+      <div role="meter" aria-label={`${label} supporter happiness`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={score} className="h-2 overflow-hidden rounded-full border border-text-secondary" style={{ backgroundColor: "color-mix(in srgb, var(--text-secondary) 14%, var(--surface))" }}>
         <div className={`h-full rounded-full transition-all ${sentimentBar(score)}`} style={{ width: `${Math.max(0, Math.min(100, score))}%` }} />
       </div>
       <div className="mt-1 flex justify-between font-space-mono text-[7px] leading-none text-text-secondary"><span>0</span><span>100</span></div>

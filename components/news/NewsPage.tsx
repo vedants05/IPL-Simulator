@@ -1,7 +1,14 @@
 "use client";
-import { formatDisplayDate } from "@/lib/logic/displayDate";
+import { formatLongDisplayDate, formatLongDatesInText as formatNewsDates } from "@/lib/logic/displayDate";
+import { cacheByOutlet, compactArticle, readArticleCache, reusePublication, usesPublicationCopy, visibleNewsPins } from "@/lib/logic/newsEditionCache";
+import { buildCareerFeatures } from "@/lib/logic/careerNewsFeatures";
+import { buildFixtureReport, buildPerformanceReport } from "@/lib/logic/matchNewsReports";
+import { improveNewsSubheading, isSignificantIplCareer, retirementNewsSubheading } from "@/lib/logic/newsSubheading";
+import { buildRetirementFeature } from "@/lib/logic/retirementNewsFeature";
+import { getTournamentNewsArchive, isNewsAnalysisTag, isNewestStory, isTournamentArchiveArticle, newsArticleMentionsClub } from "@/lib/logic/newsArticlePolicy";
 
-import { useEffect, useMemo, useState } from "react";
+
+import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import OffseasonStatsDashboard from "@/components/news/OffseasonStatsDashboard";
 
@@ -35,24 +42,21 @@ import type { ArticleTemplate } from "@/lib/data/newsTemplates";
 import type { UnifiedMatchRecord } from "@/components/match/MatchScorecardModal";
 import { getSeasonDates, useGameStore } from "@/lib/store/gameStore";
 import { getLeagueSeasonStartDate } from "@/lib/logic/leagueSchedule";
-import {
-  offseasonBattingAverage,
-  offseasonBattingStrikeRate,
-  offseasonBowlingAverage,
-  offseasonBowlingEconomy,
-  offseasonBowlingStrikeRate,
-  offseasonOvers,
-} from "@/lib/logic/offseasonStats";
 import type { OffseasonPlayerStats, OffseasonStatsPeriod } from "@/lib/logic/offseasonStats";
 import { getSeasonScheduleAnnouncementDate } from "@/lib/logic/careerCalendar";
-import { LEAGUE_HISTORY_TEAMS } from "@/lib/data/leagueHistory";
-import { addNewsDays, getNewsArticleExpiry, NEWS_REPEAT_COOLDOWN_DAYS, newsWindowEnd, isNewsPublished, isNewsActive, isNewsBreaking, compareNewsArticles } from "@/lib/logic/newsArticlePolicy";
+import { HISTORICAL_LEAGUE_HISTORY, LEAGUE_HISTORY_TEAMS } from "@/lib/data/leagueHistory";
+import { buildPreseasonNews, preseasonPublicationDates } from "@/lib/logic/preseasonNews";
+import { addNewsDays, getNewsArticleExpiry, NEWS_ARTICLE_CACHE_PREFIX, NEWS_REPEAT_COOLDOWN_DAYS, newsArticleCacheKey, newsWindowEnd, isNewsPublished, isNewsActive, isNewsBreaking, compareNewsArticles } from "@/lib/logic/newsArticlePolicy";
 import { buildStaffNewsArticles } from "@/lib/logic/staffNewsArticles";
+import { buildAvailabilityNews } from "@/lib/logic/availabilityNews";
+import { buildNegotiationNews, buildTradeNews, buildTradeSpeculation } from "@/lib/logic/tradeNews";
+import { getTradeWindowDates, isTradeWindowOpen } from "@/lib/logic/tradeEngine";
 import { getRecordedAuctionBuys } from "@/lib/logic/auctionNews";
 import { getPlayerSeasonHistory } from "@/lib/logic/playerHistory";
 import { buildInternationalRetirementNews } from '@/lib/logic/internationalRetirementNews';
 import { selectTeamOfSeason } from "@/lib/logic/teamOfSeason";
 import type { ClubFigureProgression } from "@/lib/data/clubFigures";
+import { getClubLegendTradeLocks } from "@/lib/data/clubFigures";
 import type { InternationalCareerState } from "@/lib/logic/international";
 
 interface NewsFixture {
@@ -108,21 +112,39 @@ interface NewsPageProps {
   currentSeason: number;
   fixtures?: UnifiedMatchRecord[];
   currentDate?: string;
+  seasonFinalDate?: string;
   clubFigureProgression?: ClubFigureProgression;
   onViewAllFixtures?: () => void;
   onOpenPlayer?: (playerId: string) => void;
   internationalCareer?: InternationalCareerState | null;
+  initialLayout?: NewsLayout;
 }
 
+type NewsLineupPair = { battingFirst?: string; bowlingFirst?: string };
+const EMPTY_FIXTURES: UnifiedMatchRecord[] = [];
+const EMPTY_RETIRED: Record<string, HistoricalPlayerSnapshot> = {};
+const EMPTY_PROGRESSION: ClubFigureProgression = {};
+
+const MIN_NEWEST_STORIES = 4;
+
 export interface NewsArticle {
+  editorialRevision?: number;
+  forecastPlayerIds?: string[];
   id: string;
   title: string;
   subheading: string;
   content: string;
+  sections?: {
+    heading?: string;
+    text: string;
+    kind?: "package" | "watch";
+    lineup?: { rows: NewsLineupPair[]; impact: NewsLineupPair };
+  }[];
   category: "user_team" | "team_summaries" | "player_news" | "tournament_league" | "transfers_auctions";
   tag?: string;
   timestamp: string;
   publishedAt?: string;
+  publicationOrder?: number;
   expiresAt?: string;
   playerId?: string;
   teamId?: string;
@@ -142,12 +164,29 @@ const newsArticleIdentity = (article: Pick<NewsArticle, "id" | "publishedAt" | "
   article.associatedEntityIds?.teamId || article.associatedEntityIds?.playerId || article.teamId || article.playerId || "general",
 ].join(":");
 
+function withEditorialPreview(article: NewsArticle, retirees: NonNullable<NewsPageProps["retiredPlayerSnapshots"]>): NewsArticle {
+  // Structured stories already have a summary written by their own generator.
+  if (article.sections?.length) return article;
+  const isIplRetirement = article.id.startsWith("art-retire-") || /^retire_|^player_retirement$/.test(String((article as Partial<ArticleTemplate>).triggerType));
+  const playerId = article.associatedEntityIds?.playerId ?? article.playerId;
+  const retired = isIplRetirement && playerId ? retirees[playerId] : undefined;
+  const subheading = retired ? retirementNewsSubheading({
+    name: retired.name,
+    matches: retired.iplStats?.matches ?? 0,
+    runs: retired.iplStats?.runs ?? 0,
+    wickets: retired.iplStats?.wickets ?? 0,
+    seasons: new Set(retired.iplHistory?.filter(row => row.teamId !== "UNSOLD").map(row => row.season)).size,
+    bowler: retired.role === "Pace Bowler" || retired.role === "Spin Bowler",
+  }) : improveNewsSubheading(article);
+  return subheading === article.subheading ? article : { ...article, subheading };
+}
+
 type NewsLayout = "cricinfo" | "cricbuzz" | "newsletter";
 type NewsTab = "all" | NewsArticle["category"];
 type NewsSection = "news" | "stats";
 
 const CATEGORY_LABELS: Record<NewsTab, string> = {
-  all: "All stories",
+  all: "Newest Stories",
   user_team: "User team focus",
   team_summaries: "Team summaries",
   player_news: "Player news & profiles",
@@ -163,31 +202,29 @@ export default function NewsPage({
   standings, 
   retirements, 
   retirementHistory, 
-  retiredPlayerSnapshots = {},
+  retiredPlayerSnapshots = EMPTY_RETIRED,
   currentSeason,
-  fixtures = [],
+  fixtures = EMPTY_FIXTURES,
   currentDate = "",
-  clubFigureProgression = {},
+  seasonFinalDate,
+  clubFigureProgression = EMPTY_PROGRESSION,
   onViewAllFixtures,
   onOpenPlayer,
   internationalCareer,
+  initialLayout = "cricinfo",
 }: NewsPageProps) {
   const saveId = useGameStore((state) => state.saveId);
-  useEffect(() => {
-    if (typeof window === "undefined" || !saveId) return;
-    const prefix = `ipl-news-article-cache-v38-${saveId}-`;
-    const activeKey = `${prefix}${currentSeason}`;
-    const staleKeys: string[] = [];
-    for (let index = 0; index < window.localStorage.length; index += 1) {
-      const key = window.localStorage.key(index);
-      if (key?.startsWith(prefix) && key !== activeKey) staleKeys.push(key);
-    }
-    staleKeys.forEach((key) => window.localStorage.removeItem(key));
-  }, [currentSeason, saveId]);
+  const availabilityPeriods = useGameStore((state) => state.availabilityPeriods);
+  const tradeRecords = useGameStore((state) => state.tradeRecords);
+  const tradeNegotiations = useGameStore((state) => state.tradeNegotiations);
+  const clubFigureTierOverrides = useGameStore((state) => state.clubFigureTierOverrides);
+  const careerSeasonArchives = useGameStore((state) => state.careerSeasonArchives);
   const careerStaff = useGameStore((state) => state.careerStaff);
+  const simulatedLeagueHistory = useGameStore((state) => state.simulatedLeagueHistory);
+  const activeInjuries = useGameStore((state) => state.activeInjuries);
   const auction = useGameStore((state) => state.auction);
   const offseasonStatsPeriod = useGameStore((state) => state.offseasonStats);
-  const [layout, setLayout] = useState<NewsLayout>("cricinfo");
+  const [layout, setLayout] = useState<NewsLayout>(initialLayout);
   const [section, setSection] = useState<NewsSection>("news");
   const [activeTab, setActiveTab] = useState<NewsTab>("all");
   const [selectedArticleId, setSelectedArticleId] = useState<string | null>(null);
@@ -195,13 +232,11 @@ export default function NewsPage({
   const [pinnedArticleIds, setPinnedArticleIds] = useState<string[]>([]);
   const [pinnedSnapshots, setPinnedSnapshots] = useState<NewsArticle[]>([]);
   const [loadedPinKey, setLoadedPinKey] = useState("");
-  const [offseasonSearch, setOffseasonSearch] = useState("");
-  const [offseasonNationality, setOffseasonNationality] = useState<"all" | "Indian" | "Overseas">("all");
-  const [offseasonLevel, setOffseasonLevel] = useState<"all" | "International" | "Domestic">("all");
   const pinStorageKey = `ipl-news-pins-v1-${saveId || "unsaved"}`;
   const pinSnapshotKey = `ipl-news-pinned-stories-v2-${saveId || "unsaved"}`;
 
   const combinedOffseasonPeriod = useMemo<OffseasonStatsPeriod | null>(() => {
+    if (section !== "stats") return null;
     if (!internationalCareer) return offseasonStatsPeriod;
     const domesticPlayers = Object.fromEntries(Object.entries(offseasonStatsPeriod?.players ?? {}).filter(([, row]) => !row.competitionLevel.includes("International")));
     const internationalPlayers: Record<string, OffseasonPlayerStats> = {};
@@ -238,36 +273,21 @@ export default function NewsPage({
       generatedAt: offseasonStatsPeriod?.generatedAt ?? `${currentSeason}-01-01`,
       players: { ...domesticPlayers, ...internationalPlayers },
     };
-  }, [currentSeason, internationalCareer, offseasonStatsPeriod, players]);
-
-  const offseasonStats = useMemo(() => {
-    const query = offseasonSearch.trim().toLocaleLowerCase("en-GB");
-    const rows = Object.values(combinedOffseasonPeriod?.players ?? {}).filter((row) => {
-      if (query && !row.playerName.toLocaleLowerCase("en-GB").includes(query)) return false;
-      if (offseasonNationality !== "all" && row.nationality !== offseasonNationality) return false;
-      if (offseasonLevel !== "all" && !row.competitionLevel.includes(offseasonLevel)) return false;
-      return true;
-    });
-    return {
-      period: combinedOffseasonPeriod,
-      batting: [...rows].filter((row) => row.innings > 0).sort((a, b) => b.runs - a.runs || b.matches - a.matches),
-      bowling: [...rows].filter((row) => row.bowlingBalls > 0).sort((a, b) => b.wickets - a.wickets || a.runsConceded - b.runsConceded),
-    };
-  }, [combinedOffseasonPeriod, offseasonLevel, offseasonNationality, offseasonSearch]);
+  }, [section, currentSeason, internationalCareer, offseasonStatsPeriod, players]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
       const stored = JSON.parse(window.localStorage.getItem(pinStorageKey) || "[]");
       const snapshots = JSON.parse(window.localStorage.getItem(pinSnapshotKey) || "[]");
-      const valid: NewsArticle[] = Array.isArray(snapshots) ? snapshots.filter((item) => item && typeof item.id === "string" && typeof item.title === "string" && typeof item.publishedAt === "string").slice(0, 3) : [];
+      const valid: NewsArticle[] = Array.isArray(snapshots) ? snapshots.filter((item) => item && typeof item.id === "string" && typeof item.title === "string" && (typeof item.publishedAt === "string" || item.id.startsWith("archive:honours:"))).slice(0, 3) : [];
       // Recover old ID-only pins before switching to independent saved copies.
       const legacyIds = Array.isArray(stored) ? stored.filter((item): item is string => typeof item === "string").slice(0, 3) : [];
-      for (let index = 0; index < window.localStorage.length && valid.length < 3; index += 1) {
+      for (let index = 0; index < window.localStorage.length && legacyIds.some(id => !valid.some(a => newsArticleIdentity(a) === id)) && valid.length < 3; index += 1) {
         const key = window.localStorage.key(index);
         if (!key?.startsWith("ipl-news-article-cache-v") || !key.includes(`-${saveId || "unsaved"}-`)) continue;
         try {
-          const cached = JSON.parse(window.localStorage.getItem(key) || "[]");
+          const cached = readArticleCache(window.localStorage.getItem(key));
           if (!Array.isArray(cached)) continue;
           for (const article of cached) {
             if (valid.length >= 3) break;
@@ -285,6 +305,18 @@ export default function NewsPage({
     }
     setLoadedPinKey(pinSnapshotKey);
   }, [pinStorageKey, pinSnapshotKey, saveId]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !saveId) return;
+    const prefix = `${NEWS_ARTICLE_CACHE_PREFIX}${saveId}-`;
+    const activeKey = newsArticleCacheKey(saveId, currentSeason);
+    const staleKeys: string[] = [];
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (key?.startsWith(prefix) && key !== activeKey) staleKeys.push(key);
+    }
+    staleKeys.forEach((key) => window.localStorage.removeItem(key));
+  }, [currentSeason, saveId]);
 
   const toggleArticlePin = (article: NewsArticle) => {
     const identity = newsArticleIdentity(article);
@@ -401,7 +433,154 @@ export default function NewsPage({
     return sorted[0] || null;
   }, [playerStats, players]);
 
-  const generatedArticles = useMemo(() => {
+  const preseasonAuctionDate = getSeasonDates(currentSeason).auctionDate;
+  const preseasonOpener = useMemo(() => fixtures.reduce<string>((earliest, fixture) =>
+    fixture.date && (!earliest || fixture.date < earliest) ? fixture.date : earliest, "")
+    || getLeagueSeasonStartDate(currentSeason), [fixtures, currentSeason]);
+  const preseasonStart = preseasonPublicationDates(preseasonOpener, preseasonAuctionDate, 1)[0];
+  const preseasonActive = Boolean(preseasonStart && currentDate >= preseasonStart
+    && currentDate <= addNewsDays(preseasonOpener, 14));
+  const getPreseasonEdition = useMemo(() => cacheByOutlet(layout => {
+    if (!preseasonActive) return [];
+    const previousSeason = simulatedLeagueHistory.find(entry => entry.season === currentSeason - 1)
+      ?? HISTORICAL_LEAGUE_HISTORY.find(entry => entry.season === currentSeason - 1);
+    return buildPreseasonNews({
+      season: currentSeason, day: preseasonOpener, opener: preseasonOpener, auctionDate: preseasonAuctionDate,
+      userTeamId, players, teams, auction, previousTable: previousSeason?.standings,
+      previousChampion: previousSeason?.championTeamId, previousRunnerUp: previousSeason?.runnerUpTeamId,
+      previousAwards: previousSeason, previousPlayerStats: careerSeasonArchives.find(archive => archive.season === currentSeason - 1)?.playerStats,
+      fixtures, availability: availabilityPeriods,
+      injuries: activeInjuries, staff: careerStaff, trades: tradeRecords, brand: layout,
+    });
+  }), [preseasonActive, preseasonOpener, preseasonAuctionDate, currentSeason, simulatedLeagueHistory, userTeamId,
+    players, teams, auction, careerSeasonArchives, fixtures, availabilityPeriods, activeInjuries, careerStaff, tradeRecords]);
+
+  const matchStories = useMemo(() => {
+    const stories: NewsArticle[] = [];
+    // Build match news from every completed fixture, not merely whichever
+    // user match happened to be latest when the News page was opened.
+    const chronologicalFixtures = [...fixtures]
+      .filter((fixture) => fixture.played && fixture.date && fixture.date <= currentDate)
+      .sort((left, right) => String(left.date).localeCompare(String(right.date)) || left.matchNumber - right.matchNumber);
+    const runningPlayerTotals = new Map<string, { runs: number; wickets: number }>();
+    const matchExpiry = (_teamId: string, publishedAt: string, days: number) => newsWindowEnd(publishedAt, days);
+    chronologicalFixtures.forEach((fixture) => {
+      const publishedAt = String(fixture.date);
+      const teamA = teams[fixture.teamA];
+      const teamB = teams[fixture.teamB];
+      const winner = fixture.winner ? teams[fixture.winner] : null;
+      const loserId = fixture.winner === fixture.teamA ? fixture.teamB : fixture.teamA;
+      const loser = teams[loserId];
+      const scoreA = fixture.scoreA;
+      const scoreB = fixture.scoreB;
+      const runMargin = scoreA && scoreB ? Math.abs(scoreA.runs - scoreB.runs) : Number.POSITIVE_INFINITY;
+      const winnerWickets = fixture.winner === fixture.teamA ? scoreA?.wickets : scoreB?.wickets;
+      const wicketMargin = typeof winnerWickets === "number" ? 10 - winnerWickets : Number.POSITIVE_INFINITY;
+      const stageLabel = String(fixture.stage || "").replaceAll("_", " ");
+      const isUserMatch = fixture.teamA === userTeamId || fixture.teamB === userTeamId;
+      const isNewsworthyLeagueMatch = Boolean(fixture.stage) || runMargin <= 10 || wicketMargin <= 2;
+      const resultPhrase = fixture.winner
+        ? `${winner?.name ?? fixture.winner} defeated ${loser?.name || loserId}`
+        : `${teamA?.name || fixture.teamA} and ${teamB?.name || fixture.teamB} could not be separated`;
+      const scoreLine = scoreA && scoreB
+        ? `${teamA?.shortName || fixture.teamA} ${scoreA.runs}/${scoreA.wickets} · ${teamB?.shortName || fixture.teamB} ${scoreB.runs}/${scoreB.wickets}.`
+        : "Full innings totals are unavailable.";
+      const reportContext = { simulation: fixture.simulation, fixture, matchNumber: fixture.matchNumber, stage: stageLabel,
+        result: fixture.archivedResultText || resultPhrase, scoreLine, teams };
+      if (isUserMatch || isNewsworthyLeagueMatch) {
+        const focusTeamId = isUserMatch ? userTeamId : fixture.winner || fixture.teamA;
+        const article: NewsArticle = {
+          id: `match-report:${currentSeason}:${fixture.id}`,
+          ...buildFixtureReport(reportContext, fixture.winner),
+          category: isUserMatch ? "user_team" : "tournament_league",
+          tag: stageLabel || "Match Report",
+          timestamp: formatNewsDates(publishedAt),
+          publishedAt,
+          publicationOrder: fixture.matchNumber,
+          expiresAt: matchExpiry(focusTeamId, publishedAt, 4),
+          teamId: focusTeamId,
+          associatedEntityIds: { teamId: focusTeamId },
+          author: "IPL Match Desk",
+          readTime: "2 min read",
+          isBreaking: Boolean(fixture.stage),
+          priority: fixture.stage ? 85 : isNewsworthyLeagueMatch ? 65 : 30,
+        };
+        stories.push(article);
+      }
+
+      const battingRows = [
+        ...(fixture.simulation?.innings.find(innings => innings.battingTeamId === fixture.teamA)?.batting ?? fixture.scorecard?.inningsA?.batting ?? []).map(row => ({ ...row, teamId: fixture.teamA })),
+        ...(fixture.simulation?.innings.find(innings => innings.battingTeamId === fixture.teamB)?.batting ?? fixture.scorecard?.inningsB?.batting ?? []).map(row => ({ ...row, teamId: fixture.teamB })),
+      ];
+      const bowlingRows = [
+        ...(fixture.simulation?.innings.find(innings => innings.battingTeamId === fixture.teamA)?.bowling ?? fixture.scorecard?.inningsA?.bowling ?? []).map(row => ({ ...row, teamId: fixture.teamB })),
+        ...(fixture.simulation?.innings.find(innings => innings.battingTeamId === fixture.teamB)?.bowling ?? fixture.scorecard?.inningsB?.bowling ?? []).map(row => ({ ...row, teamId: fixture.teamA })),
+      ];
+      const performanceByPlayer = new Map<string, { playerId: string; teamId: string; runs: number; balls: number; wickets: number; conceded: number; score: number }>();
+      battingRows.forEach((row: any) => {
+        if (!row.id) return;
+        const entry = performanceByPlayer.get(row.id) || { playerId: row.id, teamId: row.teamId, runs: 0, balls: 0, wickets: 0, conceded: 0, score: 0 };
+        entry.runs += row.runs || 0;
+        entry.balls += row.balls || 0;
+        performanceByPlayer.set(row.id, entry);
+      });
+      bowlingRows.forEach((row: any) => {
+        if (!row.id) return;
+        const entry = performanceByPlayer.get(row.id) || { playerId: row.id, teamId: row.teamId, runs: 0, balls: 0, wickets: 0, conceded: 0, score: 0 };
+        entry.wickets += row.wickets || 0;
+        entry.conceded += row.runsConceded || 0;
+        performanceByPlayer.set(row.id, entry);
+      });
+      const exceptional = Array.from(performanceByPlayer.values())
+        .map((entry) => ({ ...entry, score: entry.runs + entry.wickets * 28 }))
+        .filter((entry) => entry.runs >= 100 || entry.wickets >= 5 || (entry.runs >= 50 && entry.wickets >= 3))
+        .sort((left, right) => right.score - left.score || left.playerId.localeCompare(right.playerId))
+        .slice(0, 3);
+      exceptional.forEach((entry, rank) => {
+        const player = players[entry.playerId];
+        if (!player) return;
+        const article: NewsArticle = {
+          id: `match-performance:${currentSeason}:${fixture.id}:${entry.playerId}`,
+          ...buildPerformanceReport(reportContext, player.name, entry, fixture.winner === entry.teamId),
+          category: entry.teamId === userTeamId ? "user_team" : "player_news",
+          tag: rank === 0 ? "Performance of the Match" : "Match Performance",
+          timestamp: formatNewsDates(publishedAt), publishedAt,
+          expiresAt: matchExpiry(entry.teamId, publishedAt, 7),
+          playerId: entry.playerId, associatedEntityIds: { playerId: entry.playerId },
+          author: "IPL Performance Desk", readTime: "2 min read", isBreaking: rank === 0,
+        };
+        stories.push(article);
+      });
+
+      const crossedMilestones: Array<{ playerId: string; teamId: string; label: string; value: number; score: number }> = [];
+      performanceByPlayer.forEach((entry) => {
+        const prior = runningPlayerTotals.get(entry.playerId) || { runs: 0, wickets: 0 };
+        const next = { runs: prior.runs + entry.runs, wickets: prior.wickets + entry.wickets };
+        if (prior.runs < 500 && next.runs >= 500) crossedMilestones.push({ playerId: entry.playerId, teamId: entry.teamId, label: "500 season runs", value: next.runs, score: 500 });
+        if (prior.wickets < 20 && next.wickets >= 20) crossedMilestones.push({ playerId: entry.playerId, teamId: entry.teamId, label: "20 season wickets", value: next.wickets, score: 600 });
+        runningPlayerTotals.set(entry.playerId, next);
+      });
+      crossedMilestones.sort((left, right) => right.score - left.score || left.playerId.localeCompare(right.playerId)).slice(0, 2).forEach((milestone) => {
+        const player = players[milestone.playerId];
+        if (!player) return;
+        const article: NewsArticle = {
+          id: `season-milestone:${currentSeason}:${fixture.id}:${milestone.playerId}:${milestone.label}`,
+          title: `${player.name} reaches ${milestone.label}`,
+          subheading: `${teams[milestone.teamId]?.name ?? milestone.teamId} faced ${teams[milestone.teamId === fixture.teamA ? fixture.teamB : fixture.teamA]?.name ?? (milestone.teamId === fixture.teamA ? fixture.teamB : fixture.teamA)} as ${player.name} took their season tally to ${milestone.value} ${milestone.label.endsWith("wickets") ? "wickets" : "runs"}.`,
+          content: `${player.name} has reached ${milestone.label}, with the achievement recorded at ${milestone.value} after the latest completed match.`,
+          category: milestone.teamId === userTeamId ? "user_team" : "player_news",
+          tag: "Season Milestone", timestamp: formatNewsDates(publishedAt), publishedAt,
+          expiresAt: matchExpiry(milestone.teamId, publishedAt, 10),
+          playerId: milestone.playerId, associatedEntityIds: { playerId: milestone.playerId },
+          author: "IPL Statistics Desk", readTime: "2 min read", isBreaking: true,
+        };
+        stories.push(article);
+      });
+    });
+    return stories;
+  }, [fixtures, currentDate, currentSeason, players, teams, userTeamId]);
+
+  const getEdition = useMemo(() => cacheByOutlet(layout => {
     const userTeamName = userTeam?.name || "User Team";
     const userTeamShort = userTeam?.shortName || "USER";
 
@@ -420,15 +599,15 @@ export default function NewsPage({
     const fixtureAnnouncementDateKey = getDaysBeforeDate(seasonStartDateKey, 21);
 
     const formatDate = (dateKey: string) => {
-      return formatDisplayDate(dateKey || `${currentSeason}-04-03`);
+      return formatNewsDates(dateKey || `${currentSeason}-04-03`);
     };
 
     const formattedCurrentDate = formatDate(currentDate);
     const formattedPostAuctionDate = (() => {
-      if (!auctionDateKey) return formatDisplayDate(`${currentSeason - 1}-12-16`);
+      if (!auctionDateKey) return formatNewsDates(`${currentSeason - 1}-12-16`);
       const parts = auctionDateKey.split("-");
       const d = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]) + 1);
-      return formatDisplayDate(d);
+      return formatLongDisplayDate(d);
     })();
 
     const getPlayerMatches = (playerId: string) => {
@@ -905,11 +1084,12 @@ export default function NewsPage({
       return standing.points + remaining * 2 < standings[3].points;
     });
     const playoffHasStarted = fixtures.some((fixture) => Boolean(fixture.stage) && fixture.played);
-    const finalHasBeenPlayed = fixtures.some((fixture) => {
+    const finalResultFixture = fixtures.find((fixture) => {
       const stage = String(fixture.stage || "").toLowerCase().replace(/[\s_-]/g, "");
       const label = String(fixture.label || "").toLowerCase();
-      return (stage === "final" || label.includes("final") || fixture.matchNumber === 74) && fixture.played;
+      return (stage === "final" || (!stage && (label === "final" || label === "ipl final" || fixture.matchNumber === 74))) && fixture.played && fixture.winner;
     });
+    const finalHasBeenPlayed = Boolean(finalResultFixture);
     const matchArticleTriggers = new Set<ArticleTemplate["triggerType"]>([
       "user_win", "user_loss", "user_thrilling_win", "user_heavy_defeat", "user_heartbreak_loss",
       "user_playoff_match", "player_century", "player_fivefer", "player_season_benchmark", "player_rookie_spotlight"
@@ -968,6 +1148,7 @@ export default function NewsPage({
       }
       if (template.triggerType === "pre_season_fixtures_announced") return fixtureAnnouncementDateKey || currentDate;
       if (template.triggerType === "post_season") {
+        if (template.requiresFinalResult || template.requiresFinalRunnerUp) return finalResultFixture?.date || currentDate;
         if (template.requiresLeaguePhaseComplete) {
           const latestLeagueFixture = [...fixtures]
             .filter((fixture) => !fixture.stage && fixture.played)
@@ -1016,7 +1197,7 @@ export default function NewsPage({
       if (teamFormArticleTriggers.has(template.triggerType)) return 7;
       return 5;
     };
-    const articleCacheKey = `ipl-news-article-cache-v38-${saveId || "unsaved"}-${currentSeason}`;
+    const articleCacheKey = newsArticleCacheKey(saveId, currentSeason);
     const articleMatchesLayout = (article: NewsArticle) => !article.brand || article.brand === layout;
 
     const isPlayoffStageFixture = (fixture: any, stage?: ArticleTemplate["playoffSummaryStage"]) => {
@@ -1111,7 +1292,7 @@ export default function NewsPage({
     // Match coverage is produced from the complete fixture ledger below. Do
     // not also generate the legacy latest-user-match templates.
     const nonRetirementTemplates = dedupedTemplates.filter((template) => (
-      !isRetirementArticleTrigger(template.triggerType) && !matchArticleTriggers.has(template.triggerType)
+      !isRetirementArticleTrigger(template.triggerType) && (!matchArticleTriggers.has(template.triggerType) || isNewsAnalysisTag(template.tag))
     ));
     const retirementTemplates = dedupedTemplates.filter((template) => isRetirementArticleTrigger(template.triggerType));
     const retirementCohorts = Array.from(finalRetirees.reduce((groups, record) => {
@@ -1135,11 +1316,11 @@ export default function NewsPage({
           || (rightRuns + rightWickets * 25) - (leftRuns + leftWickets * 25)
           || (right.rating || 0) - (left.rating || 0);
       });
-      return {
-        season,
-        headline: ranked.length > 5 ? ranked.slice(0, 5) : ranked,
-        additional: ranked.length > 5 ? ranked.slice(5) : [],
-      };
+      const headline = ranked.filter(record => isSignificantIplCareer(
+        retiredPlayerCandidates.find(candidate => candidate.record.playerId === record.playerId)?.player.iplStats,
+      )).slice(0, 5);
+      const covered = new Set(headline.map(record => record.playerId));
+      return { season, headline, additional: ranked.filter(record => !covered.has(record.playerId)) };
     });
     const headlineRetirees = retirementCohorts.flatMap((cohort) => cohort.headline);
     const headlineRetireeIds = new Set(headlineRetirees.map((record) => record.playerId));
@@ -1160,9 +1341,15 @@ export default function NewsPage({
 
     let articleCache: NewsArticle[] = [];
     try {
-      const stored = JSON.parse(window.localStorage.getItem(articleCacheKey) || "[]");
+      const stored = readArticleCache(window.localStorage.getItem(articleCacheKey));
       if (Array.isArray(stored)) articleCache = stored;
     } catch { /* Regenerate when the cache is unavailable. */ }
+    // Reuse the visible edition of stories whose prose depends on changing squads or standings.
+    // Match reports can be reconstructed from their scorecards.
+    const printed = new Map(articleCache.filter(a => usesPublicationCopy(a.id)).map(a => [a.id, a]));
+    const publicationCopy = (article: NewsArticle) => reusePublication(printed.get(article.id), article);
+    const preseasonPrefix = `preseason:${currentSeason}:${layout}:`;
+    const savedPreseason = articleCache.filter(article => article.id.startsWith(preseasonPrefix));
     const freshArticles = expandedTemplates.map((template) => {
       const sim = lastMatch?.simulation;
 
@@ -1712,12 +1899,7 @@ export default function NewsPage({
             const leagueFixtures = fixtures.filter((fixture) => !fixture.stage && fixture.matchNumber <= 70);
             isTriggered = leagueFixtures.length > 0 && leagueFixtures.every((fixture) => fixture.played);
           } else if (template.requiresFinalResult || template.requiresFinalRunnerUp) {
-            const finalPlayed = fixtures.some((fixture) => {
-              const stage = String(fixture.stage || "").toLowerCase().replace(/[\s_-]/g, "");
-              const label = String(fixture.label || "").toLowerCase();
-              return (stage === "final" || label.includes("final") || fixture.matchNumber === 74) && fixture.played;
-            });
-            isTriggered = finalPlayed;
+            isTriggered = finalHasBeenPlayed;
           } else if (template.requiresFinalPreview) {
             const finalFixture = fixtures.find((fixture) => {
               const stage = String(fixture.stage || "").toLowerCase().replace(/[\s_-]/g, "");
@@ -2278,11 +2460,6 @@ export default function NewsPage({
         const stage = String(fixture.stage || "").toLowerCase().replace(/[\s_-]/g, "");
         const label = String(fixture.label || "").toLowerCase();
         return (stage === "final" || label.includes("final") || fixture.matchNumber === 74) && !fixture.played;
-      });
-      const finalResultFixture = fixtures.find((fixture) => {
-        const stage = String(fixture.stage || "").toLowerCase().replace(/[\s_-]/g, "");
-        const label = String(fixture.label || "").toLowerCase();
-        return (stage === "final" || label.includes("final") || fixture.matchNumber === 74) && fixture.played;
       });
       const finalFixtureForPreview = finalPreviewFixture || finalResultFixture;
       const finalistAName = finalFixtureForPreview ? (teams[finalFixtureForPreview.teamA]?.name || "Finalist A") : "Finalist A";
@@ -3576,7 +3753,7 @@ export default function NewsPage({
         }
       }
       if (currentDate && publishedDateKey && currentDate < publishedDateKey) return null;
-      if (currentDate && publishedDateKey && currentDate > expiryDateKey) return null;
+      if (currentDate && publishedDateKey && currentDate > expiryDateKey && currentDate > newsWindowEnd(publishedDateKey, 3)) return null;
       const resolvedPublishingDate = formatDate(publishedDateKey);
 
       // Never publish an article containing an unbound or unavailable stat.
@@ -3592,13 +3769,121 @@ export default function NewsPage({
 
       const article = {
         ...template,
+        ...(isRetirementArticleTrigger(template.triggerType)
+          || template.triggerType === "post_auction_three_biggest_buys"
+          || template.triggerType === "pre_season_fixtures_announced" ? { priority: 65 } : {}),
         title,
-        subheading,
-        content,
+        subheading: isRetirementArticleTrigger(template.triggerType) && targetPlayer
+          ? retirementNewsSubheading({
+            name: targetPlayer.name,
+            matches: Number(tokens["{playerCareerMatches}"]),
+            runs: Number(tokens["{playerCareerRuns}"]),
+            wickets: Number(tokens["{playerCareerWickets}"]),
+            seasons: Number(tokens["{playerCareerSeasons}"]),
+            bowler: targetPlayer.role === "Pace Bowler" || targetPlayer.role === "Spin Bowler",
+          })
+          : improveNewsSubheading({ title, subheading, content, tag: template.tag }),
+        content: isRetirementArticleTrigger(template.triggerType) && targetPlayer
+          ? buildRetirementFeature({
+            player: targetPlayer, honours: retiredPlayerSnapshots[targetPlayer.id] ?? targetPlayer,
+            titlePeers: Object.values({ ...retiredPlayerSnapshots, ...players }),
+            season: retirementReleaseSeason, seasons: Number(tokens["{playerCareerSeasons}"]),
+            brand: template.brand, teams, archives: careerSeasonArchives,
+          })
+          : content,
         timestamp: resolvedPublishingDate,
         publishedAt: publishedDateKey,
         expiresAt: expiryDateKey
       } as NewsArticle;
+      if (template.requiresFinalResult && finalResultFixture && finalWinnerId && finalLoserId) {
+        const final = finalResultFixture;
+        const report = buildFixtureReport({
+          fixture: final, simulation: final.simulation, teams, matchNumber: final.matchNumber, stage: "final",
+          result: final.archivedResultText || `${finalWinnerName} defeated ${finalLoserName}`,
+          scoreLine: finalWinnerScore && finalLoserScore
+            ? `${finalWinnerName} ${finalWinnerScore.runs}/${finalWinnerScore.wickets} · ${finalLoserName} ${finalLoserScore.runs}/${finalLoserScore.wickets}`
+            : "Full innings totals are unavailable.",
+        }, finalWinnerId);
+        const rank = standings.findIndex(row => row.teamId === finalWinnerId);
+        const table = standings[rank];
+        const playoffWins = fixtures.filter(fixture => fixture.played && fixture.winner === finalWinnerId && fixture.id !== final.id
+          && /^(qualifier|eliminator)/i.test(String(fixture.stage ?? "")));
+        const playoffChapters = playoffWins.sort((a, b) => a.matchNumber - b.matchNumber).map(fixture => {
+          const opponentId = fixture.teamA === finalWinnerId ? fixture.teamB : fixture.teamA;
+          const opponent = teams[opponentId]?.name ?? opponentId;
+          const result = (fixture.simulation?.resultText || fixture.archivedResultText || `${finalWinnerName} beat ${opponent}`).replace(/[.!]$/, "");
+          const innings = fixture.simulation?.innings.find(row => row.battingTeamId === finalWinnerId);
+          const best = innings?.batting.filter(row => row.balls > 0).sort((a, b) => b.runs - a.runs)[0];
+          const award = fixture.simulation?.playerOfTheMatchName;
+          return [`${result} in the ${String(fixture.stage).replace(/[_-]/g, " ").replace(/qualifier\s*(\d)/i, "Qualifier $1")}.`,
+            best ? `${best.name} led their scoring with ${best.runs}${best.notOut ? " not out" : ""} from ${best.balls} balls.` : "",
+            award && award !== best?.name ? `${award} took the match award.` : ""].filter(Boolean).join(" ");
+        });
+        const seasonPlayers = Object.entries(playerStats).flatMap(([id, stats]) =>
+          stats.teamId === finalWinnerId && players[id] ? [{ ...stats, id, name: players[id].name }] : []);
+        const batter = seasonPlayers.slice().sort((a, b) => b.runs - a.runs)[0];
+        const bowler = seasonPlayers.slice().sort((a, b) => b.wickets - a.wickets)[0];
+        const priorTitles = new Set([...HISTORICAL_LEAGUE_HISTORY, ...simulatedLeagueHistory]
+          .filter(season => season.season < currentSeason && season.championTeamId === finalWinnerId).map(season => season.season));
+        const lastTitle = Math.max(...Array.from(priorTitles));
+        const legacy = !priorTitles.size
+          ? `${finalWinnerName} have won their first IPL title.`
+          : lastTitle === currentSeason - 1 ? `${finalWinnerName} have retained the trophy, bringing their IPL title count to ${priorTitles.size + 1}.`
+            : `This is title No. ${priorTitles.size + 1} for ${finalWinnerName}, whose last championship came in ${lastTitle}.`;
+        const leagueMatches = fixtures.filter(fixture => fixture.played && !fixture.stage
+          && (fixture.teamA === finalWinnerId || fixture.teamB === finalWinnerId)).sort((a, b) => a.matchNumber - b.matchNumber);
+        const split = Math.ceil(leagueMatches.length / 2);
+        const earlyWins = leagueMatches.slice(0, split).filter(fixture => fixture.winner === finalWinnerId).length;
+        const lateWins = leagueMatches.slice(split).filter(fixture => fixture.winner === finalWinnerId).length;
+        const momentum = leagueMatches.length >= 6
+          ? `${finalWinnerName} won ${earlyWins} of their first ${split} league games and ${lateWins} of their last ${leagueMatches.length - split}. ${lateWins > earlyWins
+            ? "Their better results came in the second half, when the race for playoff places was narrowing."
+            : lateWins < earlyWins ? "The early wins gave them a cushion when results became harder to come by later in the league stage."
+              : "They picked up the same number of wins in both halves of the league stage."}` : "";
+        const route = [
+          table ? rank === 0
+            ? `${finalWinnerName} topped the league table with ${table.points} points and ${table.won} wins from ${table.played} matches. They carried that league-stage advantage all the way to the trophy.`
+            : `${finalWinnerName} qualified in position ${rank + 1} after winning ${table.won} of ${table.played} league matches. The playoffs gave them a chance to turn that qualification into a title.` : "",
+          momentum,
+          ...playoffChapters,
+        ].filter(Boolean).join("\n\n");
+        const secondBatter = seasonPlayers.filter(player => player.id !== batter?.id).sort((a, b) => b.runs - a.runs)[0];
+        const secondBowler = seasonPlayers.filter(player => player.id !== bowler?.id).sort((a, b) => b.wickets - a.wickets)[0];
+        const finalBatting = final.simulation?.innings.find(innings => innings.battingTeamId === finalWinnerId)?.batting;
+        const finalBowling = final.simulation?.innings.find(innings => innings.bowlingTeamId === finalWinnerId)?.bowling;
+        const finalRuns = finalBatting?.find(row => row.id === batter?.id && row.balls > 0);
+        const finalWickets = finalBowling?.find(row => row.id === bowler?.id && row.wickets > 0);
+        const contributors = [
+          batter?.runs ? [
+            `${batter.name} was the biggest source of runs over the full campaign, scoring ${batter.runs}${batter.balls ? ` at a strike rate of ${(100 * batter.runs / batter.balls).toFixed(1)}` : ""}.`,
+            secondBatter?.runs ? `${secondBatter.name} was next among their batters with ${secondBatter.runs}.` : "",
+            finalRuns ? `${batter.name} added ${finalRuns.runs}${finalRuns.notOut ? " not out" : ""} in the final.` : "",
+            topScorer?.player.id === batter.id ? "That season tally led the entire tournament." : "",
+          ].filter(Boolean).join(" ") : "",
+          bowler?.wickets ? [
+            `With the ball, ${bowler.name} led the attack with ${bowler.wickets} wickets${topWicketTaker?.player.id === bowler.id ? ", also the most in the tournament" : ""}.`,
+            secondBowler?.wickets ? `${secondBowler.name} took another ${secondBowler.wickets}, giving the side a second source of breakthroughs over the campaign.` : "",
+            finalWickets ? `On the night the trophy was settled, ${bowler.name} returned ${finalWickets.wickets} for ${finalWickets.runsConceded}.` : "",
+          ].filter(Boolean).join(" ") : "",
+        ].filter(Boolean).join("\n\n");
+        const trophyStory = [legacy, priorTitles.size > 1
+          ? `Their previous championships came in ${new Intl.ListFormat("en-GB").format(Array.from(priorTitles).sort((a, b) => a - b).map(String))}. The ${currentSeason} side earned its place alongside those teams by beating ${finalLoserName} in the final.`
+          : lastTitle === currentSeason - 1 ? `A year after their first championship, ${finalWinnerName} have won consecutive finals. ${finalLoserName} were the last side standing between them and a second trophy.`
+            : priorTitles.size ? `${currentSeason - lastTitle} seasons separate this victory from their previous title. The final against ${finalLoserName} gives the club a second championship side to look back on.`
+              : `The result against ${finalLoserName} puts the ${currentSeason} squad in the club's record books as its first title-winning IPL side.`].join(" ");
+        const finalAward = final.simulation?.playerOfTheMatchName;
+        article.subheading = finalAward ? `${finalAward} took the final's match award as ${finalWinnerName} overcame ${finalLoserName}. ${legacy}` : legacy;
+        const match = { ...report.sections[0], heading: "How the final was won" };
+        const campaign = { heading: "The road to the final", text: route };
+        article.sections = [
+          match, campaign,
+          { heading: "The players behind the campaign", text: contributors },
+          { heading: "What the trophy means", text: trophyStory },
+          ...(finalWinnerScore && finalLoserScore ? [report.sections[1]] : []),
+        ].filter(section => section.text);
+        article.content = article.sections.map(section => section.text).join("\n\n");
+        article.editorialRevision = 2;
+      }
       const articleEntityId = isRetirementArticleTrigger(template.triggerType)
         ? targetPlayer?.id
         : teamFormArticleTriggers.has(template.triggerType)
@@ -3624,7 +3909,8 @@ export default function NewsPage({
         const identity = `${article.id}:${article.publishedAt}:${articleEntityId || ""}`;
         const existing = cached.find((item) => articleMatchesLayout(item)
           && `${item.id}:${item.publishedAt}:${item.associatedEntityIds?.teamId || item.associatedEntityIds?.playerId || ""}` === identity);
-        if (existing) return existing;
+        if (existing && !isRetirementArticleTrigger(template.triggerType)
+          && (existing.editorialRevision ?? 0) >= (article.editorialRevision ?? 0)) return existing;
         if (repeatingArticleTriggers.has(template.triggerType)) {
           const recent = cached
             .filter((item) => articleMatchesLayout(item)
@@ -3634,7 +3920,7 @@ export default function NewsPage({
             .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt)))[0];
           if (recent?.publishedAt && currentDate < addDays(recent.publishedAt, NEWS_REPEAT_COOLDOWN_DAYS)) return recent;
         }
-        const active = cached.filter((item) => (pinnedArticleIds.includes(newsArticleIdentity(item)) || !item.expiresAt || !currentDate || currentDate <= item.expiresAt)
+        const active = cached.filter((item) => (!item.expiresAt || !currentDate || currentDate <= item.expiresAt)
           && !(completedPercent >= 100 && item.id === "art-tournament-league-scenarios")
           && !(playoffQualificationSettled && playoffScenarioTrigger((item as any).triggerType))
           && !(playoffHasStarted && (playoffScenarioTrigger((item as any).triggerType)
@@ -3656,13 +3942,12 @@ export default function NewsPage({
     let cachedArticles: NewsArticle[] = [];
     try {
       cachedArticles = articleCache
-        .filter((article) => articleMatchesLayout(article)
-          && !matchArticleTriggers.has((article as ArticleTemplate).triggerType)
-          && (!isRetirementArticleTrigger((article as any).triggerType)
-            || !article.associatedEntityIds?.playerId
-            || headlineRetireeIds.has(article.associatedEntityIds.playerId))
+        .filter((article) => articleMatchesLayout(article) && !article.id.startsWith("preseason:") && !article.id.startsWith("staff-news:") && !article.id.startsWith("trade:")
+          && (!matchArticleTriggers.has((article as ArticleTemplate).triggerType) || isNewsAnalysisTag(article.tag))
+          && (!isRetirementArticleTrigger((article as ArticleTemplate).triggerType)
+            || headlineRetireeIds.has(article.associatedEntityIds?.playerId ?? article.playerId ?? (article as ArticleTemplate).retirementTargetId ?? ""))
           && !article.id.startsWith("club-figure-promotion-")
-          && (pinnedArticleIds.includes(newsArticleIdentity(article)) || !article.expiresAt || !currentDate || currentDate <= article.expiresAt)
+          && (isTournamentArchiveArticle(article) || isNewestStory(article, currentDate) || !article.expiresAt || !currentDate || currentDate <= article.expiresAt)
           && !(completedPercent >= 100 && article.id === "art-tournament-league-scenarios")
           && !(playoffQualificationSettled && playoffScenarioTrigger((article as any).triggerType))
           && !(playoffHasStarted && (playoffScenarioTrigger((article as any).triggerType)
@@ -3670,7 +3955,7 @@ export default function NewsPage({
             || (article as any).triggerType === "top2_spot_battle"))
           && !(playoffHasStarted && (article as any).requiresPlayoffPreview)
           && !(finalHasBeenPlayed && (article as any).requiresFinalPreview)
-          && !(completedPercent >= 100
+          && !(completedPercent >= 100 && !isTournamentArchiveArticle(article)
             && (article as any).triggerType !== "post_season"
             && !isRetirementArticleTrigger((article as any).triggerType)
             && !matchArticleTriggers.has((article as any).triggerType)));
@@ -3679,148 +3964,29 @@ export default function NewsPage({
       cachedArticles = [];
     }
     const articleByIdentity = new Map<string, NewsArticle>();
-    [...cachedArticles, ...freshArticles].forEach((article) => articleByIdentity.set(`${article.id}:${article.publishedAt}:${article.associatedEntityIds?.teamId || article.associatedEntityIds?.playerId || ""}`, article));
+    [...cachedArticles, ...freshArticles].forEach((article) => articleByIdentity.set(article.id.startsWith("career-feature:") ? article.id : `${article.id}:${article.publishedAt}:${article.associatedEntityIds?.teamId || article.associatedEntityIds?.playerId || ""}`, article));
 
-    // Build match news from every completed fixture, not merely whichever
-    // user match happened to be latest when the News page was opened.
-    const chronologicalFixtures = [...fixtures]
-      .filter((fixture) => fixture.played && fixture.date && fixture.date <= currentDate)
-      .sort((left, right) => String(left.date).localeCompare(String(right.date)) || left.matchNumber - right.matchNumber);
-    const runningPlayerTotals = new Map<string, { runs: number; wickets: number }>();
-    const matchExpiry = (_teamId: string, publishedAt: string, days: number) => newsWindowEnd(publishedAt, days);
-    chronologicalFixtures.forEach((fixture) => {
-      const publishedAt = String(fixture.date);
-      const teamA = teams[fixture.teamA];
-      const teamB = teams[fixture.teamB];
-      const winner = fixture.winner ? teams[fixture.winner] : null;
-      const loserId = fixture.winner === fixture.teamA ? fixture.teamB : fixture.teamA;
-      const loser = teams[loserId];
-      const scoreA = fixture.scoreA;
-      const scoreB = fixture.scoreB;
-      const runMargin = scoreA && scoreB ? Math.abs(scoreA.runs - scoreB.runs) : Number.POSITIVE_INFINITY;
-      const winnerWickets = fixture.winner === fixture.teamA ? scoreA?.wickets : scoreB?.wickets;
-      const wicketMargin = typeof winnerWickets === "number" ? 10 - winnerWickets : Number.POSITIVE_INFINITY;
-      const stageLabel = String(fixture.stage || "").replaceAll("_", " ");
-      const isUserMatch = fixture.teamA === userTeamId || fixture.teamB === userTeamId;
-      const isNewsworthyLeagueMatch = Boolean(fixture.stage) || runMargin <= 10 || wicketMargin <= 2;
-      if (isUserMatch || isNewsworthyLeagueMatch) {
-        const focusTeamId = isUserMatch ? userTeamId : fixture.winner || fixture.teamA;
-        const resultPhrase = winner
-          ? `${winner.name} defeated ${loser?.name || loserId}`
-          : `${teamA?.name || fixture.teamA} and ${teamB?.name || fixture.teamB} could not be separated`;
-        const scoreLine = scoreA && scoreB
-          ? `${teamA?.shortName || fixture.teamA} ${scoreA.runs}/${scoreA.wickets}; ${teamB?.shortName || fixture.teamB} ${scoreB.runs}/${scoreB.wickets}.`
-          : "The official scorecard records the completed result.";
-        const article: NewsArticle = {
-          id: `match-report:${currentSeason}:${fixture.id}`,
-          title: `${stageLabel ? `${stageLabel}: ` : ""}${resultPhrase}`,
-          subheading: runMargin <= 10 || wicketMargin <= 2 ? "A tight contest went down to the closing stages." : "The result is confirmed in the season record.",
-          content: `${scoreLine} ${resultPhrase} in match ${fixture.matchNumber} of the ${currentSeason} season.`,
-          category: isUserMatch ? "user_team" : "tournament_league",
-          tag: stageLabel || "Match Report",
-          timestamp: formatDate(publishedAt),
-          publishedAt,
-          expiresAt: matchExpiry(focusTeamId, publishedAt, 4),
-          teamId: focusTeamId,
-          associatedEntityIds: { teamId: focusTeamId },
-          author: "IPL Match Desk",
-          readTime: "2 min read",
-          isBreaking: Boolean(fixture.stage),
-        };
-        articleByIdentity.set(newsArticleIdentity(article), article);
-      }
-
-      const battingRows = [
-        ...(fixture.scorecard?.inningsA?.batting || []).map((row: any) => ({ ...row, teamId: fixture.teamA })),
-        ...(fixture.scorecard?.inningsB?.batting || []).map((row: any) => ({ ...row, teamId: fixture.teamB })),
-      ];
-      const bowlingRows = [
-        ...(fixture.scorecard?.inningsA?.bowling || []).map((row: any) => ({ ...row, teamId: fixture.teamB })),
-        ...(fixture.scorecard?.inningsB?.bowling || []).map((row: any) => ({ ...row, teamId: fixture.teamA })),
-      ];
-      const performanceByPlayer = new Map<string, { playerId: string; teamId: string; runs: number; balls: number; wickets: number; conceded: number; score: number }>();
-      battingRows.forEach((row: any) => {
-        if (!row.id) return;
-        const entry = performanceByPlayer.get(row.id) || { playerId: row.id, teamId: row.teamId, runs: 0, balls: 0, wickets: 0, conceded: 0, score: 0 };
-        entry.runs += row.runs || 0;
-        entry.balls += row.balls || 0;
-        performanceByPlayer.set(row.id, entry);
-      });
-      bowlingRows.forEach((row: any) => {
-        if (!row.id) return;
-        const entry = performanceByPlayer.get(row.id) || { playerId: row.id, teamId: row.teamId, runs: 0, balls: 0, wickets: 0, conceded: 0, score: 0 };
-        entry.wickets += row.wickets || 0;
-        entry.conceded += row.runsConceded || 0;
-        performanceByPlayer.set(row.id, entry);
-      });
-      const exceptional = Array.from(performanceByPlayer.values())
-        .map((entry) => ({ ...entry, score: entry.runs + entry.wickets * 28 }))
-        .filter((entry) => entry.runs >= 100 || entry.wickets >= 5 || (entry.runs >= 50 && entry.wickets >= 3))
-        .sort((left, right) => right.score - left.score || left.playerId.localeCompare(right.playerId))
-        .slice(0, 3);
-      exceptional.forEach((entry, rank) => {
-        const player = players[entry.playerId];
-        if (!player) return;
-        const achievements = [entry.runs >= 50 ? `${entry.runs} from ${entry.balls} balls` : "", entry.wickets > 0 ? `${entry.wickets} wickets for ${entry.conceded}` : ""].filter(Boolean);
-        const article: NewsArticle = {
-          id: `match-performance:${currentSeason}:${fixture.id}:${entry.playerId}`,
-          title: `${player.name} produces a standout performance`,
-          subheading: achievements.join(" and "),
-          content: `${player.name} delivered ${achievements.join(" and ")} in match ${fixture.matchNumber}, earning one of the day's leading individual performance reports.`,
-          category: entry.teamId === userTeamId ? "user_team" : "player_news",
-          tag: rank === 0 ? "Performance of the Match" : "Match Performance",
-          timestamp: formatDate(publishedAt), publishedAt,
-          expiresAt: matchExpiry(entry.teamId, publishedAt, 7),
-          playerId: entry.playerId, associatedEntityIds: { playerId: entry.playerId },
-          author: "IPL Performance Desk", readTime: "2 min read", isBreaking: rank === 0,
-        };
-        articleByIdentity.set(newsArticleIdentity(article), article);
-      });
-
-      const crossedMilestones: Array<{ playerId: string; teamId: string; label: string; value: number; score: number }> = [];
-      performanceByPlayer.forEach((entry) => {
-        const prior = runningPlayerTotals.get(entry.playerId) || { runs: 0, wickets: 0 };
-        const next = { runs: prior.runs + entry.runs, wickets: prior.wickets + entry.wickets };
-        if (prior.runs < 500 && next.runs >= 500) crossedMilestones.push({ playerId: entry.playerId, teamId: entry.teamId, label: "500 season runs", value: next.runs, score: 500 });
-        if (prior.wickets < 20 && next.wickets >= 20) crossedMilestones.push({ playerId: entry.playerId, teamId: entry.teamId, label: "20 season wickets", value: next.wickets, score: 600 });
-        runningPlayerTotals.set(entry.playerId, next);
-      });
-      crossedMilestones.sort((left, right) => right.score - left.score || left.playerId.localeCompare(right.playerId)).slice(0, 2).forEach((milestone) => {
-        const player = players[milestone.playerId];
-        if (!player) return;
-        const article: NewsArticle = {
-          id: `season-milestone:${currentSeason}:${fixture.id}:${milestone.playerId}:${milestone.label}`,
-          title: `${player.name} reaches ${milestone.label}`,
-          subheading: `The landmark was crossed in match ${fixture.matchNumber}.`,
-          content: `${player.name} has reached ${milestone.label}, with the achievement recorded at ${milestone.value} after the latest completed match.`,
-          category: milestone.teamId === userTeamId ? "user_team" : "player_news",
-          tag: "Season Milestone", timestamp: formatDate(publishedAt), publishedAt,
-          expiresAt: matchExpiry(milestone.teamId, publishedAt, 10),
-          playerId: milestone.playerId, associatedEntityIds: { playerId: milestone.playerId },
-          author: "IPL Statistics Desk", readTime: "2 min read", isBreaking: true,
-        };
-        articleByIdentity.set(newsArticleIdentity(article), article);
-      });
-    });
+    for (const article of matchStories) articleByIdentity.set(newsArticleIdentity(article), article);
     buildInternationalRetirementNews(internationalCareer, players, currentDate).forEach(article =>
       articleByIdentity.set(newsArticleIdentity(article), { ...article, timestamp: formatDate(article.publishedAt!) }));
-    buildStaffNewsArticles(careerStaff, (id) => teams[id]?.name ?? (id === "league" ? "the league" : id), userTeamId, currentDate)
-      .forEach((article) => articleByIdentity.set(newsArticleIdentity(article), {
+    buildStaffNewsArticles(careerStaff, (id) => teams[id]?.name ?? (id === "league" ? "the league" : id), userTeamId, currentDate, [...HISTORICAL_LEAGUE_HISTORY, ...simulatedLeagueHistory])
+      .forEach((article) => articleByIdentity.set(newsArticleIdentity(article), publicationCopy({
         ...article, timestamp: formatDate(article.publishedAt),
-      }));
+      })));
     retirementCohorts.forEach(({ season, additional }) => {
       if (additional.length === 0) return;
-      const names = additional.map((record) => record.name);
-      const cohortReleaseDates = additional
-        .map((record) => retirementRelease({ retirementTargetId: record.playerId } as ArticleTemplate).date)
-        .filter(Boolean)
-        .sort();
-      const publishedAt = cohortReleaseDates[0] || `${season}-05-31`;
+      const announced = additional.map(record => ({
+        name: record.name,
+        date: retirementRelease({ retirementTargetId: record.playerId } as ArticleTemplate).date || `${season}-05-31`,
+      })).filter(record => record.date <= currentDate).sort((a, b) => a.date.localeCompare(b.date));
+      if (!announced.length) return;
+      const names = announced.map(record => record.name);
+      const publishedAt = announced[0].date;
       const article: NewsArticle = {
         id: `retirement-flurry-${season}`,
-        title: "A flurry of retirements occurs",
-        subheading: `${names.length} more players have called time on their IPL careers.`,
-        content: `Alongside the five major retirement announcements, ${names.join(", ")} ${names.length === 1 ? "has" : "have"} also announced their retirement from the IPL.`,
+        title: `${season} IPL retirement round-up`,
+        subheading: names.length === 1 ? `${names[0]} has called time on his IPL career.` : `${names.length} players have announced their IPL retirement.`,
+        content: `${new Intl.ListFormat("en-GB").format(names)} ${names.length === 1 ? "has" : "have"} retired from the IPL.`,
         category: "player_news",
         tag: "Retirements",
         timestamp: formatDate(publishedAt),
@@ -3937,50 +4103,181 @@ export default function NewsPage({
       };
       articleByIdentity.set(article.id, article);
     });
-    return Array.from(articleByIdentity.values()).filter((article) =>
-      isNewsPublished(article, currentDate) && (pinnedArticleIds.includes(newsArticleIdentity(article)) || isNewsActive(article, currentDate))
-    );
-  }, [userTeamId, players, teams, playerStats, standings, retirements, retirementHistory, retiredPlayerSnapshots, currentSeason, fixtures, topScorer, topWicketTaker, layout, currentDate, saveId, isSeasonConcluded, clubFigureProgression, careerStaff, pinnedArticleIds, internationalCareer, auction]);
+    buildAvailabilityNews(availabilityPeriods, players, currentSeason, dates.retentionDate)
+      .forEach(article => articleByIdentity.set(article.id, publicationCopy(article)));
+    const tradeWindow = seasonFinalDate ? getTradeWindowDates(seasonFinalDate, currentSeason) : undefined;
+    const speculationDate = tradeWindow && currentDate >= tradeWindow.startsOn
+      ? addNewsDays(tradeWindow.startsOn, Math.floor((Date.parse(currentDate) - Date.parse(tradeWindow.startsOn)) / 604_800_000) * 7)
+      : undefined;
+    const tradeStories = [
+      ...buildTradeNews(tradeRecords.filter(trade => trade.season === currentSeason), players, teams),
+      ...buildNegotiationNews(tradeNegotiations ?? [], players, teams, currentDate),
+      ...(tradeWindow && speculationDate && isTradeWindowOpen(currentDate, seasonFinalDate, currentSeason)
+        ? buildTradeSpeculation(players, teams, currentSeason, speculationDate, tradeRecords,
+          Object.fromEntries(careerSeasonArchives.map(archive => [archive.season, archive.playerStats])),
+          Object.values(teams).flatMap(team => getClubLegendTradeLocks(team, players, clubFigureTierOverrides, clubFigureProgression)))
+          .map(article => ({ ...article, expiresAt: tradeWindow.endsOn })) : []),
+    ];
+    tradeStories
+      .filter(articleMatchesLayout)
+      .forEach(article => articleByIdentity.set(article.id, publicationCopy(article)));
+    const preseason = getPreseasonEdition(layout).filter(article => isNewsPublished(article, currentDate));
+    const refreshedPreseason = new Map(preseason.map(article => [article.id, article]));
+    for (const article of [...preseason, ...savedPreseason.filter(article => {
+      const refreshed = refreshedPreseason.get(article.id);
+      return !refreshed || ((article.sections?.length ?? 0) > 1
+        && (article.editorialRevision ?? 0) >= (refreshed.editorialRevision ?? 0));
+    })]) {
+      if (isNewsPublished(article, currentDate)) articleByIdentity.set(article.id, article);
+    }
+    for (const feature of buildCareerFeatures({
+      season: currentSeason, day: currentDate, brand: layout, teams, players, fixtures, stats: playerStats,
+      standings, auction, auctionDay: dates.auctionDate, retentionDay: dates.retentionDate, userTeamId,
+      final: finalResultFixture, trades: tradeRecords, previews: [...savedPreseason, ...preseason],
+      reviewExpiry: getSeasonDates(currentSeason + 1).retentionDate,
+    })) articleByIdentity.set(feature.id, publicationCopy(feature));
+    const previousSeasonArchive = currentDate <= dates.retentionDate
+      ? careerSeasonArchives.find(archive => archive.season === currentSeason - 1)
+      : undefined;
+    if (previousSeasonArchive) {
+      type FeatureEdition = Parameters<typeof buildCareerFeatures>[0];
+      const archivedFixtures = previousSeasonArchive.fixtures as FeatureEdition["fixtures"];
+      for (const review of buildCareerFeatures({
+        season: previousSeasonArchive.season, day: currentDate, brand: layout, teams, players,
+        fixtures: archivedFixtures, stats: previousSeasonArchive.playerStats as FeatureEdition["stats"],
+        standings: previousSeasonArchive.standings as FeatureEdition["standings"],
+        auctionDay: dates.auctionDate, retentionDay: dates.retentionDate, userTeamId,
+        final: archivedFixtures.find(fixture => fixture.stage === "final" && fixture.played),
+        trades: [], previews: savedPreseason, reviewExpiry: dates.retentionDate, reviewsOnly: true,
+      })) articleByIdentity.set(review.id, publicationCopy(review));
+    }
+    const archiveIds = new Set(getTournamentNewsArchive(Array.from(articleByIdentity.values()), currentDate).map(newsArticleIdentity));
+    const published = Array.from(articleByIdentity.values()).filter(article => isNewsPublished(article, currentDate));
+    const active = published.filter(article => archiveIds.has(newsArticleIdentity(article))
+      || isNewsActive(article, currentDate) || isNewestStory(article, currentDate));
+    const activeIds = new Set(active.map(newsArticleIdentity));
+    const older = published.filter(article => !activeIds.has(newsArticleIdentity(article)))
+      .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt))).slice(0, MIN_NEWEST_STORIES);
+    return { active: active.map(article => withEditorialPreview(article, retiredPlayerSnapshots)),
+      older: older.map(article => withEditorialPreview(article, retiredPlayerSnapshots)) };
+  }), [userTeamId, players, teams, playerStats, standings, retirements, retirementHistory, retiredPlayerSnapshots, currentSeason, fixtures, topScorer, topWicketTaker, currentDate, saveId, isSeasonConcluded, clubFigureProgression, careerStaff, internationalCareer, auction, availabilityPeriods, tradeRecords, tradeNegotiations, seasonFinalDate, careerSeasonArchives, clubFigureTierOverrides, getPreseasonEdition, simulatedLeagueHistory, matchStories]);
+
+  const generatedArticles = getEdition(layout);
+  const persistedEditions = useRef(new WeakSet<object>());
+  const { active: activeArticles, older: olderArticles } = generatedArticles;
+  const historicalStories = useMemo<NewsArticle[]>(() => {
+    if (!currentDate) return [];
+    const year = Number(currentDate.slice(0, 4));
+    const previous = [...simulatedLeagueHistory, ...HISTORICAL_LEAGUE_HISTORY]
+      .filter(season => season.season < year).sort((a, b) => b.season - a.season)[0];
+    if (!previous) return [];
+    const clubName = (id: string) => teams[id]?.name ?? LEAGUE_HISTORY_TEAMS[id]?.name ?? id;
+    const stories = [
+      [`${clubName(previous.championTeamId)}'s ${previous.season} title`, `${clubName(previous.championTeamId)} won the ${previous.season} IPL, with ${clubName(previous.runnerUpTeamId)} finishing runners-up.`],
+      [`${previous.season} Orange Cap · ${previous.orangeCap.name}`, `${previous.orangeCap.name} of ${clubName(previous.orangeCap.teamId)} led the IPL run charts in ${previous.season}.`],
+      [`${previous.season} Purple Cap · ${previous.purpleCap.name}`, `${previous.purpleCap.name} of ${clubName(previous.purpleCap.teamId)} led the IPL wicket charts in ${previous.season}.`],
+      previous.mvp
+        ? [`${previous.season} MVP · ${previous.mvp.name}`, `${previous.mvp.name} of ${clubName(previous.mvp.teamId)} was named the IPL's most valuable player in ${previous.season}.`]
+        : [`${clubName(previous.runnerUpTeamId)}'s run to the ${previous.season} final`, `${clubName(previous.runnerUpTeamId)} reached the ${previous.season} IPL final and finished runners-up to ${clubName(previous.championTeamId)}.`],
+    ];
+    return stories.map(([title, content], index) => ({
+      id: `archive:honours:${previous.season}:${index}`, title, content, subheading: content,
+      timestamp: String(previous.season), category: "tournament_league", tag: "From the archive",
+      author: "IPL archive", readTime: "1 min read",
+    }));
+  }, [currentDate, simulatedLeagueHistory, teams]);
 
   useEffect(() => {
     try {
+      if (persistedEditions.current.has(generatedArticles)) return;
       // One write per generation; storage is never mutated during rendering.
-      const key = `ipl-news-article-cache-v38-${saveId || "unsaved"}-${currentSeason}`;
-      const stored = JSON.parse(window.localStorage.getItem(key) || "[]");
-      const otherPublications = Array.isArray(stored) ? stored.filter((article: NewsArticle) =>
-        article.brand && article.brand !== layout && isNewsActive(article, currentDate)) : [];
-      window.localStorage.setItem(key,
-        JSON.stringify([...otherPublications, ...generatedArticles.filter((article) => "triggerType" in article)]));
+      const key = newsArticleCacheKey(saveId, currentSeason);
+      const previousCache = window.localStorage.getItem(key);
+      const stored = readArticleCache(previousCache);
+      const otherPublications = Array.isArray(stored)
+        ? (["cricinfo", "cricbuzz", "newsletter"] as const).filter(brand => brand !== layout).flatMap(brand => {
+          const articles = (stored as NewsArticle[]).filter(article => article.brand === brand);
+          const archive = new Set(getTournamentNewsArchive(articles, currentDate).map(newsArticleIdentity));
+          return articles.filter(article => isNewsActive(article, currentDate) || isNewestStory(article, currentDate) || archive.has(newsArticleIdentity(article)));
+        }) : [];
+      // Preserve original forecasts for season-end reporting after their display window closes.
+      const visibleIds = new Set([...activeArticles, ...olderArticles, ...otherPublications].map(a => a.id));
+      const forecastSources = (Array.isArray(stored) ? stored as NewsArticle[] : []).filter(a =>
+        a.id.startsWith("preseason:") && !visibleIds.has(a.id) && (a.forecastPlayerIds?.length || /:(orange-cap|purple-cap)$/.test(a.id) || a.sections?.some(section => section.lineup)));
+      const nextCache = JSON.stringify([
+        ...forecastSources,
+        ...otherPublications,
+        ...[...activeArticles, ...olderArticles].filter((article) => "triggerType" in article || article.id.startsWith("preseason:") || usesPublicationCopy(article.id)),
+      ].map(compactArticle));
+      if (nextCache !== previousCache) window.localStorage.setItem(key, nextCache);
+      persistedEditions.current.add(generatedArticles);
     } catch { /* News still works when browser storage is unavailable. */ }
   }, [generatedArticles, saveId, currentSeason, layout, currentDate]);
 
   useEffect(() => {
     if (loadedPinKey !== pinSnapshotKey) return;
-    const available = new Map([...generatedArticles, ...pinnedSnapshots].map((article) => [newsArticleIdentity(article), article]));
-    const snapshots = pinnedArticleIds.flatMap((id) => available.has(id) ? [available.get(id)!] : []);
-    const ids = snapshots.map(newsArticleIdentity);
-    if (ids.join("|") !== pinnedArticleIds.join("|")) setPinnedArticleIds(ids);
-    if (ids.join("|") !== pinnedSnapshots.map(newsArticleIdentity).join("|")) setPinnedSnapshots(snapshots);
+    const known = new Set(pinnedSnapshots.map(newsArticleIdentity));
+    const missing = pinnedArticleIds.filter(id => !known.has(id));
+    if (!missing.length) return;
+    const available = [...activeArticles, ...olderArticles, ...historicalStories];
+    const recovered = missing.flatMap(id => available.find(article => newsArticleIdentity(article) === id) ?? []);
+    setPinnedSnapshots([...pinnedSnapshots, ...recovered]);
+    setPinnedArticleIds([...Array.from(known), ...recovered.map(newsArticleIdentity)]);
+  }, [activeArticles, olderArticles, historicalStories, pinnedArticleIds, pinnedSnapshots, loadedPinKey, pinSnapshotKey]);
+
+  useEffect(() => {
+    if (loadedPinKey !== pinSnapshotKey || !pinnedSnapshots.some(article => article.id.endsWith(":opening-pairs"))) return;
+    const revisions = new Map(getPreseasonEdition(layout)
+      .filter(article => article.id.endsWith(":opening-pairs"))
+      .map(article => [newsArticleIdentity(article), article]));
+    const refreshed = pinnedSnapshots.map(article => {
+      const revision = revisions.get(newsArticleIdentity(article));
+      return revision && (revision.editorialRevision ?? 0) > (article.editorialRevision ?? 0) ? revision : article;
+    });
+    if (refreshed.some((article, index) => article !== pinnedSnapshots[index])) setPinnedSnapshots(refreshed);
+  }, [getPreseasonEdition, layout, loadedPinKey, pinSnapshotKey, pinnedSnapshots]);
+
+  useEffect(() => {
+    if (loadedPinKey !== pinSnapshotKey || pinnedSnapshots.length !== pinnedArticleIds.length) return;
     try {
-      window.localStorage.setItem(pinSnapshotKey, JSON.stringify(snapshots));
-      window.localStorage.setItem(pinStorageKey, JSON.stringify(ids));
+      window.localStorage.setItem(pinSnapshotKey, JSON.stringify(pinnedSnapshots));
+      window.localStorage.setItem(pinStorageKey, JSON.stringify(pinnedArticleIds));
     } catch { /* Keep the current session's pins when storage is unavailable. */ }
-  }, [generatedArticles, pinnedArticleIds, pinnedSnapshots, loadedPinKey, pinSnapshotKey, pinStorageKey]);
+  }, [loadedPinKey, pinSnapshotKey, pinStorageKey, pinnedSnapshots, pinnedArticleIds]);
 
   // Filter articles based on selected tab
-  const filteredArticles = useMemo(() => {
-    const articles = (activeTab === "all"
-      ? generatedArticles
-      : generatedArticles.filter((article) => article.category === activeTab))
-      .filter((article) => isNewsActive(article, currentDate));
+  const categoryArticles = useMemo(() => {
+    if (activeTab === "tournament_league") {
+      return getTournamentNewsArchive(activeArticles, currentDate)
+        .map(article => ({ ...article, isBreaking: isNewsBreaking(article, currentDate) }));
+    }
+    if (activeTab === "all") {
+      const recent = activeArticles.filter(article => isNewestStory(article, currentDate))
+        .sort((a, b) => compareNewsArticles(a, b, currentDate));
+      const fallback = recent.length >= MIN_NEWEST_STORIES ? [] : [
+        ...[...activeArticles.filter(article => !isNewestStory(article, currentDate)), ...olderArticles]
+          .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt))),
+        ...historicalStories,
+      ].slice(0, MIN_NEWEST_STORIES - recent.length);
+      return [...recent, ...fallback]
+        .map(article => ({ ...article, isBreaking: isNewsBreaking(article, currentDate) }));
+    }
+    const articles = activeArticles.filter((article) => article.category === activeTab
+        || (activeTab === "team_summaries" && article.tag === "Preseason Squad Review")
+        || (activeTab === "user_team" && article.id.startsWith("career-feature:") && article.teamId === userTeamId)
+        || (activeTab === "user_team" && isNewsAnalysisTag(article.tag) && newsArticleMentionsClub(article, userTeam)))
+      .filter((article) => isNewsActive(article, currentDate)
+        || (activeTab === "user_team" && isNewsAnalysisTag(article.tag) && isNewestStory(article, currentDate)));
     return [...articles].sort((a, b) => compareNewsArticles(a, b, currentDate))
       .map((article) => ({ ...article, isBreaking: isNewsBreaking(article, currentDate) }));
-  }, [activeTab, currentDate, generatedArticles]);
+  }, [activeTab, currentDate, activeArticles, olderArticles, historicalStories, userTeam, userTeamId]);
 
-  const savedPinnedArticles = useMemo(() => pinnedSnapshots
-    .filter((article) => pinnedArticleIds.includes(newsArticleIdentity(article)) && isNewsPublished(article, currentDate))
-    .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt))),
-  [currentDate, pinnedSnapshots, pinnedArticleIds]);
+  const savedPinnedArticles = useMemo(() => visibleNewsPins(loadedPinKey === pinSnapshotKey ? pinnedSnapshots : [], currentDate), [currentDate, loadedPinKey, pinSnapshotKey, pinnedSnapshots]);
+
+  const filteredArticles = useMemo(() => {
+    const pins = new Set(savedPinnedArticles.map(newsArticleIdentity));
+    return categoryArticles.filter(article => !pins.has(newsArticleIdentity(article)));
+  }, [categoryArticles, savedPinnedArticles]);
 
   const heroArticle = useMemo(() => {
     return filteredArticles[0];
@@ -3991,8 +4288,10 @@ export default function NewsPage({
   }, [filteredArticles, heroArticle]);
 
   const selectedArticle = useMemo(() => {
-    return [...pinnedSnapshots, ...generatedArticles].find((article) => newsArticleIdentity(article) === selectedArticleId);
-  }, [selectedArticleId, generatedArticles, pinnedSnapshots]);
+    if (!selectedArticleId) return undefined;
+    const article = pinnedSnapshots.find(item => newsArticleIdentity(item) === selectedArticleId) ?? [...activeArticles, ...olderArticles, ...historicalStories].find((item) => newsArticleIdentity(item) === selectedArticleId);
+    return article ? withEditorialPreview(article, retiredPlayerSnapshots) : undefined;
+  }, [selectedArticleId, activeArticles, olderArticles, historicalStories, pinnedSnapshots, retiredPlayerSnapshots]);
 
   const fixturesAnnounced = Boolean(currentDate)
     && currentDate >= getSeasonScheduleAnnouncementDate(currentSeason);
@@ -4048,7 +4347,7 @@ export default function NewsPage({
     <div className={`news-page fixed-external-ui relative flex h-full min-h-0 flex-col gap-4 overflow-hidden ${pageTheme.shell}`}>
       {/* 1. Condense Header (Cricinfo / Cricbuzz / Newsletter brand specific layout) */}
       {layout === "cricinfo" && (
-        <div className="relative z-50 flex shrink-0 items-center justify-between border-b border-[#d8dee6] px-4 py-2 bg-[#03a9f4] text-white">
+        <div className="relative z-50 flex shrink-0 items-center justify-between border-b border-[#d8dee6] px-4 py-1.5 bg-[#03a9f4] text-white">
           <div className="flex items-center gap-6 overflow-hidden">
             <div className="flex items-center shrink-0">
               <span className="font-sans font-black text-sm tracking-tighter lowercase">
@@ -4165,97 +4464,9 @@ export default function NewsPage({
         />
       )}
 
-      {false && section === "stats" && layout !== "newsletter" && (
-        <section className={`absolute inset-x-0 bottom-0 top-10 z-40 overflow-y-auto p-5 ${layout === "cricbuzz" ? "bg-[#f5f5f5] text-[#222]" : "bg-[#f2f4f7] text-[#17202a]"}`}>
-          <div className="mx-auto max-w-6xl">
-            <header className={`border px-5 py-4 ${layout === "cricbuzz" ? "border-[#dedede] bg-white" : "border-[#d8dee6] bg-white"}`}>
-              <div className="flex flex-wrap items-end justify-between gap-4">
-                <div>
-                  <p className={`font-sans text-[9px] font-extrabold uppercase tracking-[0.2em] ${layout === "cricbuzz" ? "text-[#009270]" : "text-[#038dcc]"}`}>
-                    Off-season T20 statistics
-                  </p>
-                  <h2 className="mt-1 font-sans text-2xl font-black">{offseasonStats.period ? `${offseasonStats.period?.fromSeason} IPL end → ${offseasonStats.period?.toSeason} IPL start` : "Off-season statistical leaders"}</h2>
-                  <p className="mt-1 text-xs text-slate-500">
-                    General T20 performances generated between IPL seasons. These figures are separate from every IPL record and career total.
-                  </p>
-                </div>
-                <div className={`px-3 py-2 text-center ${layout === "cricbuzz" ? "bg-[#009270] text-white" : "bg-[#03a9f4] text-white"}`}>
-                  <div className="text-lg font-black">{offseasonStats.period?.toSeason ?? "—"}</div>
-                  <div className="text-[8px] font-bold uppercase tracking-wider">Active IPL season</div>
-                </div>
-              </div>
-              <div className="mt-4 grid gap-2 border-t border-slate-200 pt-3 sm:grid-cols-[minmax(0,1fr)_10rem_12rem]">
-                <input value={offseasonSearch} onChange={(event) => setOffseasonSearch(event.target.value)} placeholder="Search player" className="h-9 border border-slate-300 bg-white px-3 text-xs outline-none focus:border-slate-500" />
-                <select value={offseasonNationality} onChange={(event) => setOffseasonNationality(event.target.value as typeof offseasonNationality)} className="h-9 border border-slate-300 bg-white px-2 text-xs font-bold">
-                  <option value="all">All nationalities</option><option value="Indian">Indian</option><option value="Overseas">Overseas</option>
-                </select>
-                <select value={offseasonLevel} onChange={(event) => setOffseasonLevel(event.target.value as typeof offseasonLevel)} className="h-9 border border-slate-300 bg-white px-2 text-xs font-bold">
-                  <option value="all">All competition levels</option><option value="International">International</option><option value="Domestic">Domestic / franchise</option>
-                </select>
-              </div>
-            </header>
-
-            <div className="mt-4 grid gap-4 lg:grid-cols-2">
-              {[
-                { title: "Most runs", rows: offseasonStats.batting.slice(0, 12), metric: "runs" as const },
-                { title: "Most wickets", rows: offseasonStats.bowling.slice(0, 12), metric: "wickets" as const },
-              ].map((board) => (
-                <div key={board.title} className="border border-[#d8dee6] bg-white">
-                  <div className={`border-b px-4 py-3 ${layout === "cricbuzz" ? "border-[#dedede]" : "border-[#d8dee6]"}`}>
-                    <h3 className="text-sm font-black uppercase tracking-wide">{board.title}</h3>
-                  </div>
-                  <div className="grid grid-cols-[2rem_minmax(0,1fr)_4rem_5rem] gap-2 border-b border-[#e5e7eb] bg-slate-50 px-4 py-2 text-[8px] font-bold uppercase text-slate-500">
-                    <span>#</span><span>Player</span><span className="text-right">Matches</span><span className="text-right">{board.metric}</span>
-                  </div>
-                  {board.rows.map((row, index) => (
-                    <div key={row.playerId} className="grid min-h-10 grid-cols-[2rem_minmax(0,1fr)_4rem_5rem] items-center gap-2 border-b border-[#eef0f2] px-4 text-xs last:border-b-0">
-                      <span className="font-bold text-slate-400">{index + 1}</span>
-                      <span className="min-w-0">
-                        <button type="button" onClick={() => onOpenPlayer?.(row.playerId)} className="block truncate font-bold text-slate-800 hover:underline">{row.playerName}</button>
-                        <span className="block truncate text-[8px] font-bold uppercase text-slate-400">{row.country} · {row.selectionStatus}</span>
-                      </span>
-                      <span className="text-right text-slate-500">{row.matches}</span>
-                      <span className={`text-right text-sm font-black ${layout === "cricbuzz" ? "text-[#009270]" : "text-[#038dcc]"}`}>
-                        {board.metric === "runs" ? row.runs : row.wickets}
-                      </span>
-                    </div>
-                  ))}
-                  {board.rows.length === 0 && <p className="px-4 py-8 text-center text-xs text-slate-500">No statistics are available yet.</p>}
-                </div>
-              ))}
-            </div>
-
-            {offseasonStats.period && (
-              <div className="mt-4 space-y-4">
-                <div className="overflow-hidden border border-[#d8dee6] bg-white">
-                  <div className="border-b border-[#d8dee6] px-4 py-3"><h3 className="text-sm font-black uppercase tracking-wide">Complete batting records</h3></div>
-                  <div className="overflow-x-auto"><table className="w-full min-w-[1000px] text-xs">
-                    <thead className="bg-slate-50 text-[8px] font-bold uppercase text-slate-500"><tr><th className="px-3 py-2 text-left">#</th><th className="px-3 py-2 text-left">Player</th><th className="px-3 py-2 text-left">Level</th><th className="px-3 py-2 text-right">Mat</th><th className="px-3 py-2 text-right">Inn</th><th className="px-3 py-2 text-right">Runs</th><th className="px-3 py-2 text-right">Balls</th><th className="px-3 py-2 text-right">NO</th><th className="px-3 py-2 text-right">HS</th><th className="px-3 py-2 text-right">Avg</th><th className="px-3 py-2 text-right">SR</th></tr></thead>
-                    <tbody>{offseasonStats.batting.map((row, index) => (
-                      <tr key={row.playerId} className="border-t border-[#eef0f2] hover:bg-slate-50"><td className="px-3 py-2 text-slate-400">{index + 1}</td><td className="px-3 py-2"><button type="button" onClick={() => onOpenPlayer?.(row.playerId)} className="font-bold text-slate-800 hover:underline">{row.playerName}</button><span className="ml-2 text-[8px] font-bold uppercase text-slate-400">{row.country} · {row.selectionStatus}</span></td><td className="px-3 py-2 text-[9px] font-bold text-slate-500">{row.competitionLevel}</td><td className="px-3 py-2 text-right">{row.matches}</td><td className="px-3 py-2 text-right">{row.innings}</td><td className={`px-3 py-2 text-right font-black ${layout === "cricbuzz" ? "text-[#009270]" : "text-[#038dcc]"}`}>{row.runs}</td><td className="px-3 py-2 text-right">{row.balls}</td><td className="px-3 py-2 text-right">{row.notOuts}</td><td className="px-3 py-2 text-right">{row.highestScore}</td><td className="px-3 py-2 text-right">{offseasonBattingAverage(row)?.toFixed(2) ?? "—"}</td><td className="px-3 py-2 text-right">{offseasonBattingStrikeRate(row)?.toFixed(2) ?? "—"}</td></tr>
-                    ))}</tbody>
-                  </table></div>
-                </div>
-
-                <div className="overflow-hidden border border-[#d8dee6] bg-white">
-                  <div className="border-b border-[#d8dee6] px-4 py-3"><h3 className="text-sm font-black uppercase tracking-wide">Complete bowling records</h3></div>
-                  <div className="overflow-x-auto"><table className="w-full min-w-[1000px] text-xs">
-                    <thead className="bg-slate-50 text-[8px] font-bold uppercase text-slate-500"><tr><th className="px-3 py-2 text-left">#</th><th className="px-3 py-2 text-left">Player</th><th className="px-3 py-2 text-left">Level</th><th className="px-3 py-2 text-right">Mat</th><th className="px-3 py-2 text-right">Overs</th><th className="px-3 py-2 text-right">Runs</th><th className="px-3 py-2 text-right">Wkts</th><th className="px-3 py-2 text-right">Best</th><th className="px-3 py-2 text-right">Avg</th><th className="px-3 py-2 text-right">Econ</th><th className="px-3 py-2 text-right">SR</th></tr></thead>
-                    <tbody>{offseasonStats.bowling.map((row, index) => (
-                      <tr key={row.playerId} className="border-t border-[#eef0f2] hover:bg-slate-50"><td className="px-3 py-2 text-slate-400">{index + 1}</td><td className="px-3 py-2"><button type="button" onClick={() => onOpenPlayer?.(row.playerId)} className="font-bold text-slate-800 hover:underline">{row.playerName}</button><span className="ml-2 text-[8px] font-bold uppercase text-slate-400">{row.country} · {row.selectionStatus}</span></td><td className="px-3 py-2 text-[9px] font-bold text-slate-500">{row.competitionLevel}</td><td className="px-3 py-2 text-right">{row.matches}</td><td className="px-3 py-2 text-right">{offseasonOvers(row.bowlingBalls)}</td><td className="px-3 py-2 text-right">{row.runsConceded}</td><td className={`px-3 py-2 text-right font-black ${layout === "cricbuzz" ? "text-[#009270]" : "text-[#038dcc]"}`}>{row.wickets}</td><td className="px-3 py-2 text-right">{row.bestBowlingWickets}/{row.bestBowlingRuns}</td><td className="px-3 py-2 text-right">{offseasonBowlingAverage(row)?.toFixed(2) ?? "—"}</td><td className="px-3 py-2 text-right">{offseasonBowlingEconomy(row)?.toFixed(2) ?? "—"}</td><td className="px-3 py-2 text-right">{offseasonBowlingStrikeRate(row)?.toFixed(2) ?? "—"}</td></tr>
-                    ))}</tbody>
-                  </table></div>
-                </div>
-              </div>
-            )}
-            {!offseasonStats.period && <p className="mt-4 border border-[#d8dee6] bg-white px-4 py-12 text-center text-xs text-slate-500">Off-season statistics will be generated after the current IPL season is archived.</p>}
-          </div>
-        </section>
-      )}
-
       {/* Score ticker at the top - ESPNcricinfo Light Gray Version */}
       {tickerFixtures.length > 0 && layout === "cricinfo" && (
-        <div className="shrink-0 border-b border-[#d8dee6] bg-[#f0f3f6]">
+        <div className="-mt-3 shrink-0 border-b border-[#d8dee6] bg-[#f0f3f6]">
           <div className="flex overflow-x-auto divide-x divide-slate-200 py-1.5 px-4">
             {tickerFixtures.map((fixture) => {
               const teamA = teams[fixture.teamA];
@@ -4296,7 +4507,7 @@ export default function NewsPage({
                     <span className="text-[8px] font-sans font-medium text-slate-500 italic">
                       {fixture.played 
                         ? `${teams[fixture.winner!]?.shortName || fixture.winner} won`
-                        : `Scheduled: ${fixture.date ? formatDisplayDate(fixture.date) : "TBD"}`
+                        : `Scheduled: ${fixture.date ? formatNewsDates(fixture.date) : "TBD"}`
                       }
                     </span>
                     {fixture.played && (
@@ -4328,7 +4539,7 @@ export default function NewsPage({
 
       {/* Score ticker at the top - Cricbuzz Dark Charcoal Version */}
       {tickerFixtures.length > 0 && layout === "cricbuzz" && (
-        <div className="shrink-0 border-b border-[#1b1b1b] bg-[#222222]">
+        <div className="-mt-3 shrink-0 border-b border-[#1b1b1b] bg-[#222222]">
           <div className="flex overflow-x-auto divide-x divide-[#383838] py-1.5 px-4">
             {tickerFixtures.map((fixture) => {
               const teamA = teams[fixture.teamA];
@@ -4369,7 +4580,7 @@ export default function NewsPage({
                     <span className="text-[8px] font-sans font-medium text-[#b0b0b0] italic">
                       {fixture.played 
                         ? `${teams[fixture.winner!]?.shortName || fixture.winner} won`
-                        : `Scheduled: ${fixture.date ? formatDisplayDate(fixture.date) : "TBD"}`
+                        : `Scheduled: ${fixture.date ? formatNewsDates(fixture.date) : "TBD"}`
                       }
                     </span>
                     {fixture.played && (
@@ -4400,7 +4611,7 @@ export default function NewsPage({
       )}
 
       {/* 2. Article filtering tabs */}
-      <div className={`flex shrink-0 gap-1.5 overflow-x-auto border-b ${pageTheme.border} px-4 pb-2`}>
+      <div className={`-mt-3 flex shrink-0 gap-1.5 overflow-x-auto border-b ${pageTheme.border} px-4 pb-0.5`}>
         {[
           { id: "all", label: CATEGORY_LABELS.all },
           { id: "user_team", label: `${userTeam?.shortName || "My Team"} Focus` },
@@ -4438,14 +4649,14 @@ export default function NewsPage({
           <>
             {/* ==================== ESPNCRICINFO LAYOUT ==================== */}
             {layout === "cricinfo" && (
-              <div className="space-y-6 pb-6 text-slate-900 font-sans">
+              <div className="space-y-2 pb-4 text-slate-900 font-sans">
                 {/* Top Section: Hero Article + Sidebar Widgets */}
-                <div className="grid grid-cols-1 lg:grid-cols-[3fr_2fr] gap-6 items-stretch">
+                <div className="grid grid-cols-1 lg:grid-cols-[3fr_2fr] gap-3 items-stretch">
                   {/* Left: Hero Lead Story */}
                   {heroArticle && (
                     <div className="flex flex-col rounded bg-white overflow-hidden shadow-[0_1px_4px_rgba(0,0,0,0.08)] border border-slate-200 h-full justify-between">
                       {/* Big Hero Visual Banner */}
-                      <div className="relative flex-1 min-h-[200px] bg-gradient-to-br from-slate-900 to-sky-950 flex flex-col justify-between p-6 overflow-hidden group">
+                      <div className="relative flex-1 min-h-[145px] bg-gradient-to-br from-slate-900 to-sky-950 flex flex-col justify-between p-4 overflow-hidden group">
                         <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent z-10" />
                         <div className="self-start rounded bg-black/60 px-2 py-0.5 font-sans text-[8px] font-bold text-white uppercase tracking-widest z-20 border border-white/10">
                           CRICINFO IMAGERY
@@ -4455,25 +4666,22 @@ export default function NewsPage({
                             <span className="rounded bg-[#03a9f4] px-2 py-0.5 font-sans text-[9px] font-extrabold text-white uppercase tracking-wider">
                               FEATURED ARTICLE
                             </span>
-                            <span className="font-sans text-[10px] text-white/70 font-semibold">{heroArticle.timestamp}</span>
+                            <span className="font-sans text-[10px] text-white/70 font-semibold">{formatNewsDates(heroArticle.timestamp)}</span>
                           </div>
                           <h2 
                             onClick={() => setSelectedArticleId(newsArticleIdentity(heroArticle))}
                             className="font-sans font-black text-[24px] leading-tight text-white cursor-pointer hover:text-sky-200 transition-colors tracking-tight"
                           >
-                            {heroArticle.title}
+                            {formatNewsDates(heroArticle.title)}
                           </h2>
-                          <p className="font-sans text-xs text-white/80 line-clamp-2 max-w-2xl font-medium">
-                            {heroArticle.subheading}
-                          </p>
                         </div>
                       </div>
                       {/* Article summary details */}
-                      <div className="p-5 flex flex-col justify-between shrink-0 bg-white">
-                        <p className="font-sans text-[13px] text-slate-600 leading-relaxed font-medium mb-4 line-clamp-3">
-                          {heroArticle.content}
+                      <div className="px-4 py-2 flex flex-col justify-between shrink-0 bg-white">
+                        <p className="font-sans text-[13px] text-slate-600 leading-relaxed font-medium mb-2 line-clamp-2">
+                          {formatNewsDates(heroArticle.subheading)}
                         </p>
-                        <div className="pt-3 border-t border-slate-100 flex items-center justify-between font-sans text-[10px] text-slate-500 font-semibold">
+                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between font-sans text-[10px] text-slate-500 font-semibold">
                           <div className="flex items-center gap-3">
                             <span>By <strong className="text-slate-800">{heroArticle.author}</strong></span>
                             <span>·</span>
@@ -4492,23 +4700,23 @@ export default function NewsPage({
                   )}
 
                   {/* Right: Cricinfo Sidebar (Mini Standings & Career Retirees) */}
-                  <div className="flex flex-col justify-between gap-5 h-full">
+                  <div className="flex flex-col justify-between gap-2 h-full">
                     {/* Standings widget */}
-                    <div className="rounded bg-white border border-slate-200 overflow-hidden shadow-[0_1px_4px_rgba(0,0,0,0.05)] min-h-[220px] flex-1 flex flex-col justify-between">
-                      <div className="px-4 py-2.5 border-b border-slate-100 bg-[#f8fafc] flex justify-between items-center shrink-0">
+                    <div className="rounded bg-white border border-slate-200 overflow-hidden shadow-[0_1px_4px_rgba(0,0,0,0.05)] flex-1 flex flex-col justify-between">
+                      <div className="px-3 py-1.5 border-b border-slate-100 bg-[#f8fafc] flex justify-between items-center shrink-0">
                         <h4 className="font-sans font-bold text-xs uppercase tracking-wider text-slate-800">IPL points table</h4>
                         <span className="font-sans text-[9px] uppercase text-slate-400 font-bold tracking-widest">SEASON {currentSeason}</span>
                       </div>
-                      <div className="p-3 flex-1">
+                      <div className="px-2.5 py-1 flex-1">
                         <table className="w-full text-left font-sans text-[11px] text-slate-600">
                           <thead>
                             <tr className="border-b border-slate-200 text-slate-400 text-[9px] uppercase font-bold tracking-wider">
-                              <th className="pb-2">Team</th>
-                              <th className="pb-2 text-center">PL</th>
-                              <th className="pb-2 text-center">W</th>
-                              <th className="pb-2 text-center">L</th>
-                              <th className="pb-2 text-right">NRR</th>
-                              <th className="pb-2 text-right pr-3">PTS</th>
+                              <th className="pb-1">Team</th>
+                              <th className="pb-1 text-center">PL</th>
+                              <th className="pb-1 text-center">W</th>
+                              <th className="pb-1 text-center">L</th>
+                              <th className="pb-1 text-right">NRR</th>
+                              <th className="pb-1 text-right pr-3">PTS</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
@@ -4525,15 +4733,15 @@ export default function NewsPage({
                               }
                               return (
                                 <tr key={row.teamId} className={`transition-colors ${rowBg} ${isUserRow ? "font-bold text-[#03a9f4]" : "text-slate-800"}`}>
-                                  <td className={`py-2 flex items-center gap-1.5 max-w-[120px] truncate font-medium ${borderIndicator || "pl-2.5"}`}>
+                                  <td className={`py-0.5 flex items-center gap-1.5 max-w-[120px] truncate font-medium ${borderIndicator || "pl-2.5"}`}>
                                     <span className="text-slate-400">{idx + 1}.</span>
                                     {row.shortName}
                                   </td>
-                                  <td className="py-2 text-center font-medium">{row.played}</td>
-                                  <td className="py-2 text-center font-medium">{row.won}</td>
-                                  <td className="py-2 text-center font-medium">{row.lost}</td>
-                                  <td className="py-2 text-right font-medium">{row.nrr >= 0 ? "+" : ""}{row.nrr.toFixed(3)}</td>
-                                  <td className="py-2 text-right font-bold text-slate-900 pr-3">{row.points}</td>
+                                  <td className="py-0.5 text-center font-medium">{row.played}</td>
+                                  <td className="py-0.5 text-center font-medium">{row.won}</td>
+                                  <td className="py-0.5 text-center font-medium">{row.lost}</td>
+                                  <td className="py-0.5 text-right font-medium">{row.nrr >= 0 ? "+" : ""}{row.nrr.toFixed(3)}</td>
+                                  <td className="py-0.5 text-right font-bold text-slate-900 pr-3">{row.points}</td>
                                 </tr>
                               );
                             })}
@@ -4543,18 +4751,18 @@ export default function NewsPage({
                     </div>
 
                     {/* Retirements & Changing of the Guard */}
-                    <div className="rounded bg-white border border-slate-200 overflow-hidden shadow-[0_1px_4px_rgba(0,0,0,0.05)] p-4 flex-1 flex flex-col justify-between">
-                      <div className="flex items-center gap-1.5 font-sans font-bold text-xs uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-2.5 shrink-0">
+                    <div className="rounded bg-white border border-slate-200 overflow-hidden shadow-[0_1px_4px_rgba(0,0,0,0.05)] p-2.5 flex flex-col justify-between">
+                      <div className="flex items-center gap-1.5 font-sans font-bold text-xs uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-1.5 shrink-0">
                         <TrendingUp size={14} className="text-[#03a9f4]" />
                         <span>CHANGING OF THE GUARD</span>
                       </div>
-                      <div className="space-y-2 flex-1 flex flex-col justify-center py-1">
+                      <div className="grid grid-cols-1 gap-1 pt-1 sm:grid-cols-2">
                         {finalRetirees.length > 0 ? (
                           finalRetirees.slice(0, 4).map((retiree) => (
-                            <div key={retiree.playerId} className="p-2 rounded bg-[#f8fafc] border border-slate-100 flex justify-between items-center hover:bg-slate-50 transition-colors">
+                            <div key={retiree.playerId} className="px-2 py-1 rounded bg-[#f8fafc] border border-slate-100 flex justify-between items-center hover:bg-slate-50 transition-colors">
                               <div>
                                 <div className="font-sans text-[12px] font-bold text-slate-800">{retiree.name}</div>
-                                <div className="font-sans text-[10px] font-semibold text-slate-400 uppercase mt-0.5 tracking-wide">
+                                <div className="font-sans text-[10px] font-semibold text-slate-400 uppercase tracking-wide">
                                   {retiree.role} · Age {retiree.age}
                                 </div>
                               </div>
@@ -4574,28 +4782,28 @@ export default function NewsPage({
                 </div>
 
                 {/* Bottom Section: Secondary Articles spanning full width */}
-                <div className="pt-6 border-t border-slate-200 mt-8">
-                  <h4 className="font-sans font-bold text-xs uppercase tracking-wider text-slate-800 mb-4">MORE STORIES</h4>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                <div className="pt-2 border-t border-slate-200">
+                  <h4 className="font-sans font-bold text-xs uppercase tracking-wider text-slate-800 mb-2">MORE STORIES</h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                     {secondaryArticles.map((art) => (
                       <div 
                         key={newsArticleIdentity(art)}
                         onClick={() => setSelectedArticleId(newsArticleIdentity(art))}
-                        className="group flex flex-col justify-between p-4 rounded bg-white border border-slate-200 hover:border-[#03a9f4] hover:shadow-[0_2px_8px_rgba(0,0,0,0.06)] transition-all cursor-pointer"
+                        className="group flex flex-col justify-between p-2.5 rounded bg-white border border-slate-200 hover:border-[#03a9f4] hover:shadow-[0_2px_8px_rgba(0,0,0,0.06)] transition-all cursor-pointer"
                       >
                         <div>
-                          <div className="flex justify-between items-center text-[9px] font-sans text-slate-500 font-bold uppercase mb-2 tracking-wide">
+                          <div className="flex justify-between items-center text-[9px] font-sans text-slate-500 font-bold uppercase mb-1 tracking-wide">
                             <span className="text-[#03a9f4]">{art.tag || art.category.replace("_", " ")}</span>
-                            <span>{art.timestamp}</span>
+                            <span>{formatNewsDates(art.timestamp)}</span>
                           </div>
                           <h3 className="font-sans font-extrabold text-[14px] text-slate-800 group-hover:text-[#03a9f4] transition-colors leading-snug tracking-tight">
-                            {art.title}
+                            {formatNewsDates(art.title)}
                           </h3>
-                          <p className="mt-2 font-sans text-[12px] text-slate-500 leading-relaxed font-medium line-clamp-3 font-medium">
-                            {art.subheading}
+                          <p className="mt-1 font-sans text-[12px] text-slate-500 leading-relaxed font-medium line-clamp-2">
+                            {formatNewsDates(art.subheading)}
                           </p>
                         </div>
-                        <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[10px] font-sans text-slate-500 font-semibold font-bold">
+                        <div className="mt-2 pt-1 border-t border-slate-100 flex items-center justify-between text-[10px] font-sans text-slate-500 font-semibold font-bold">
                           <span>{art.author}</span>
                           <span className="flex items-center gap-0.5 font-bold text-[#03a9f4] group-hover:underline">
                             Read <ChevronRight size={10} />
@@ -4629,13 +4837,13 @@ export default function NewsPage({
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-1.5 text-[9px] text-[#009270] font-bold uppercase tracking-wider mb-1">
                             <span>{art.tag || art.category.replace("_", " ")}</span>
-                            <span className="text-slate-400 font-normal">· {art.timestamp}</span>
+                            <span className="text-slate-400 font-normal">· {formatNewsDates(art.timestamp)}</span>
                           </div>
                           <h3 className="font-sans font-extrabold text-[14px] text-slate-900 group-hover:text-[#009270] transition-colors leading-snug tracking-tight">
-                            {art.title}
+                            {formatNewsDates(art.title)}
                           </h3>
                           <p className="mt-1 font-sans text-[12px] text-slate-500 leading-relaxed font-medium line-clamp-2">
-                            {art.subheading}
+                            {formatNewsDates(art.subheading)}
                           </p>
                         </div>
                       </div>
@@ -4780,19 +4988,15 @@ export default function NewsPage({
                       <div className="space-y-2">
                         <div className={`flex justify-between items-center font-space-mono text-[8px] uppercase ${pageTheme.textSecondary}`}>
                           <span className="font-extrabold text-[#e36b2c] tracking-wider">{art.tag || art.category.replace("_", " ")}</span>
-                          <span>{art.timestamp}</span>
+                          <span>{formatNewsDates(art.timestamp)}</span>
                         </div>
                         
                         <h3 className={`font-anton uppercase leading-tight group-hover:text-[#e36b2c] transition-colors ${pageTheme.textPrimary} ${index === 0 ? "text-[22px]" : "text-[16px]"}`}>
-                          {art.title}
+                          {formatNewsDates(art.title)}
                         </h3>
                         
-                        <p className={`font-barlow text-xs font-bold italic ${pageTheme.textSecondary}`}>
-                          {art.subheading}
-                        </p>
-                        
                         <p className={`font-barlow text-[13px] leading-relaxed line-clamp-4 ${pageTheme.textPrimary}`}>
-                          {art.content}
+                          {formatNewsDates(art.subheading)}
                         </p>
                       </div>
 
@@ -4809,7 +5013,7 @@ export default function NewsPage({
             )}
 
             {savedPinnedArticles.length > 0 && (
-              <section className="mb-8 border-t-2 border-border px-1 pt-5">
+              <section aria-label="Pinned stories" className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-950">
                 <div className="mb-3 flex items-center gap-2 font-space-mono text-[9px] font-extrabold uppercase tracking-[0.18em] text-text-secondary">
                   <Pin size={12} /> Pinned stories
                 </div>
@@ -4819,10 +5023,10 @@ export default function NewsPage({
                       key={newsArticleIdentity(article)}
                       type="button"
                       onClick={() => setSelectedArticleId(newsArticleIdentity(article))}
-                      className="border border-border bg-surface p-3 text-left transition-colors hover:border-accent"
+                      className="rounded border border-amber-300 border-l-4 border-l-amber-500 bg-white p-3 text-left hover:border-amber-600"
                     >
-                      <span className="font-space-mono text-[7px] font-bold uppercase text-text-secondary">Pinned · {article.timestamp}</span>
-                      <span className="mt-1 block font-anton text-sm uppercase leading-tight text-text-primary">{article.title}</span>
+                      <span className="font-space-mono text-[7px] font-bold uppercase text-amber-800">Pinned · {formatNewsDates(article.timestamp)}</span>
+                      <span className="mt-1 block font-anton text-sm uppercase leading-tight text-slate-900">{formatNewsDates(article.title)}</span>
                     </button>
                   ))}
                 </div>
@@ -4834,17 +5038,17 @@ export default function NewsPage({
 
       {/* 4. Realistic Modal Overlay for reading full story */}
       {selectedArticle && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+        <div role="dialog" aria-modal="true" aria-label={formatNewsDates(selectedArticle.title)} className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-2 sm:p-4">
           <div className="bg-surface border border-border rounded-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-150">
             {/* Modal Header */}
-            <div className={`p-4 border-b ${pageTheme.border} bg-slate-50 dark:bg-slate-900/40 flex items-center justify-between`}>
+            <div className={`shrink-0 flex flex-wrap items-center justify-between gap-2 border-b p-3 sm:p-4 ${pageTheme.border} bg-slate-50 dark:bg-slate-900/40`}>
               <div className="flex items-center gap-3">
                 <span className={`rounded px-2.5 py-0.5 font-space-mono text-[8px] font-bold uppercase tracking-wider text-white ${
                   layout === "cricinfo" ? "bg-[#03a9f4]" : layout === "cricbuzz" ? "bg-[#009270]" : "bg-[#e36b2c]"
                 }`}>
                   {selectedArticle.tag || CATEGORY_LABELS[selectedArticle.category as NewsArticle["category"]]}
                 </span>
-                <span className="font-space-mono text-[9px] text-text-secondary">{selectedArticle.timestamp}</span>
+                <span className="font-space-mono text-[9px] text-text-secondary">{formatNewsDates(selectedArticle.timestamp)}</span>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -4867,23 +5071,58 @@ export default function NewsPage({
             </div>
 
             {/* Scrollable Story Body */}
-            <div className="p-6 overflow-y-auto space-y-5">
+            <div className="min-h-0 overflow-y-auto break-words p-4 sm:p-6 space-y-5">
               <h2 className="font-anton text-[22px] uppercase text-text-primary leading-tight">
-                {selectedArticle.title}
+                {formatNewsDates(selectedArticle.title)}
               </h2>
               
               <p className={`font-barlow text-sm font-bold text-text-secondary border-l-4 pl-3.5 italic ${
                 layout === "cricinfo" ? "border-[#03a9f4]" : layout === "cricbuzz" ? "border-[#009270]" : "border-[#e36b2c]"
               }`}>
-                {selectedArticle.subheading}
+                {formatNewsDates(selectedArticle.subheading)}
               </p>
 
               <div className="font-barlow text-[13.5px] text-text-primary leading-relaxed space-y-3.5">
-                <p className="whitespace-pre-line">{selectedArticle.content}</p>
+                {selectedArticle.sections ? selectedArticle.sections.map(({ heading, text, kind, lineup }, index) => (
+                  <section key={heading ?? index} className={kind === "package" ? "space-y-3 rounded-lg border border-border bg-black/5 p-4 dark:bg-white/5" : kind === "watch" ? "border-t border-border pt-3" : "space-y-3"}>
+                    {heading && <h3 className="mb-1 font-barlow text-base font-bold">{heading}</h3>}
+                    {text.split("\n\n").filter(Boolean).map((paragraph, paragraphIndex) => (
+                      <p key={paragraphIndex} className="whitespace-pre-line">{formatNewsDates(paragraph)}</p>
+                    ))}
+                    {lineup && lineup.rows.length > 0 && (
+                      <table className="w-full table-fixed border-collapse rounded border border-border bg-surface text-left leading-snug">
+                        <caption className="mb-1 text-left font-semibold">Projected XIs</caption>
+                        <thead className="bg-black/5 dark:bg-white/10">
+                          <tr>
+                            <th scope="col" className="w-16 px-2 py-1.5 text-xs">Slot</th>
+                            <th scope="col" className="px-2 py-1.5">Batting first</th>
+                            <th scope="col" className="px-2 py-1.5">Bowling first</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {lineup.rows.map(({ battingFirst, bowlingFirst }, slot) => (
+                            <tr key={slot} className="border-t border-border">
+                              <th scope="row" className="px-2 py-1 text-xs font-normal text-text-secondary">{slot + 1}</th>
+                              <td className={`break-words px-2 py-1 ${battingFirst !== bowlingFirst ? "font-semibold" : ""}`}>{battingFirst ?? "—"}</td>
+                              <td className={`break-words px-2 py-1 ${battingFirst !== bowlingFirst ? "font-semibold" : ""}`}>{bowlingFirst ?? "—"}</td>
+                            </tr>
+                          ))}
+                          {(lineup.impact.battingFirst || lineup.impact.bowlingFirst) && (
+                            <tr className="border-t border-border bg-black/5 font-semibold dark:bg-white/10">
+                              <th scope="row" className="px-2 py-1.5 text-xs">Impact</th>
+                              <td className="break-words px-2 py-1.5">{lineup.impact.battingFirst ?? "—"}</td>
+                              <td className="break-words px-2 py-1.5">{lineup.impact.bowlingFirst ?? "—"}</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    )}
+                  </section>
+                )) : <p className="whitespace-pre-line">{formatNewsDates(selectedArticle.content)}</p>}
               </div>
 
               {/* Technical / Illustration prompt box */}
-              <div className="mt-6 p-4 rounded-lg border border-border bg-[#16130f]/5 dark:bg-white/5 space-y-2">
+              {selectedArticle.imageMockupPrompt && <div className="mt-6 p-4 rounded-lg border border-border bg-[#16130f]/5 dark:bg-white/5 space-y-2">
                 <div className="flex items-center gap-1.5 font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-secondary">
                   <Zap size={10} className={pageTheme.accentText} />
                   <span>Media Generator Spec</span>
@@ -4900,11 +5139,11 @@ export default function NewsPage({
                       ].filter(Boolean).join(" | ")
                     : "None (General Editorial)"}
                 </div>
-              </div>
+              </div>}
             </div>
 
             {/* Modal Footer */}
-            <div className="p-4 border-t border-border bg-slate-50 dark:bg-slate-900/40 flex items-center justify-between font-space-mono text-[9px] text-text-secondary">
+            <div className="shrink-0 p-4 border-t border-border bg-slate-50 dark:bg-slate-900/40 flex items-center justify-between font-space-mono text-[9px] text-text-secondary">
               <span>Author: <strong>{selectedArticle.author}</strong></span>
               <span className="flex items-center gap-1"><Clock size={10} /> {selectedArticle.readTime}</span>
             </div>

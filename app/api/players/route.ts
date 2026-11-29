@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { readDesktopData } from "@/lib/server/desktopData";
-import { mapRowsToPlayers } from "@/lib/supabase/fetchPlayers";
+import { mapRowsToPlayers, withOpeningRoster } from "@/lib/supabase/fetchPlayers";
 import { supabase } from "@/lib/supabase/client";
 
 export const dynamic = "force-dynamic";
@@ -10,7 +10,7 @@ export const fetchCache = "force-no-store";
 export async function GET() {
   try {
     const bundled = await readDesktopData("players");
-    if (bundled) return NextResponse.json(bundled);
+    if (bundled) return NextResponse.json(withOpeningRoster(bundled));
     const { data, error } = await supabase
       .from("players")
       .select("*")
@@ -25,7 +25,7 @@ export async function GET() {
       return NextResponse.json({ error: "No player data found in Supabase" }, { status: 404 });
     }
 
-    const players = mapRowsToPlayers(data);
+    const players = withOpeningRoster(mapRowsToPlayers(data));
     return NextResponse.json(players);
   } catch (error: any) {
     console.error("API error fetching players from Supabase:", error);

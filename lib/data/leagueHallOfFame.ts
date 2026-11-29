@@ -14,7 +14,7 @@ export interface LeagueHallOfFameMember {
 // The initial class is intentionally limited to the clearest first-ballot names.
 // Borderline candidates can be reviewed and added without changing the page UI.
 export const LEAGUE_HALL_OF_FAME: LeagueHallOfFameMember[] = [
-  { name: "MS Dhoni", role: "Wicketkeeper", nationality: "India", primaryTeamId: "CSK", teamIds: ["CSK", "RPS"], era: "2008–present", legacy: "The benchmark IPL captain, finisher and keeper.", cornerstone: true },
+  { name: "MS Dhoni", role: "Wicketkeeper", nationality: "India", primaryTeamId: "CSK", teamIds: ["CSK", "RPS"], era: "2008–2026", legacy: "The benchmark IPL captain, finisher and keeper.", cornerstone: true },
   { name: "Virat Kohli", role: "Batter", nationality: "India", primaryTeamId: "RCB", teamIds: ["RCB"], era: "2008–present", legacy: "The league's defining run-maker and one-club standard bearer.", cornerstone: true },
   { name: "Rohit Sharma", role: "Batter", nationality: "India", primaryTeamId: "MI", teamIds: ["DCG", "MI"], era: "2008–present", legacy: "A serial champion who built Mumbai's title dynasty.", cornerstone: true },
   { name: "AB de Villiers", role: "Batter", nationality: "South Africa", primaryTeamId: "RCB", teamIds: ["DD", "RCB"], era: "2008–2021", legacy: "The 360-degree match-winner who reimagined IPL batting." },

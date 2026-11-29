@@ -1,6 +1,6 @@
 import { addDaysToDateKey, dateKeyToLocalDate, localDateToDateKey } from "./careerCalendar";
 
-export const LEAGUE_FIXTURE_SCHEDULE_VERSION = 4;
+export const LEAGUE_FIXTURE_SCHEDULE_VERSION = 5;
 export const LEAGUE_FIXTURE_COUNT = 70;
 export const KNOCKOUT_FIXTURE_COUNT = 4;
 export const TOTAL_FIXTURE_COUNT = LEAGUE_FIXTURE_COUNT + KNOCKOUT_FIXTURE_COUNT;
@@ -325,9 +325,73 @@ function buildBalancedStages(teamIds: readonly string[], seed: number): Pairing[
   let crossIndex = 0;
   let groupIndex = 0;
 
-  return stagePattern.map((stageType) => stageType === "cross"
+  const stages = stagePattern.map((stageType) => stageType === "cross"
     ? crossGroupStages[crossIndex++]
     : inGroupStages[groupIndex++]);
+
+  const flip = (match: Pairing) => {
+    [match.teamA, match.teamB] = [match.teamB, match.teamA];
+  };
+  const scoreVenues = () => {
+    const venues = new Map(teamIds.map(id => [id, [] as boolean[]]));
+    for (const stage of stages) {
+      for (const match of stage) {
+        venues.get(match.teamA)!.push(true);
+        venues.get(match.teamB)!.push(false);
+      }
+    }
+    let score = 0;
+    venues.forEach(matches => {
+      const firstHalfHome = matches.slice(0, 7).filter(Boolean).length;
+      score += 6 * Math.max(0, Math.abs(firstHalfHome - 3.5) - .5) ** 2;
+      let streak = 1;
+      for (let index = 1; index < matches.length; index++) {
+        streak = matches[index] === matches[index - 1] ? streak + 1 : 1;
+        if (streak >= 3) score += streak === 3 ? 3 : 1_000 * (streak - 3) ** 2;
+      }
+    });
+    return score;
+  };
+  // Flipping a home/away pair and its reverse keeps all opponent and venue totals intact.
+  const venuePairs = firstCrossGroupStages.flatMap((stage, stageIndex) =>
+    stage.map((match, index) => [match, returnCrossGroupStages[stageIndex][index]]));
+  let bestScore = Number.POSITIVE_INFINITY;
+  let bestHomeTeams: string[] = [];
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (attempt > 0) {
+      for (const [first, reverse] of venuePairs) {
+        if (random() < 0.5) {
+          flip(first);
+          flip(reverse);
+        }
+      }
+    }
+    let currentScore = scoreVenues();
+    for (let pass = 0; pass < 6; pass++) {
+      for (const [first, reverse] of shuffle(venuePairs, random)) {
+        flip(first);
+        flip(reverse);
+        const score = scoreVenues();
+        if (score <= currentScore) currentScore = score;
+        else {
+          flip(first);
+          flip(reverse);
+        }
+      }
+    }
+    if (currentScore < bestScore) {
+      bestScore = currentScore;
+      bestHomeTeams = venuePairs.map(([match]) => match.teamA);
+    }
+    if (bestScore < 1_000) break;
+  }
+  venuePairs.forEach(([first, reverse], index) => {
+    if (first.teamA !== bestHomeTeams[index]) {
+      flip(first);
+      flip(reverse);
+    }
+  });
+  return stages;
 }
 
 function canPlayOnDay(previousDays: readonly number[], dayOffset: number, enforceRollingWindow: boolean): boolean {
@@ -367,6 +431,15 @@ function arrangeStages(
   let bestArrangement: Pairing[] | null = null;
   let bestScore = Number.POSITIVE_INFINITY;
   const stageOrders = stages.map((stage) => permutations(stage));
+  const slots = Array.from({ length: LEAGUE_FIXTURE_COUNT }, (_, index) => getLeagueFixtureSlot(startDate, index));
+  const sundayDays = new Set(slots.filter(slot => dateKeyToLocalDate(slot.date).getDay() === 0).map(slot => slot.dayOffset));
+  const sundayCost = (days: readonly number[], day: number) => {
+    if (!sundayDays.has(day)) return 0;
+    const consecutive = days.includes(day - 7);
+    return 35 * days.filter(previous => sundayDays.has(previous)).length
+      + (consecutive ? 170 : 0)
+      + (consecutive && days.includes(day - 14) ? 350 : 0);
+  };
 
   for (let attempt = 0; attempt < 40; attempt++) {
     const random = createSeededRandom(seed + attempt * 7919 + (enforceRollingWindow ? 0 : 104729));
@@ -383,7 +456,7 @@ function arrangeStages(
         .map((order) => {
           let score = 0;
           const valid = order.every((match, orderIndex) => {
-            const slot = getLeagueFixtureSlot(startDate, slotIndex + orderIndex);
+            const slot = slots[slotIndex + orderIndex];
             const teamADays = playedDays.get(match.teamA)!;
             const teamBDays = playedDays.get(match.teamB)!;
             if (!canPlayOnDay(teamADays, slot.dayOffset, enforceRollingWindow)
@@ -394,6 +467,7 @@ function arrangeStages(
             const teamATarget = teamADays.length * LAST_FIXTURE_DAY_OFFSET / (MATCHES_PER_TEAM - 1);
             const teamBTarget = teamBDays.length * LAST_FIXTURE_DAY_OFFSET / (MATCHES_PER_TEAM - 1);
             score += (slot.dayOffset - teamATarget) ** 2 + (slot.dayOffset - teamBTarget) ** 2;
+            score += sundayCost(teamADays, slot.dayOffset) + sundayCost(teamBDays, slot.dayOffset);
             return true;
           });
           return { order, score, valid };
@@ -411,7 +485,7 @@ function arrangeStages(
       const candidateCount = Math.min(6, possibleOrders.length);
       const chosenOrder = possibleOrders[Math.floor(random() * candidateCount)].order;
       chosenOrder.forEach((match) => {
-        const slot = getLeagueFixtureSlot(startDate, slotIndex);
+        const slot = slots[slotIndex];
         playedDays.get(match.teamA)!.push(slot.dayOffset);
         playedDays.get(match.teamB)!.push(slot.dayOffset);
         arrangement.push(match);
@@ -420,7 +494,10 @@ function arrangeStages(
     }
 
     if (!failed && arrangement.length === LEAGUE_FIXTURE_COUNT) {
-      const score = arrangementScore(playedDays);
+      let score = arrangementScore(playedDays);
+      playedDays.forEach(days => days.forEach((day, index) => {
+        score += sundayCost(days.slice(0, index), day);
+      }));
       if (score < bestScore) {
         bestScore = score;
         bestArrangement = arrangement;

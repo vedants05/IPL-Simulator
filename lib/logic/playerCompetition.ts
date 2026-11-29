@@ -1,7 +1,7 @@
 import type { Player, Team } from "@/lib/types";
 import type { PlayerInjury } from "@/lib/logic/injuries";
 
-export type CompetitionRole = "opener" | "keeper" | "finisher" | "middle" | "allrounder" | "pace" | "spin";
+export type CompetitionRole = "opener" | "keeper" | "finisher" | "middle" | "allrounder" | "paceAllrounder" | "spinAllrounder" | "pace" | "spin";
 export interface CompetitionEntry {
   player: Player;
   rank: number;
@@ -31,15 +31,17 @@ export function competitionRole(player: Player): CompetitionRole {
   return "middle";
 }
 
-const roleLabels: Record<CompetitionRole, string> = {
+export const competitionRoleLabels: Record<CompetitionRole, string> = {
   opener: "Opening batters", keeper: "Wicketkeepers", finisher: "Finishers",
   middle: "Middle order batters", allrounder: "All-rounders",
   pace: "Pace bowlers", spin: "Spin bowlers",
+  paceAllrounder: "Pace-bowling all-rounders", spinAllrounder: "Spin-bowling all-rounders",
 };
 const singularRole: Record<CompetitionRole, string> = {
   opener: "opener", keeper: "wicketkeeper", finisher: "finisher",
   middle: "middle order batter", allrounder: "all-rounder",
   pace: "pace bowler", spin: "spin bowler",
+  paceAllrounder: "pace-bowling all-rounder", spinAllrounder: "spin-bowling all-rounder",
 };
 
 function roleMatch(candidate: Player, role: CompetitionRole): boolean {
@@ -47,8 +49,20 @@ function roleMatch(candidate: Player, role: CompetitionRole): boolean {
   if (role === "opener") return Boolean(candidate.isOpener || candidate.onlyOpensOrBenched);
   if (role === "keeper") return Boolean(candidate.isWicketkeeper || candidate.isPartTimeWk);
   if (role === "finisher") return Boolean(candidate.isFinisher);
-  if (role === "middle") return candidate.role === "Batsman" || candidate.role === "WK-Batsman";
+  if (role === "middle") return Boolean(candidate.hasBattedAt3 || candidate.hasBattedAt4 || candidate.hasBattedAt5 || candidate.isCoreBatter)
+    || candidate.role === "Batsman" || candidate.role === "WK-Batsman";
+  if (role === "allrounder") return candidate.role === "All-Rounder";
+  if (role === "paceAllrounder") return candidate.role === "All-Rounder" && candidate.bowlingStyle === "Pacer";
+  if (role === "spinAllrounder") return candidate.role === "All-Rounder" && candidate.bowlingStyle === "Spinner";
+  if (role === "pace" || role === "spin") return candidate.bowlingStyle === (role === "pace" ? "Pacer" : "Spinner")
+    && (candidate.bowlingUsage === "frontline" || candidate.bowlingUsage === "regular");
   return false;
+}
+
+export function applicableCompetitionRoles(player: Player): CompetitionRole[] {
+  const primary = competitionRole(player);
+  return [primary, ...(Object.keys(competitionRoleLabels) as CompetitionRole[])
+    .filter((role) => role !== primary && roleMatch(player, role))];
 }
 
 interface ScorePart { key: string; value: number; label: string }
@@ -67,15 +81,35 @@ function scoreParts(player: Player, role: CompetitionRole, season: number, injur
     .sort((a, b) => Number(b.season) - Number(a.season))[0]?.seasonStats;
   const recentBatting = recent ? clamp((recent.runs / recent.matches - 20) * 0.22, -6, 7) : 0;
   const recentBowling = recent ? clamp((recent.wickets / recent.matches - 0.7) * 6, -6, 7) : 0;
+  const ability = battingRole ? player.currentBatting : bowlingRole ? player.currentBowling
+    : (player.currentBatting + player.currentBowling) / 2;
+  const battingPhase = role === "opener" ? player.powerplayBatting
+    : role === "finisher" ? player.deathBatting : player.middleOversBatting;
+  const phaseFit = role === "keeper" ? player.wicketkeepingRating ?? 50
+    : battingRole ? battingPhase ?? 50
+    : bowlingRole ? ((player.powerplayBowling ?? 50) + (player.middleOversBowling ?? 50) + (player.deathBowling ?? 50)) / 3
+    : Math.min(player.currentBatting, player.currentBowling);
+  const consistency = battingRole ? player.battingConsistency ?? player.stamina ?? 50
+    : bowlingRole ? player.bowlingConsistency ?? player.consistency ?? 50
+    : ((player.battingConsistency ?? player.stamina ?? 50) + (player.bowlingConsistency ?? player.consistency ?? 50)) / 2;
   return [
-    { key: "role", value: competitionRole(player) === role ? 7 : 2, label: "a more direct fit for this role" },
-    { key: "record", value: battingRole ? batting : bowlingRole ? bowling : batting * 0.5 + bowling * 0.5, label: "a stronger IPL record in this role" },
+    { key: "ability", value: ability, label: "higher current ability for this role" },
+    { key: "availability", value: injured ? 0 : 1, label: "current availability" },
+    { key: "fit", value: phaseFit, label: role === "keeper" ? "stronger wicketkeeping" : "a stronger skill fit for this role" },
+    { key: "consistency", value: consistency, label: "greater consistency in this role" },
     { key: "recent", value: battingRole ? recentBatting : bowlingRole ? recentBowling : (recentBatting + recentBowling) / 2, label: "stronger recent season output" },
+    { key: "record", value: battingRole ? batting : bowlingRole ? bowling : batting * 0.5 + bowling * 0.5, label: "a stronger IPL record in this role" },
+    { key: "fielding", value: player.fieldingRating ?? 50, label: "stronger fielding" },
     { key: "experience", value: Math.min(12, Math.log1p(matches) * 2.5), label: "more IPL experience" },
-    { key: "capped", value: player.isCapped ? 3 : 0, label: "international experience" },
-    { key: "base", value: clamp((player.basePrice - 30) / 35, 0, 5), label: "a higher public base price" },
-    { key: "availability", value: injured ? -16 : 0, label: "current availability" },
   ];
+}
+
+function compareScoreParts(left: ScorePart[], right: ScorePart[]): number {
+  for (let index = 0; index < left.length; index++) {
+    const difference = right[index].value - left[index].value;
+    if (Math.abs(difference) > 0.000001) return difference;
+  }
+  return 0;
 }
 
 function relativeReason(subject: Player, competitor: Player, role: CompetitionRole, season: number, injuredIds: Set<string>, above: boolean): string {
@@ -84,13 +118,13 @@ function relativeReason(subject: Player, competitor: Player, role: CompetitionRo
   const differences = otherParts.map((part, index) => ({
     label: part.label,
     advantage: (part.value - subjectParts[index].value) * (above ? 1 : -1),
-  })).sort((a, b) => b.advantage - a.advantage);
-  const best = differences.find((item) => item.advantage > 1.5);
+  }));
+  const best = differences.find((item) => Math.abs(item.advantage) > 0.000001);
   if (best?.label === "current availability") return above
     ? "Available while this player is injured"
     : "Currently injured; this player is available";
   if (best) return above ? `Ahead through ${best.label}` : `Behind on ${best.label}`;
-  return above ? "Narrowly ahead on the available evidence" : "Narrowly behind on the available evidence";
+  return "Equal on ability and all tiebreakers; ordered by name";
 }
 
 function leagueSimilarity(subject: Player, other: Player): number {
@@ -113,17 +147,18 @@ export function getPlayerCompetition(
   userTeamId: string,
   season: number,
   activeInjuries: Record<string, PlayerInjury>,
+  selectedRole?: CompetitionRole,
 ): PlayerCompetition {
   const team = teams[player.currentTeamId ?? ""] ?? teams[userTeamId] ?? null;
   const projectedForUserTeam = !player.currentTeamId || !teams[player.currentTeamId];
-  const role = competitionRole(player);
+  const role = selectedRole && roleMatch(player, selectedRole) ? selectedRole : competitionRole(player);
   const injuredIds = new Set(Object.keys(activeInjuries));
   const teammates = team?.squad.map((id) => players[id]).filter((candidate): candidate is Player => !!candidate) ?? [];
   const candidates = [player, ...teammates.filter((candidate) => candidate.id !== player.id && roleMatch(candidate, role))];
   const order = candidates.map((candidate) => ({
     player: candidate,
-    score: scoreParts(candidate, role, season, injuredIds.has(candidate.id)).reduce((sum, part) => sum + part.value, 0),
-  })).sort((a, b) => b.score - a.score || a.player.name.localeCompare(b.player.name));
+    parts: scoreParts(candidate, role, season, injuredIds.has(candidate.id)),
+  })).sort((a, b) => compareScoreParts(a.parts, b.parts) || a.player.name.localeCompare(b.player.name));
   const selectedRank = order.findIndex((entry) => entry.player.id === player.id) + 1;
   const ranked = order.map((entry, index): CompetitionEntry => ({
     player: entry.player,
@@ -132,16 +167,16 @@ export function getPlayerCompetition(
   }));
   const leagueCandidates = Object.values(players)
     .filter((candidate) => candidate.id !== player.id && candidate.currentTeamId && candidate.currentTeamId !== team?.id);
-  const sameRoleCandidates = leagueCandidates.filter((candidate) => competitionRole(candidate) === role);
+  const sameRoleCandidates = leagueCandidates.filter((candidate) => roleMatch(candidate, role));
   const leagueRival = (sameRoleCandidates.length ? sameRoleCandidates : leagueCandidates)
     .sort((a, b) => leagueSimilarity(player, a) - leagueSimilarity(player, b) || a.name.localeCompare(b.name))[0] ?? null;
   const leagueRivalTeam = leagueRival ? teams[leagueRival.currentTeamId ?? ""] ?? null : null;
   const leagueReason = leagueRival
-    ? [competitionRole(leagueRival) === role ? `same ${singularRole[role]} role` : "similar playing role",
+    ? [roleMatch(leagueRival, role) ? `same ${singularRole[role]} role` : "similar playing role",
       Math.abs(leagueRival.age - player.age) <= 3 ? "similar age" : null,
       leagueRival.nationality === player.nationality ? "same IPL eligibility" : null,
       Math.abs(leagueRival.iplStats.matches - player.iplStats.matches) <= 20 ? "similar IPL experience" : null,
     ].filter(Boolean).join(" · ")
     : "No comparable player is currently signed to another club.";
-  return { team, role, roleLabel: roleLabels[role], projectedForUserTeam, order: ranked, selectedRank, leagueRival, leagueRivalTeam, leagueReason };
+  return { team, role, roleLabel: competitionRoleLabels[role], projectedForUserTeam, order: ranked, selectedRank, leagueRival, leagueRivalTeam, leagueReason };
 }

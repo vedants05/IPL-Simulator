@@ -1,4 +1,6 @@
 "use client";
+import { MatchAvailabilityMarker } from "@/components/shared/MatchAvailabilityMarker";
+
 import { useState } from "react";
 import { Player } from "@/lib/types";
 import { useGameStore, getActiveSeasonYear } from "@/lib/store/gameStore";
@@ -146,6 +148,7 @@ export default function PlayerCard({ player, soldPrice, collapsible = true }: Pr
               <h2 className="font-anton text-[42px] leading-none tracking-wide text-text-primary uppercase">
                 {player.name}
               </h2>
+              <MatchAvailabilityMarker playerId={player.id} season={Number(getActiveSeasonYear())} auction details />
             </div>
           </div>
 

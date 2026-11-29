@@ -1,4 +1,8 @@
 export const NEWS_REPEAT_COOLDOWN_DAYS = 7;
+export const NEWS_ARTICLE_CACHE_PREFIX = "ipl-news-article-cache-v38-";
+
+export const newsArticleCacheKey = (saveId: string, season: number) =>
+  `${NEWS_ARTICLE_CACHE_PREFIX}${saveId || "unsaved"}-${season}`;
 
 export interface TimedNewsArticle {
   id: string;
@@ -9,6 +13,19 @@ export interface TimedNewsArticle {
   category?: string;
   tag?: string;
   requiresFinalResult?: boolean;
+  publicationOrder?: number;
+}
+
+export function isTournamentArchiveArticle(article: TimedNewsArticle): boolean {
+  return article.category === "tournament_league" || article.id.startsWith("match-report:");
+}
+
+export function getTournamentNewsArchive<T extends TimedNewsArticle>(articles: readonly T[], currentDate: string): T[] {
+  return articles.filter(article => isTournamentArchiveArticle(article) && isNewsPublished(article, currentDate))
+    .sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt))
+      || (b.publicationOrder ?? 0) - (a.publicationOrder ?? 0)
+      || b.id.localeCompare(a.id, undefined, { numeric: true }))
+    .slice(0, 22);
 }
 
 /** Windows include the publication day: a four-day story expires on day four. */
@@ -34,6 +51,35 @@ export function newsPriority(article: TimedNewsArticle): number {
   if (article.tag?.toLowerCase().includes("final")) return 85;
   if (article.isBreaking) return 70;
   return article.category === "user_team" ? 50 : 30;
+}
+
+export function isNewsAnalysisTag(tag?: string): boolean {
+  return tag === "Tactics & Faultlines" || tag === "Table Analysis";
+}
+
+export function newsArticleMentionsClub(
+  article: { title: string; content: string; subheading: string },
+  club?: { name: string; shortName: string },
+): boolean {
+  if (!club) return false;
+  const text = [article.title, article.subheading, article.content].join(" ");
+  const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return Boolean((club.name && new RegExp(`\\b${escape(club.name)}\\b`, "i").test(text))
+    || (club.shortName && new RegExp(`\\b${escape(club.shortName)}\\b`).test(text)));
+}
+
+export function isNewestStory(article: TimedNewsArticle, currentDate: string): boolean {
+  if (article.requiresFinalResult && article.expiresAt) return isNewsActive(article, currentDate);
+  if (!isNewsPublished(article, currentDate) || currentDate > newsWindowEnd(article.publishedAt!, 14)) return false;
+  if (currentDate <= newsWindowEnd(article.publishedAt!, 3)) return true;
+  if (isNewsAnalysisTag(article.tag)) return false;
+  const matchHighlight = /^(match-report|match-performance|season-milestone):/.test(article.id);
+  if (!matchHighlight && !isNewsActive(article, currentDate)) return false;
+  const majorTradeUpdate = (article.tag === "Trade confirmed" || article.tag === "Advanced talks")
+    && (article.priority ?? 0) >= 53;
+  const ongoingTradeCoverage = article.tag === "Trade rumour" || article.tag === "Trade interest"
+    || article.tag === "Trade speculation";
+  return newsPriority(article) >= 65 || majorTradeUpdate || ongoingTradeCoverage;
 }
 
 /** Only recent, unexpired stories receive promotion; old features stay chronological. */

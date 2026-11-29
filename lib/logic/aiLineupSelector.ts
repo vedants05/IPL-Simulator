@@ -1966,7 +1966,7 @@ function buildPlan(
   const viceCaptain = options.viceCaptainId
     ? squad.find((player) => player.id === options.viceCaptainId)
     : undefined;
-  const openingPair = getOpeningPair(squad, captainSelection.player?.id, viceCaptain?.id);
+  let openingPair = getOpeningPair(squad, captainSelection.player?.id, viceCaptain?.id);
 
   let startingPlayers = selectStartingPlayers(
     squad,
@@ -1975,6 +1975,30 @@ function buildPlan(
     captainSelection.player,
     viceCaptain,
   );
+  // A flexible opener can bat in the middle order. Compare the complete XI
+  // when a strong opening-only player would otherwise be excluded, instead
+  // of committing to the two highest-rated openers before selecting the XI.
+  const chosenIds = new Set(openingPair.map((player) => player.id));
+  const excludedSpecialists = squad
+    .filter((player) => isOpeningOnly(player) && !chosenIds.has(player.id))
+    .sort((a, b) => (b.currentBatting ?? 0) - (a.currentBatting ?? 0))
+    .slice(0, 2);
+  let bestScore = hasBaseBalance(startingPlayers, mode) ? lineupScore(startingPlayers, mode) : -Infinity;
+  for (const specialist of excludedSpecialists) {
+    if (openingPair.some((player) => player.id === specialist.id)) continue;
+    for (const flexible of [...openingPair].sort((a, b) => (a.currentBatting ?? 0) - (b.currentBatting ?? 0))) {
+      if (isOpeningOnly(flexible) || flexible.id === captainSelection.player?.id || flexible.id === viceCaptain?.id || (flexible.reputation ?? 0) >= 10) continue;
+      const trialPair = openingPair.map((player) => player.id === flexible.id ? specialist : player);
+      const trial = selectStartingPlayers(squad, mode, trialPair, captainSelection.player, viceCaptain);
+      if (!hasBaseBalance(trial, mode) || !trial.some((player) => player.id === flexible.id)) continue;
+      const score = lineupScore(trial, mode);
+      if (score > bestScore) {
+        openingPair = trialPair;
+        startingPlayers = trial;
+        bestScore = score;
+      }
+    }
+  }
   const protectedIds = new Set<string>([
     ...openingPair.map((player) => player.id),
     ...squad.filter((player) => player.reputation === 10).map((player) => player.id),

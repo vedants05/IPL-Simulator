@@ -6,7 +6,7 @@ import { getRelativePhaseSignal } from "@/lib/logic/matchSimulation";
 import { isT20IEligible, isT20IRetiredOn, mergeT20IRetirement, retirementRoll, t20iRetirementProbability } from './internationalRetirements';
 import { worldRules } from './worldRules';
 import { sourceT20IRetirement } from '../data/t20iRetirementStatus';
-export const INTERNATIONAL_SELECTION_REVISION = 8;
+export const INTERNATIONAL_SELECTION_REVISION = 9;
 
 export type InternationalRole = Player["role"];
 
@@ -115,6 +115,7 @@ export interface NationalTeamState {
   pendingDebuts: Record<string, number>;
   developmentDebutSeason?: number;
   seriesSquads?: Record<string, string[]>;
+  seriesRested?: Record<string, string[]>;
 }
 
 export interface InternationalSeasonArchive {
@@ -211,7 +212,7 @@ function addDays(date: string, days: number): string {
 }
 
 function team(id: string): InternationalTeamDefinition { return INTERNATIONAL_TEAMS.find((row) => row.id === id)!; }
-function countryId(player: Player): string | undefined { return COUNTRY_ALIASES[player.country ?? player.nationality]; }
+export function countryId(player: Player): string | undefined { return COUNTRY_ALIASES[player.country ?? player.nationality]; }
 function ability(player: Player): number { return Math.max(player.currentBatting ?? 0, player.currentBowling ?? 0); }
 function roleValue(profile: InternationalPlayerProfile): number { return Math.max(profile.batting, profile.bowling) + (profile.isWicketkeeper ? 2 : 0); }
 function isInternationalBowlingOption(profile: InternationalPlayerProfile): boolean { return profile.role === "Pace Bowler" || profile.role === "Spin Bowler" || profile.role === "All-Rounder"; }
@@ -333,18 +334,20 @@ function selectSquad(country: InternationalTeamDefinition, profiles: Internation
   });
   add(sorted.filter((row) => forcedIds.includes(row.id)), forcedIds.length);
   if (captainId) add(sorted.filter((row) => row.id === captainId), 1);
-  add(sorted.filter((row) => row.isWicketkeeper), 2);
-  add(sorted.filter((row) => isInternationalBattingOption(row) && isInternationalOpener(row)), 3);
-  add(sorted.filter((row) => isInternationalBattingOption(row) && profileBattingPositions(row).includes(3)), 2);
-  add(sorted.filter((row) => isInternationalBattingOption(row) && profileBattingPositions(row).some((position) => position === 4 || position === 5)), 3);
-  add(sorted.filter((row) => row.role === "All-Rounder" && isCredibleInternationalBowlingOption(row)), 2);
-  add(sorted.filter((row) => row.role === "Pace Bowler" && isCredibleInternationalBowlingOption(row)), 2);
-  add(sorted.filter((row) => row.role === "Spin Bowler" && isCredibleInternationalBowlingOption(row)), 1);
-  add(sorted.filter((row) => row.role === "All-Rounder" && isCredibleInternationalBowlingOption(row)), 3);
-  add(sorted.filter((row) => row.role === "Pace Bowler" && isCredibleInternationalBowlingOption(row)), 4);
-  add(sorted.filter((row) => row.role === "Spin Bowler" && isCredibleInternationalBowlingOption(row)), 2);
-  add(sorted.filter((row) => isInternationalBattingOption(row) && profileBattingPositions(row).some((position) => position === 6 || position === 7)), 2);
-  add(sorted.filter((row) => row.role === "Batsman" || row.role === "WK-Batsman"), 17 - picked.length);
+  const ensure = (matches: (profile: InternationalPlayerProfile) => boolean, minimum: number) => {
+    add(sorted.filter(matches), Math.max(0, minimum - picked.filter(matches).length));
+  };
+  // Reserve a complete attack before adding batting cover. Multi-role players
+  // count towards each relevant minimum without consuming duplicate places.
+  ensure((row) => row.role === "Pace Bowler" && isCredibleInternationalBowlingOption(row), 4);
+  ensure((row) => row.role === "Spin Bowler" && isCredibleInternationalBowlingOption(row), 2);
+  ensure((row) => Boolean(row.isWicketkeeper), 1);
+  ensure((row) => isInternationalBattingOption(row) && isInternationalOpener(row), 2);
+  ensure((row) => row.role === "All-Rounder" && isCredibleInternationalBowlingOption(row), 2);
+  ensure((row) => Boolean(row.isWicketkeeper), 2);
+  ensure((row) => isInternationalBattingOption(row) && profileBattingPositions(row).includes(3), 2);
+  ensure((row) => isInternationalBattingOption(row) && profileBattingPositions(row).some((position) => position === 4 || position === 5), 3);
+  ensure((row) => isInternationalBattingOption(row) && profileBattingPositions(row).some((position) => position === 6 || position === 7), 2);
   add(sorted, 17 - picked.length);
   return picked.slice(0, 17).map((row) => row.id);
 }
@@ -440,7 +443,7 @@ function ensureInternationalReserves(state: Pick<InternationalCareerState, 'prof
     { count: 2, slot: 2, matches: (p: InternationalPlayerProfile) => Boolean(p.isWicketkeeper) },
     { count: 3, slot: 0, matches: isInternationalOpener },
     { count: 7, slot: 3, matches: isInternationalBattingOption },
-    { count: 3, slot: 6, matches: (p: InternationalPlayerProfile) => p.role === 'Pace Bowler' && isCredibleInternationalBowlingOption(p) },
+    { count: 4, slot: 6, matches: (p: InternationalPlayerProfile) => p.role === 'Pace Bowler' && isCredibleInternationalBowlingOption(p) },
     { count: 2, slot: 9, matches: (p: InternationalPlayerProfile) => p.role === 'Spin Bowler' && isCredibleInternationalBowlingOption(p) },
     { count: 7, slot: 4, matches: isCredibleInternationalBowlingOption },
     { count: 22, slot: 3, matches: (_p: InternationalPlayerProfile) => true },
@@ -775,6 +778,8 @@ function squadForFixture(fixture: InternationalFixture, state: InternationalCare
   });
   const squad = selectSquad(definition, eligible, nationalTeam.captainId, selectionStanding, pending, fixture.date);
   nationalTeam.seriesSquads[squadKey] = squad;
+  nationalTeam.seriesRested ??= {};
+  nationalTeam.seriesRested[squadKey] = Array.from(resting);
   nationalTeam.squad = squad;
   return squad;
 }
@@ -896,7 +901,7 @@ function reconcileInternationalWindow(state: InternationalCareerState | null, se
   const activePlayers = { ...players, ...playerUpdates };
   let career = state?.version === 1 ? structuredClone(state) : createInternationalCareer(season, activePlayers);
   if (career.lineupRevision !== INTERNATIONAL_SELECTION_REVISION) {
-    Object.values(career.teams).forEach((nationalTeam) => { nationalTeam.seriesSquads = {}; });
+    Object.values(career.teams).forEach((nationalTeam) => { nationalTeam.seriesSquads = {}; nationalTeam.seriesRested = {}; });
   }
   // Migrate schedules produced before international years were aligned to IPL
   // season boundaries. Scores and scorecards remain untouched.
