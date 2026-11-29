@@ -316,7 +316,7 @@ export function describeCareerRelationship(record: CareerRelationship, players: 
   const staffReason = staffPeriodReasons[record.type];
   const staffMilestones = record.milestones ?? [];
   if (staffReason && staffMilestones.length > 1) {
-    const clubs = [...new Set(staffMilestones.flatMap(entry => entry.team ? [entry.team] : []))];
+    const clubs = Array.from(new Set(staffMilestones.flatMap(entry => entry.team ? [entry.team] : [])));
     const location = clubs.length ? ` at ${clubs.join(" and ")}` : "";
     return `${status}${staffReason}${location} ${matchPeriod(staffMilestones.map(entry => entry.season))}.`;
   }
@@ -544,7 +544,7 @@ export function progressCareerRelationships(input: {
   for (const member of Object.values(staff.contracts)) {
     const coach: RelationshipPerson = { kind: "staff", id: member.staffSlug, name: member.fullName };
     const clubs = new Set((spellsByStaff.get(member.staffId) ?? []).map(spell => spell.teamId));
-    for (const teamId of clubs) {
+    for (const teamId of Array.from(clubs)) {
       const headMatches: typeof seasonMatches = [];
       const headAppearances = new Map<string, number>();
       const specialistAppearances = new Map<string, number>();
@@ -557,7 +557,7 @@ export function progressCareerRelationships(input: {
           const captain = team.captainId && p(team.captainId);
           if (captain) add("captain_coach_synergy", captain, coach, match.id, "Captained matches under this head coach.", 1, teamId);
         }
-        for (const playerId of new Set(team.playerIds)) {
+        for (const playerId of Array.from(new Set(team.playerIds))) {
           const player = players[playerId];
           if (!player) continue;
           if (roles.includes("head_coach")) headAppearances.set(playerId, (headAppearances.get(playerId) ?? 0) + 1);
@@ -574,7 +574,7 @@ export function progressCareerRelationships(input: {
         Array.from(mismatchCounts.entries()).filter(([, count]) => count >= 5).forEach(([id, count]) => {
           if (players[id] && chance(`${season}:${id}:${head.staffSlug}:friction`) < 0.35) add("tactical_friction", p(id)!, headPerson, `${season}:${teamId}:friction`, "Repeatedly played outside a preferred opening role under this coach.", 1, teamId, `${players[id].name} batted at No. 4 or lower in ${count} matches for ${teamId} in ${season}, despite preferring to open.`);
         });
-        for (const [playerId, appearances] of headAppearances) {
+        for (const [playerId, appearances] of Array.from(headAppearances)) {
           const prospect = players[playerId];
           const stats = input.seasonPlayerStats?.[playerId];
           if (appearances < 8 || !prospect || prospect.careerState?.origin !== "generated" || (prospect.careerState.generatedSeason ?? 0) < season - 2 || Math.max(prospect.currentBatting, prospect.currentBowling) > 80 || Math.max(prospect.potentialBatting, prospect.potentialBowling) < 84 || ((stats?.runs ?? 0) < 200 && (stats?.wickets ?? 0) < 8)) continue;
@@ -582,7 +582,7 @@ export function progressCareerRelationships(input: {
         }
       }
 
-      for (const [playerId, appearances] of specialistAppearances) {
+      for (const [playerId, appearances] of Array.from(specialistAppearances)) {
         if (appearances < 8 || !players[playerId]) continue;
         const family = roleFamily(players[playerId]);
         const batting = ["bat", "keeper", "allrounder"].includes(family);
