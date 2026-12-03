@@ -72,29 +72,33 @@ function applyTeamSkinPalette(root: HTMLElement, primary: string, secondary: str
 }
 
 export function applyTeamTheme(teamCode: string) {
-  const theme = TEAM_THEMES[teamCode] || TEAM_THEMES.MI;
   const root = document.documentElement;
+  const isTeam = root.classList.contains("team");
+  const baseTheme = TEAM_THEMES[teamCode] || TEAM_THEMES.MI;
+  const theme = isTeam && baseTheme.code === "GT"
+    ? { ...baseTheme, accent: "#2d6bc4", bowlingBar: baseTheme.accent }
+    : baseTheme;
 
   const rgb = hexToRgb(theme.accent);
   const accentText = readableOn(theme.accent);
 
   const isDark = root.classList.contains("dark");
   const isRetro = root.classList.contains("retro");
-  const isTeam = root.classList.contains("team");
   if (isTeam) applyTeamSkinPalette(root, theme.accent, theme.bowlingBar);
   else clearTeamSkinPalette(root);
   if (isTeam && theme.code === "CSK") {
     root.style.setProperty("--team-skin-nav-start", theme.accent);
-    root.style.setProperty("--team-skin-nav-end", theme.bowlingBar);
+    root.style.setProperty("--team-skin-nav-end", theme.accent);
+    root.style.setProperty("--team-skin-selected", mixHex(theme.accent, theme.bowlingBar, 0.08));
   }
   root.style.setProperty("--app-base-bg", "var(--surface)");
   root.style.setProperty(
     "--chrome-nav-active",
-    isTeam ? "#ffffff" : isRetro ? "var(--retro-nav-ink)" : isDark ? "var(--foreground)" : theme.navActive,
+    isTeam ? (theme.code === "CSK" ? theme.bowlingBar : "#ffffff") : isRetro ? "var(--retro-nav-ink)" : isDark ? "var(--foreground)" : theme.navActive,
   );
   root.style.setProperty(
     "--chrome-nav-muted",
-    isTeam ? mixHex("#aeb6c6", theme.bowlingBar, 0.16) : isRetro ? "var(--retro-nav-muted)" : isDark ? "#9ca3af" : theme.navMuted,
+    isTeam ? (theme.code === "CSK" ? theme.bowlingBar : mixHex("#aeb6c6", theme.bowlingBar, 0.16)) : isRetro ? "var(--retro-nav-muted)" : isDark ? "#9ca3af" : theme.navMuted,
   );
   root.style.setProperty("--team-primary", theme.accent);
   root.style.setProperty("--team-accent", theme.accent);
