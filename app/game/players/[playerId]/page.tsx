@@ -5,7 +5,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { X } from "lucide-react";
-import type { ProfileModalMatch } from "@/components/player/PlayerProfileModal";
+import { PlayerProfileModal, type ProfileModalMatch } from "@/components/player/PlayerProfileModal";
 import { useTeamProfileNavigation } from "@/components/team/TeamProfileNavigationShell";
 import ProfileLoading from "@/components/shared/ProfileLoading";
 import { playerProfilePageHref } from "@/components/player/PlayerProfilePresentation";
@@ -20,10 +20,6 @@ import { loadInternationalCareer, subscribeInternationalCareer } from "@/lib/sto
 import { useGameStore } from "@/lib/store/gameStore";
 
 const PlayerAnalysisPage = dynamic(() => import("@/components/scouting/PlayerAnalysisPage"), { ssr: false });
-const PlayerProfileModal = dynamic(() => import("@/components/player/PlayerProfileModal").then(module => module.PlayerProfileModal), {
-  ssr: false,
-  loading: () => <ProfileLoading kind="player" />,
-});
 
 export default function PlayerProfilePage({ params }: { params: { playerId: string } }) {
   const { playerId } = params;

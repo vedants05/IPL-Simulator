@@ -1,5 +1,9 @@
 "use client";
-import { getSupabaseBrowserClient } from "./browser";
+
+async function loadCloudClient() {
+  const { getSupabaseBrowserClient } = await import("./browser");
+  return getSupabaseBrowserClient();
+}
 
 export const PERSIST_KEY = "ipl-simulator-save-v5";
 
@@ -89,7 +93,7 @@ export function restoreSideStorage(
 
 /** Username availability via the `username_available` SQL function. */
 export async function usernameAvailable(username: string): Promise<boolean> {
-  const supabase = getSupabaseBrowserClient();
+  const supabase = await loadCloudClient();
   const { data, error } = await supabase.rpc("username_available", { candidate: username });
   if (error) {
     // Migration not applied yet: let sign-up proceed and rely on Supabase's
@@ -106,7 +110,7 @@ export async function usernameAvailable(username: string): Promise<boolean> {
 export async function getCurrentUserId(): Promise<string | null> {
   if (isGuest()) return null;
   if (cachedUserId !== undefined) return cachedUserId;
-  const supabase = getSupabaseBrowserClient();
+  const supabase = await loadCloudClient();
   const { data } = await supabase.auth.getUser();
   cachedUserId = data.user?.id ?? null;
   supabase.auth.onAuthStateChange((_event, session) => {
@@ -121,7 +125,7 @@ export async function uploadSave(persisted: { state: unknown; version?: number }
   if (!userId) return;
   const summary = (persisted.state ?? {}) as PersistedSaveSummary;
   if (!summary.saveId || !summary.userTeamId) return;
-  const supabase = getSupabaseBrowserClient();
+  const supabase = await loadCloudClient();
   const { error } = await supabase.from("saves").upsert({
     id: summary.saveId,
     user_id: userId,
@@ -137,7 +141,7 @@ export async function uploadSave(persisted: { state: unknown; version?: number }
 }
 
 export async function listSaves(): Promise<CloudSaveMeta[]> {
-  const supabase = getSupabaseBrowserClient();
+  const supabase = await loadCloudClient();
   const { data, error } = await supabase
     .from("saves")
     .select("id,name,user_team_id,current_season,game_date,updated_at,size_bytes")
@@ -158,7 +162,7 @@ export async function listSaves(): Promise<CloudSaveMeta[]> {
 
 export interface CloudSavePayload { state: { state: unknown; version?: number }; local_storage: Record<string, string> | null }
 export async function fetchSaveState(id: string): Promise<CloudSavePayload | null> {
-  const supabase = getSupabaseBrowserClient();
+  const supabase = await loadCloudClient();
   const { data, error } = await supabase.from("saves").select("state,local_storage").eq("id", id).single();
   if (error) throw error;
   if (!data?.state) return null;
@@ -166,7 +170,7 @@ export async function fetchSaveState(id: string): Promise<CloudSavePayload | nul
 }
 
 export async function deleteSave(id: string): Promise<void> {
-  const supabase = getSupabaseBrowserClient();
+  const supabase = await loadCloudClient();
   const { error } = await supabase.from("saves").delete().eq("id", id);
   if (error) throw error;
 }

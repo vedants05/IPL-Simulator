@@ -449,6 +449,19 @@ function arrangeStages(
     let failed = false;
 
     for (const orders of stageOrders) {
+      // Each permutation uses the same pairings and slots. The teams' played
+      // days change only after choosing the whole stage.
+      const costs = new Map(orders[0].map(match => {
+        const a = playedDays.get(match.teamA)!;
+        const b = playedDays.get(match.teamB)!;
+        const aTarget = a.length * LAST_FIXTURE_DAY_OFFSET / (MATCHES_PER_TEAM - 1);
+        const bTarget = b.length * LAST_FIXTURE_DAY_OFFSET / (MATCHES_PER_TEAM - 1);
+        return [match, orders[0].map((_, index) => {
+          const day = slots[slotIndex + index].dayOffset;
+          if (!canPlayOnDay(a, day, enforceRollingWindow) || !canPlayOnDay(b, day, enforceRollingWindow)) return null;
+          return { spacing: (day - aTarget) ** 2 + (day - bTarget) ** 2, sunday: sundayCost(a, day) + sundayCost(b, day) };
+        })];
+      }));
       const possibleOrders = orders
         .filter((order) => slotIndex !== 0
           || order[0].teamA === reigningChampionTeamId
@@ -456,18 +469,10 @@ function arrangeStages(
         .map((order) => {
           let score = 0;
           const valid = order.every((match, orderIndex) => {
-            const slot = slots[slotIndex + orderIndex];
-            const teamADays = playedDays.get(match.teamA)!;
-            const teamBDays = playedDays.get(match.teamB)!;
-            if (!canPlayOnDay(teamADays, slot.dayOffset, enforceRollingWindow)
-              || !canPlayOnDay(teamBDays, slot.dayOffset, enforceRollingWindow)) {
-              return false;
-            }
-
-            const teamATarget = teamADays.length * LAST_FIXTURE_DAY_OFFSET / (MATCHES_PER_TEAM - 1);
-            const teamBTarget = teamBDays.length * LAST_FIXTURE_DAY_OFFSET / (MATCHES_PER_TEAM - 1);
-            score += (slot.dayOffset - teamATarget) ** 2 + (slot.dayOffset - teamBTarget) ** 2;
-            score += sundayCost(teamADays, slot.dayOffset) + sundayCost(teamBDays, slot.dayOffset);
+            const cost = costs.get(match)![orderIndex];
+            if (!cost) return false;
+            score += cost.spacing;
+            score += cost.sunday;
             return true;
           });
           return { order, score, valid };

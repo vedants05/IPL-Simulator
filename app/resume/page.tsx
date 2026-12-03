@@ -1,7 +1,7 @@
 "use client";
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { useGameStore } from "@/lib/store/gameStore";
+import { ensureCareerHydrated, useGameStore } from "@/lib/store/gameStore";
 import { hasSeasonAccess } from "@/lib/config/featureFlags";
 
 export default function ResumeCareerPage() {
@@ -34,7 +34,7 @@ export default function ResumeCareerPage() {
     } else {
       // A dev refresh can preserve the store module while cancelling its
       // original asynchronous read. Resume it instead of waiting forever.
-      void Promise.resolve(useGameStore.persist?.rehydrate?.()).then(handleNavigation);
+      void ensureCareerHydrated().then(handleNavigation);
     }
 
     return () => {

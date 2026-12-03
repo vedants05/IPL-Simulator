@@ -53,6 +53,7 @@ export function loadStaffDirectory(force = false): Promise<StaffDirectoryPayload
       if (!response.ok) throw new Error(result.error || "Unable to load staff");
       if (!result.members?.length) throw new Error(result.error || "The staff directory is empty.");
       cachedDirectory = result;
+      memberRequests.clear();
       return result;
     })
     .finally(() => {

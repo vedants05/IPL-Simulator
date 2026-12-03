@@ -474,7 +474,8 @@ export function buildTeamSupporterView(input: {
     const historySeasons = player.iplHistory?.filter((entry) => entry.teamId === team.id).length ?? 0;
     const latestDeal = [...(player.iplHistory ?? [])].filter((entry) => entry.teamId === team.id).sort((a, b) => Number(b.season) - Number(a.season))[0];
     const publicProfile = player.reputation ?? 50;
-    const expectedOutput = clamp(38 + publicProfile * 0.35 + Math.min(18, (latestDeal?.price ?? player.basePrice) * 1.5));
+    const priceCrore = (latestDeal?.price ?? player.basePrice) / 100;
+    const expectedOutput = clamp(38 + publicProfile * 0.35 + Math.min(18, priceCrore * 1.5));
     const expectationGap = performance - expectedOutput;
     const matchWinnerCount = fixtures.filter((fixture) => fixture.playerOfTheMatchId === player.id && fixture.winner === team.id).length;
     const iconBonus = Math.min(14, historySeasons * culture.loyalty / 130);

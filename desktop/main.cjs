@@ -60,6 +60,16 @@ async function createWindow() {
   window.on('closed', () => { window = null; });
   await window.loadURL(ORIGIN);
 }
+// Executed in the isolated test renderer, including for older single-record saves.
+function smokeReadState(store, saved) {
+  if (typeof saved === 'string') return Promise.resolve(JSON.parse(saved));
+  if (!saved) return Promise.resolve(null);
+  return Promise.all(Object.keys(saved.sizes).map(key => new Promise((resolve, reject) => {
+    const request = store.get(['career-part', saved.id, 'state', key]);
+    request.onsuccess = () => resolve([key, JSON.parse(request.result)]);
+    request.onerror = () => reject(request.error);
+  }))).then(entries => ({state: Object.fromEntries(entries), version: saved.version}));
+}
 async function smokeTest() {
   async function exitToHome() {
     await window.webContents.executeJavaScript(`(async () => {
@@ -104,7 +114,7 @@ async function smokeTest() {
         if (!db.objectStoreNames.contains('saves')) { db.close(); resolve(false); return; }
         const tx = db.transaction('saves', 'readonly');
         const read = tx.objectStore('saves').get('ipl-simulator-save-v5');
-        read.onsuccess = () => resolve(Boolean(read.result && JSON.parse(read.result).state?.saveId));
+        read.onsuccess = () => resolve(Boolean(typeof read.result === "string" ? JSON.parse(read.result).state?.saveId : read.result?.id));
         read.onerror = () => reject(read.error);
         tx.oncomplete = () => db.close();
       };
@@ -151,8 +161,8 @@ async function smokeTest() {
         const tx = db.transaction('saves', 'readwrite');
         const store = tx.objectStore('saves');
         const read = store.get('ipl-simulator-save-v5');
-        read.onsuccess = () => {
-          const state = JSON.parse(read.result);
+        read.onsuccess = async () => {
+          const state = await (${smokeReadState})(store, read.result);
           state.state.saveId = 'desktop-most-recent-test';
           const local_storage = {};
           store.put(JSON.stringify({ state, local_storage, updated_at: new Date(Date.now() + 60000).toISOString() }), 'ipl-local-save:desktop-most-recent-test');
@@ -199,7 +209,7 @@ async function smokeTest() {
         const db = request.result;
         const tx = db.transaction('saves', 'readonly');
         const read = tx.objectStore('saves').get('ipl-simulator-save-v5');
-        read.onsuccess = () => { const state = read.result ? JSON.parse(read.result).state : null; resolve(state ? { saveId: state.saveId, team: state.userTeamId, players: Object.keys(state.players || {}).length } : null); };
+        read.onsuccess = async () => { const state = (await (${smokeReadState})(tx.objectStore("saves"), read.result))?.state; resolve(state ? { saveId: state.saveId, team: state.userTeamId, players: Object.keys(state.players || {}).length } : null); };
         read.onerror = () => reject(read.error);
         tx.oncomplete = () => db.close();
       };
@@ -257,8 +267,8 @@ async function smokeTest() {
         if (!db.objectStoreNames.contains('saves')) { db.close(); resolve(null); return; }
         const tx = db.transaction('saves', 'readonly');
         const read = tx.objectStore('saves').get('ipl-simulator-save-v5');
-        read.onsuccess = () => {
-          const state = read.result ? JSON.parse(read.result).state : null;
+        read.onsuccess = async () => {
+          const state = (await (${smokeReadState})(tx.objectStore("saves"), read.result))?.state;
           resolve(state ? { saveId: state.saveId, team: state.userTeamId, players: Object.keys(state.players || {}).length } : null);
         };
         read.onerror = () => reject(read.error);

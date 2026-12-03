@@ -11,8 +11,15 @@ export default function DeveloperActivityLifecycle() {
     let pending: DeveloperActivity[] = [];
     let scheduled = false;
     let pendingSaveId = "";
+    let checkedRoster: ReturnType<typeof useGameStore.getState>["players"] | undefined;
+    let hasPlayers = false;
     const unsubscribe = useGameStore.subscribe((next, previous) => {
-      if (!next.saveId || next.saveId !== previous.saveId || !Object.keys(previous.players).length) return;
+      if (!next.saveId || next.saveId !== previous.saveId) return;
+      if (checkedRoster !== previous.players) {
+        checkedRoster = previous.players;
+        hasPlayers = Object.keys(checkedRoster).length > 0;
+      }
+      if (!hasPlayers) return;
       const changes = activityFromTransition(previous, next);
       if (!changes.length) return;
       if (pendingSaveId !== next.saveId) pending = [];

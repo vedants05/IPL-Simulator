@@ -323,11 +323,15 @@ export function activityFromTransition(before: ActivitySnapshot, after: Activity
     const old = new Map(before.tradeOffers.map(offer => [offer.id, offer.status]));
     for (const offer of after.tradeOffers) if (old.get(offer.id) !== offer.status && offer.status !== "accepted") add(`offer:${offer.id}:${offer.status}`, "trade", `Trade ${offer.status}: ${team(offer.proposerTeamId)} and ${team(offer.recipientTeamId)}`, offer.explanation || "The game did not record a specific reason.", offer.date, offer.season);
   }
-  if (before.auction && after.auction && before.auction.season === after.auction.season) {
-    const oldSales = new Set(before.auction.saleHistory.map(s => `${s.lot}:${s.playerId}:${s.teamId}:${s.price}`));
-    for (const sale of after.auction.saleHistory) if (!oldSales.has(`${sale.lot}:${sale.playerId}:${sale.teamId}:${sale.price}`)) add(`auction-sale:${season}:${sale.lot}:${sale.playerId}:${sale.teamId}:${sale.price}`, "auction", `${name(sale.playerId)} bought by ${team(sale.teamId)}`, `Price ₹${(sale.price / 100).toFixed(2)} Cr · auction lot ${sale.lot}.`, date, after.auction.season);
-    const oldUnsold = new Set(before.auction.unsoldPlayerIds);
-    for (const id of after.auction.unsoldPlayerIds) if (!oldUnsold.has(id)) add(`auction-unsold:${season}:${id}:${after.auction.acceleratedPass ?? 0}`, "auction", `${name(id)} went unsold`, "No successful bid was recorded in this auction pass.", date, after.auction.season);
+  if (before.auction !== after.auction && before.auction && after.auction && before.auction.season === after.auction.season) {
+    if (before.auction.saleHistory !== after.auction.saleHistory) {
+      const oldSales = new Set(before.auction.saleHistory.map(s => `${s.lot}:${s.playerId}:${s.teamId}:${s.price}`));
+      for (const sale of after.auction.saleHistory) if (!oldSales.has(`${sale.lot}:${sale.playerId}:${sale.teamId}:${sale.price}`)) add(`auction-sale:${season}:${sale.lot}:${sale.playerId}:${sale.teamId}:${sale.price}`, "auction", `${name(sale.playerId)} bought by ${team(sale.teamId)}`, `Price ₹${(sale.price / 100).toFixed(2)} Cr · auction lot ${sale.lot}.`, date, after.auction.season);
+    }
+    if (before.auction.unsoldPlayerIds !== after.auction.unsoldPlayerIds) {
+      const oldUnsold = new Set(before.auction.unsoldPlayerIds);
+      for (const id of after.auction.unsoldPlayerIds) if (!oldUnsold.has(id)) add(`auction-unsold:${season}:${id}:${after.auction.acceleratedPass ?? 0}`, "auction", `${name(id)} went unsold`, "No successful bid was recorded in this auction pass.", date, after.auction.season);
+    }
     if (before.auction.phase === "retention" && after.auction.phase !== "retention") for (const t of Object.values(after.teams)) {
       const oldSquad = before.teams[t.id]?.squad ?? [];
       for (const id of oldSquad) add(`retention:${season}:${t.id}:${id}`, "auction", `${name(id)} ${t.retainedPlayers.includes(id) ? "retained by" : "released by"} ${team(t.id)}`, after.players[id]?.megaTradeRetentionSeason === season ? "Protected by a pre-mega trade commitment." : "The retention decision did not record a specific reason.", date, after.auction.season);
@@ -345,7 +349,7 @@ export function activityFromTransition(before: ActivitySnapshot, after: Activity
   }
   if (before.players !== after.players) for (const [id, player] of Object.entries(after.players)) {
     const prior = before.players[id];
-    if (!prior) continue;
+    if (!prior || prior === player) continue;
     const bat = player.currentBatting - prior.currentBatting, bowl = player.currentBowling - prior.currentBowling, captain = (player.captaincy ?? 0) - (prior.captaincy ?? 0);
     if (Math.abs(bat) >= 3 || Math.abs(bowl) >= 3 || (prior.captaincy != null && player.captaincy != null && Math.abs(captain) >= 3)) add(`development:${date}:${id}:${player.currentBatting}:${player.currentBowling}:${player.captaincy}`, "development", `${player.name}: ratings changed`, `Bat ${prior.currentBatting} → ${player.currentBatting} · Bowl ${prior.currentBowling} → ${player.currentBowling}${prior.captaincy != null && player.captaincy != null ? ` · Captaincy ${prior.captaincy} → ${player.captaincy}` : ""}.`);
     if (player.role !== prior.role) add(`role:${date}:${id}:${player.role}`, "development", `${player.name} changed role`, `${prior.role} → ${player.role}.`);

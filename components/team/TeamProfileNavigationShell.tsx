@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useState, useTransition, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import TeamProfileLoading from "./TeamProfileLoading";
 import StadiumProfileLoading from "./StadiumProfileLoading";
@@ -23,9 +23,6 @@ export default function TeamProfileNavigationShell({ children }: { children: Rea
   const pathname = usePathname();
   const [pending, startTransition] = useTransition();
   const [destination, setDestination] = useState<ProfileKind | null>(null);
-  const [queued, setQueued] = useState(false);
-  const frame = useRef(0);
-  useEffect(() => () => cancelAnimationFrame(frame.current), []);
   const openProfile = useCallback((href: string, replace = false) => {
     const kind = profileKind(new URL(href, window.location.href).pathname);
     if (!kind) {
@@ -34,15 +31,7 @@ export default function TeamProfileNavigationShell({ children }: { children: Rea
       return;
     }
     setDestination(kind);
-    setQueued(true);
-    cancelAnimationFrame(frame.current);
-    // Give the skeleton a paint before starting any route or profile work.
-    frame.current = requestAnimationFrame(() => {
-      frame.current = requestAnimationFrame(() => {
-        startTransition(() => replace ? router.replace(href) : router.push(href));
-        setQueued(false);
-      });
-    });
+    startTransition(() => replace ? router.replace(href) : router.push(href));
   }, [router]);
 
   return (
@@ -60,7 +49,7 @@ export default function TeamProfileNavigationShell({ children }: { children: Rea
           openProfile(url.pathname + url.search + url.hash);
         }}
       >
-        <TeamProfilePending.Provider value={queued || pending ? destination : null}>{children}</TeamProfilePending.Provider>
+        <TeamProfilePending.Provider value={pending ? destination : null}>{children}</TeamProfilePending.Provider>
       </div>
     </TeamProfileNavigation.Provider>
   );

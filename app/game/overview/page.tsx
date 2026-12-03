@@ -4,7 +4,6 @@ import { splitScorecardBatters } from "@/lib/logic/scorecardBatting";
 import ModernLayoutPortal from "@/components/shared/ModernLayoutPortal";
 import YetToBat from "@/components/match/YetToBat";
 import FittedInboxPreviews from "@/components/home/FittedInboxPreviews";
-import HomeMediaTile from "@/components/home/HomeMediaTile";
 import { PlayerMinipreviewIcon, usePlayerMinipreview } from "@/components/player/PlayerMinipreview";
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, Suspense, Fragment, useCallback, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
@@ -165,12 +164,12 @@ const ScoutingAssignmentsPage = dynamic(() => import("@/components/scouting/Scou
 const PlayerAnalysisPage = dynamic(() => import("@/components/scouting/PlayerAnalysisPage"), { ssr: false });
 const LeagueScoutingPage = dynamic(() => import("@/components/scouting/LeagueScoutingPage"), { ssr: false });
 const LeagueLegacyPage = dynamic(() => import("@/components/league/LeagueLegacyPage"), { ssr: false });
-import TacticsLineupBuilder from "@/components/squad/TacticsLineupBuilder";
+const TacticsLineupBuilder = dynamic(() => import("@/components/squad/TacticsLineupBuilder"));
 const TeamTacticsPage = dynamic(() => import("@/components/squad/TeamTacticsPage"), { ssr: false });
 const PitchCuratorPage = dynamic(() => import("@/components/club/PitchCuratorPage"), { ssr: false });
 const StadiumManagementPage = dynamic(() => import("@/components/club/StadiumManagementPage"), { ssr: false });
 const StadiumBuilderPage = dynamic(() => import("@/components/club/StadiumBuilderPage"), { ssr: false });
-import { reconcileStoredStadiumProject } from "@/components/club/StadiumBuilderPage";
+import { reconcileStoredStadiumProject } from "@/components/club/stadiums/projectProgress";
 const StaffManagementPage = dynamic(() => import("@/components/club/StaffManagementPage"), { ssr: false });
 const BoardOverviewPage = dynamic(() => import("@/components/club/BoardOverviewPage"), { ssr: false });
 const SupportersPage = dynamic(() => import("@/components/club/SupportersPage"), { ssr: false });
@@ -214,8 +213,8 @@ import { useTeamProfileNavigation } from "@/components/team/TeamProfileNavigatio
 import { PlayerProfileEntry } from "@/components/player/PlayerProfileEntry";
 import { retiredSnapshotPlayer } from "@/lib/logic/retiredSnapshotPlayer";
 import { PlayoffDiagramContent, ScheduleTileContent } from "@/components/season/ScheduleTileContent";
-import TournamentStatsDashboard from "@/components/season/TournamentStatsDashboard";
-import SeasonPlayerStatsPage from "@/components/season/SeasonPlayerStatsPage";
+const TournamentStatsDashboard = dynamic(() => import("@/components/season/TournamentStatsDashboard"));
+const SeasonPlayerStatsPage = dynamic(() => import("@/components/season/SeasonPlayerStatsPage"));
 import { getCuratorPitch, getDefaultCuratorPitch, getHomeStadium, HOME_STADIUMS } from "@/lib/data/pitchCurator";
 import {
   calculateGroundScoringImpact,
@@ -244,8 +243,10 @@ import {
   waitForPendingMatchSimulationWrites,
 } from "@/lib/logic/matchSimulationStorage";
 import { careerSnapshotStorageKey, compactCareerSnapshot, legacyCareerSnapshotStorageKey, parseCareerSnapshot, readCareerSnapshot, serializeCareerSnapshot, writeCareerSnapshot } from "@/lib/logic/careerSnapshotStorage";
-import BallByBallSummary from "@/components/match/BallByBallSummary";
-import PlayableMatchEngine, { type PlayableMatchSession } from "@/components/match/PlayableMatchEngine";
+const HomeMediaTile = dynamic(() => import("@/components/home/HomeMediaTile"));
+const BallByBallSummary = dynamic(() => import("@/components/match/BallByBallSummary"));
+import type { PlayableMatchSession } from "@/components/match/PlayableMatchEngine";
+const PlayableMatchEngine = dynamic(() => import("@/components/match/PlayableMatchEngine"));
 import {
   EMPTY_TEAM_LEADERSHIP,
   getCaptainChangeGamesRemaining,
@@ -2292,7 +2293,6 @@ function OverviewPageContent() {
           : expectedDeadline;
         setRetentionDeadline(nextDeadline);
         if (savedDeadlineKey !== expectedDeadlineKey) {
-          writeCareerSnapshot(localStorage, careerStorageKey, { ...parsed, retentionDeadline: nextDeadline });
           parsed.retentionDeadline = nextDeadline;
         }
         // Always finish hydration with one compact rewrite. Previously this
@@ -2300,7 +2300,9 @@ function OverviewPageContent() {
         // "reload once to compact" recovery path could reload the oversized
         // value and immediately fast-forward before freeing any space.
         const compactedLoadedState = compactCareerSnapshot(parsed);
-        writeCareerSnapshot(localStorage, careerStorageKey, compactedLoadedState);
+        const serialized = serializeCareerSnapshot(compactedLoadedState, true);
+        if (localStorage.getItem(careerStorageKey) !== serialized) localStorage.setItem(careerStorageKey, serialized);
+        lastCareerSaveRef.current = serialized;
         careerSaveStateRef.current = compactedLoadedState;
       } catch (e) {
         console.error("Error loading career save:", e);
@@ -6143,9 +6145,10 @@ This record has been officially verified and added to the IPL Minor Records arch
           season: Number(entry.season),
           category: "squad" as const,
           kind: entry.isRtm ? "rtm" : entry.isInjuryReplacement ? "injury_replacement" : "recruitment",
-          title: `${player.name} joined for ₹${entry.price.toFixed(1)} Cr`,
+          title: entry.price > 0 ? `${player.name} joined for ${formatPrice(entry.price)}` : `${player.name} joined the squad`,
           detail: entry.isRtm ? "Signed through Right to Match" : entry.isInjuryReplacement ? "Signed as an injury replacement" : "Auction or retention squad investment",
-          impact: Math.min(5, 1 + entry.price / 6),
+          // One base point, plus one per six crore of investment. Prices are stored in lakhs.
+          impact: Math.min(5, 1 + Math.round(entry.price / 600)),
           subjectId: playerId,
         }));
     });
@@ -6374,41 +6377,45 @@ This record has been officially verified and added to the IPL Minor Records arch
     saveCareerState({ inbox: nextInbox });
   }, [careerEmailDrafts, inbox, isCareerLoaded, userTeam]);
 
+  const showingLeagueHistory = activeTab === "history" && activeSubTab === "leaguehistory";
   const leagueHistoryPlayerByName = useMemo(() => {
     const playerByName = new Map<string, Player>();
+    if (!showingLeagueHistory) return playerByName;
     Object.values(players).forEach((player) => {
       playerByName.set(normalizeLeagueHistoryPlayerName(player.name), player);
     });
     return playerByName;
-  }, [players]);
+  }, [players, showingLeagueHistory]);
 
-  const visibleInbox = inbox.filter((message) => RECORD_NOTIFICATION_EMAILS_ENABLED || (message.templateId !== "record_broken" && !message.id.startsWith("record_broken_")));
-  const inboxThreads = Array.from(visibleInbox.reduce((threads, message) => {
+  const visibleInbox = useMemo(() => inbox.filter((message) => RECORD_NOTIFICATION_EMAILS_ENABLED || (message.templateId !== "record_broken" && !message.id.startsWith("record_broken_"))), [inbox]);
+  const unreadInboxCount = useMemo(() => visibleInbox.reduce((count, message) => count + Number(message.unread), 0), [visibleInbox]);
+  const showingThreads = activeTab === "home" && (activeSubTab === "overview" || activeSubTab === "inbox");
+  const inboxThreads = useMemo(() => !showingThreads ? [] : Array.from(visibleInbox.reduce((threads, message) => {
     const thread = threads.get(message.threadId) ?? [];
     thread.push(message);
     threads.set(message.threadId, thread);
     return threads;
   }, new Map<string, CareerEmail[]>())).map(([threadId, messages]) => {
-    const newestMessages = [...messages].sort((left, right) => (
-      right.date.localeCompare(left.date)
-      || right.daySequence - left.daySequence
-      || right.id.localeCompare(left.id)
-    ));
+    const latest = messages.reduce((newest, message) => (
+      message.date.localeCompare(newest.date)
+      || message.daySequence - newest.daySequence
+      || message.id.localeCompare(newest.id)
+    ) > 0 ? message : newest);
     return {
-      threadId,
-      messages: orderCareerEmailThread(messages),
-      latest: newestMessages[0],
+      threadId, messages, latest,
       unreadCount: messages.filter((message) => message.unread).length,
     };
   }).sort((left, right) => (
     right.latest.date.localeCompare(left.latest.date)
     || right.latest.daySequence - left.latest.daySequence
     || right.latest.id.localeCompare(left.latest.id)
-  ));
-  const selectedMessage = selectedMsgId ? visibleInbox.find((message) => message.id === selectedMsgId) ?? null : null;
+  )), [visibleInbox, showingThreads]);
+  const selectedMessage = showingThreads && selectedMsgId ? visibleInbox.find((message) => message.id === selectedMsgId) ?? null : null;
   const selectedThread = selectedMessage
     ? inboxThreads.find((thread) => thread.threadId === selectedMessage.threadId) ?? null
     : null;
+
+  const selectedMessages = useMemo(() => selectedThread ? orderCareerEmailThread(selectedThread.messages) : [], [selectedThread]);
 
   const markThreadRead = (threadId: string, selectedId: string) => {
     setSelectedMsgId(selectedId);
@@ -6422,7 +6429,7 @@ This record has been officially verified and added to the IPL Minor Records arch
   };
 
   const markAllInboxRead = () => {
-    if (!visibleInbox.some((message) => message.unread)) return;
+    if (unreadInboxCount === 0) return;
     const nextInbox = inbox.map((message) => (
       message.unread ? { ...message, unread: false } : message
     ));
@@ -6487,32 +6494,27 @@ This record has been officially verified and added to the IPL Minor Records arch
     }
   }, [selectedThread?.threadId, activeSubTab]);
 
-  // Guard clause for uninitialized games
-  if (!userTeam) {
-    return (
-      <div className="flex items-center justify-center h-screen bg-bg">
-        <div className="font-space-mono text-[11px] font-bold text-text-secondary animate-pulse uppercase tracking-widest">
-          Loading IPL Manager...
-        </div>
-      </div>
+  const showClubHistory = activeTab === "history" && activeSubTab === "clubhistory";
+  const clubSeasonHistory = useMemo(() => {
+    if (!showClubHistory || !userTeam) return [];
+    const clubSeasonHistoryBySeason = new Map(
+      getClubSeasonHistory(userTeamId, userTeam.name).map((season) => [season.season, season]),
     );
-  }
-
-  const clubSeasonHistoryBySeason = new Map(
-    getClubSeasonHistory(userTeamId, userTeam.name).map((season) => [season.season, season]),
-  );
-  simulatedLeagueHistory.forEach((season) => {
-    const archivedFixtures = careerSeasonArchives.find((archive) => archive.season === season.season)?.fixtures ?? [];
-    const teamOutcomes = season.teamOutcomes
-      ?? (season.standings ? buildLeagueHistoryTeamOutcomes(season.standings, archivedFixtures) : undefined);
-    clubSeasonHistoryBySeason.set(season.season, {
-      season: season.season,
-      clubName: userTeam.name,
-      outcome: formatClubSeasonOutcome(findClubTeamOutcome({ ...season, teamOutcomes }, userTeamId)),
+    const fixturesBySeason = new Map(careerSeasonArchives.map(archive => [archive.season, archive.fixtures]));
+    simulatedLeagueHistory.forEach((season) => {
+      const archivedFixtures = fixturesBySeason.get(season.season) ?? [];
+      const teamOutcomes = season.teamOutcomes
+        ?? (season.standings ? buildLeagueHistoryTeamOutcomes(season.standings, archivedFixtures) : undefined);
+      clubSeasonHistoryBySeason.set(season.season, {
+        season: season.season,
+        clubName: userTeam.name,
+        outcome: formatClubSeasonOutcome(findClubTeamOutcome({ ...season, teamOutcomes }, userTeamId)),
+      });
     });
-  });
-  const clubSeasonHistory = Array.from(clubSeasonHistoryBySeason.values())
-    .sort((left, right) => right.season - left.season);
+    return Array.from(clubSeasonHistoryBySeason.values())
+      .sort((left, right) => right.season - left.season);
+  }, [showClubHistory, userTeam, userTeamId, simulatedLeagueHistory, careerSeasonArchives]);
+
   const latestClubHistorySeason = clubSeasonHistory[0]?.season ?? LAST_HISTORICAL_CLUB_SEASON;
   const clubTitles = clubSeasonHistory.filter((season) => season.outcome === "Champions");
   const clubRunnerUpFinishes = clubSeasonHistory.filter((season) => season.outcome === "Runners-up");
@@ -6529,9 +6531,25 @@ This record has been officially verified and added to the IPL Minor Records arch
     { tier: "icon", title: "Icons", description: "Major figures closely associated with the club" },
     { tier: "hero", title: "Heroes", description: "Memorable performers and fan favourites" },
   ];
-  const leagueHistoryBySeason = new Map(HISTORICAL_LEAGUE_HISTORY.map((season) => [season.season, season]));
-  simulatedLeagueHistory.forEach((season) => leagueHistoryBySeason.set(season.season, season));
-  const leagueHistorySeasons = Array.from(leagueHistoryBySeason.values()).sort((left, right) => right.season - left.season);
+  const showLeagueSeasons = showingLeagueHistory || (activeTab === "league" && (activeSubTab === "overview" || activeSubTab === "legacy"));
+  const leagueHistorySeasons = useMemo(() => {
+    if (!showLeagueSeasons) return [];
+    const bySeason = new Map(HISTORICAL_LEAGUE_HISTORY.map(season => [season.season, season]));
+    simulatedLeagueHistory.forEach(season => bySeason.set(season.season, season));
+    return Array.from(bySeason.values()).sort((left, right) => right.season - left.season);
+  }, [showLeagueSeasons, simulatedLeagueHistory]);
+
+  // Guard clause for uninitialized games
+  if (!userTeam) {
+    return (
+      <div className="flex items-center justify-center h-screen bg-bg">
+        <div className="font-space-mono text-[11px] font-bold text-text-secondary animate-pulse uppercase tracking-widest">
+          Loading IPL Manager...
+        </div>
+      </div>
+    );
+  }
+
   const careerLeagueHistoryCount = leagueHistorySeasons.filter((season) => season.source === "career").length;
   const getLeagueHistoryTeam = (teamId: string) => {
     const liveTeam = teams[teamId];
@@ -6559,10 +6577,10 @@ This record has been officially verified and added to the IPL Minor Records arch
     ? nextUserFixture.teamA === userTeamId ? nextUserFixture.teamB : nextUserFixture.teamA
     : null;
   const nextOpponent = nextOpponentId ? teams[nextOpponentId] : null;
-  const nextOpponentSquad = nextOpponent
+  const nextOpponentSquad = activeTab === "home" && activeSubTab === "overview" && nextOpponent
     ? nextOpponent.squad.map((playerId) => players[playerId]).filter((player): player is Player => Boolean(player))
     : [];
-  const nextOpponentCaptainId = nextOpponentId
+  const nextOpponentCaptainId = activeTab === "home" && activeSubTab === "overview" && nextOpponentId
     ? (aiTeamLeadership[nextOpponentId]?.captainId
       ?? (nextOpponent ? appointAiTeamLeadership(nextOpponent, nextOpponentSquad, currentSeason).captainId : null))
     : null;
@@ -6811,9 +6829,9 @@ This record has been officially verified and added to the IPL Minor Records arch
                 >
                   <span className="inline-flex items-center gap-1.5">
                     {getSubTabLabel(subtab)}
-                    {subtab === "inbox" && visibleInbox.some((message) => message.unread) && (
+                    {subtab === "inbox" && unreadInboxCount > 0 && (
                       <span className="min-w-4 rounded-full bg-danger px-1 py-0.5 text-center text-[8px] leading-none text-white shadow-sm ring-1 ring-white/25">
-                        {visibleInbox.filter((message) => message.unread).length}
+                        {unreadInboxCount}
                       </span>
                     )}
                   </span>
@@ -6893,8 +6911,8 @@ This record has been officially verified and added to the IPL Minor Records arch
                         <div className="font-anton text-[15px] uppercase leading-none text-text-primary">INBOX MESSAGES</div>
                         <div className="mt-1 font-space-mono text-[8px] font-bold uppercase tracking-[0.16em] text-text-secondary">Club communications</div>
                       </div>
-                      <span className={`ml-auto shrink-0 whitespace-nowrap rounded-full border-2 px-2 py-0.5 font-space-mono text-[9px] font-bold uppercase tracking-wide ${visibleInbox.some((message) => message.unread) ? "border-danger bg-danger/15 text-text-primary" : "border-success bg-success/10 text-text-primary"}`}>
-                        {visibleInbox.filter((message) => message.unread).length} UNREAD
+                      <span className={`ml-auto shrink-0 whitespace-nowrap rounded-full border-2 px-2 py-0.5 font-space-mono text-[9px] font-bold uppercase tracking-wide ${unreadInboxCount > 0 ? "border-danger bg-danger/15 text-text-primary" : "border-success bg-success/10 text-text-primary"}`}>
+                        {unreadInboxCount} UNREAD
                       </span>
                     </div>
                     <FittedInboxPreviews>
@@ -6905,7 +6923,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                         </div>
                       ) : inboxThreads.slice(0, 5).map((thread) => {
                         const daysAgo = daysBetweenDateKeys(thread.latest.date.slice(0, 10), currentDate);
-                        const relativeDate = daysAgo === 0 ? "Today" : daysAgo === 1 ? "Yesterday" : daysAgo > 1 ? `${daysAgo} days ago` : formatDisplayDate(thread.latest.date);
+                        const relativeDate = daysAgo === 0 ? "Today" : daysAgo === 1 ? "Yesterday" : daysAgo > 1 ? `${daysAgo} days ago` : formatDisplayDate(thread.latest.date).replace(/-/g, "/");
                         return (
                         <div
                           key={thread.threadId}
@@ -6928,7 +6946,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                                 )}
                               </div>
                               <div className="break-words text-[10px] leading-snug text-text-secondary">{thread.latest.preview}</div>
-                              <time dateTime={thread.latest.date} title={formatDisplayDate(thread.latest.date)} className="shrink-0 font-space-mono text-[8px] leading-snug text-text-secondary/80">{relativeDate}</time>
+                              <time dateTime={thread.latest.date} title={formatDisplayDate(thread.latest.date).replace(/-/g, "/")} className="shrink-0 font-space-mono text-[8px] leading-snug text-text-secondary/80">{relativeDate}</time>
                         </div>
                       ); })}
                     </FittedInboxPreviews>
@@ -7416,15 +7434,15 @@ This record has been officially verified and added to the IPL Minor Records arch
                         <button
                           type="button"
                           onClick={markAllInboxRead}
-                          disabled={!visibleInbox.some((message) => message.unread)}
+                          disabled={unreadInboxCount === 0}
                           className="ml-auto shrink-0 whitespace-nowrap rounded border border-border bg-surface px-1.5 py-1.5 font-space-mono text-[6px] font-bold uppercase tracking-normal text-text-secondary transition-colors enabled:hover:border-accent enabled:hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           Mark all as read
                         </button>
                       </div>
                       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                        <span className={`whitespace-nowrap rounded-full px-1.5 py-1 font-space-mono text-[6px] font-bold uppercase tracking-normal ${visibleInbox.some((message) => message.unread) ? "bg-danger text-white shadow-sm" : "bg-success/10 text-success"}`}>
-                          {visibleInbox.filter((message) => message.unread).length} unread
+                        <span className={`whitespace-nowrap rounded-full px-1.5 py-1 font-space-mono text-[6px] font-bold uppercase tracking-normal ${unreadInboxCount > 0 ? "bg-danger text-white shadow-sm" : "bg-success/10 text-success"}`}>
+                          {unreadInboxCount} unread
                         </span>
                       </div>
                     </div>
@@ -7464,7 +7482,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                                   <span className={`min-w-0 flex-1 truncate font-space-mono text-[9px] uppercase tracking-wide ${thread.unreadCount > 0 ? "font-extrabold text-text-primary" : "font-bold text-text-secondary"}`}>
                                     {thread.latest.sender}
                                   </span>
-                                  <span className="shrink-0 font-space-mono text-[8px] text-text-secondary/80">{formatDisplayDate(thread.latest.date)}</span>
+                                  <span className="shrink-0 font-space-mono text-[8px] text-text-secondary/80">{formatDisplayDate(thread.latest.date).replace(/-/g, "/")}</span>
                                 </span>
                                 <span className={`mt-1 block truncate text-[12px] leading-snug text-text-primary ${thread.unreadCount > 0 ? "font-extrabold" : "font-semibold"}`}>
                                   {thread.latest.subject}
@@ -7513,7 +7531,7 @@ This record has been officially verified and added to the IPL Minor Records arch
 
                         <div className="min-h-0 flex-1 overflow-y-auto p-5">
                           <div className="mx-auto flex max-w-5xl flex-col gap-4">
-                            {selectedThread.messages.map((msg) => (
+                            {selectedMessages.map((msg) => (
                               <article key={msg.id} className="overflow-hidden rounded-xl border border-border bg-surface shadow-[0_8px_28px_rgba(22,19,15,0.055)]">
                                 <header className="border-b border-border/80 bg-bg/35 px-6 py-5">
                                   <div className="flex items-start gap-3">
@@ -7530,7 +7548,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                                       dateTime={msg.date}
                                       className="shrink-0 rounded-md border border-border/80 bg-surface px-2.5 py-1.5 text-right font-space-mono text-[8px] font-bold uppercase tracking-wide text-text-secondary"
                                     >
-                                      {formatDisplayDate(msg.date)}
+                                      {formatDisplayDate(msg.date).replace(/-/g, "/")}
                                     </time>
                                   </div>
                                   <h2 className="mt-5 max-w-4xl font-anton text-[25px] uppercase leading-tight tracking-[0.015em] text-text-primary">{msg.subject}</h2>
@@ -8562,7 +8580,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                       const lineupPlans = [
                         {
                           key: "bat-first",
-                          label: "Bat First XI",
+                          label: "Bat First",
                           ids: battingFirstXI,
                           starters: batFirstStarters,
                           overseas: batFirstOS,
@@ -8577,7 +8595,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                         },
                         {
                           key: "bowl-first",
-                          label: "Bowl First XI",
+                          label: "Bowl First",
                           ids: bowlingFirstXI,
                           starters: bowlFirstStarters,
                           overseas: bowlFirstOS,
@@ -8610,12 +8628,12 @@ This record has been officially verified and added to the IPL Minor Records arch
                           <div className="grid min-h-0 flex-1 grid-cols-2 gap-2.5">
                             {lineupPlans.map((plan) => (
                               <div key={plan.key} className={`flex min-h-0 flex-col overflow-hidden rounded-md border border-border/70 ${plan.washClass}`}>
-                                <div className="flex shrink-0 items-center justify-between border-b border-border/60 bg-surface/75 px-2 py-1.5">
-                                  <span className={`flex items-center gap-1.5 font-space-mono text-[8px] font-extrabold uppercase tracking-wide ${plan.textClass}`}>
+                                <div className="flex shrink-0 items-center justify-between gap-1 whitespace-nowrap border-b border-border/60 bg-surface/75 px-1.5 py-1.5 font-barlow-condensed text-[10px] uppercase">
+                                  <span className={`flex items-center gap-1 font-extrabold ${plan.textClass}`}>
                                     <span className={`size-1.5 shrink-0 rounded-full ${plan.dotClass}`} />
                                     {plan.label}
                                   </span>
-                                  <span className="font-space-mono text-[7px] font-bold uppercase text-text-secondary">
+                                  <span className="font-bold text-text-secondary">
                                     {plan.ids.length}/11 · {plan.overseas}/{worldRules().maxOverseasInXI} OS
                                   </span>
                                 </div>
@@ -9655,7 +9673,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                       ) : (
                         <div className="font-space-mono text-[9px] text-text-secondary space-y-2">
                           <span className="font-bold text-accent uppercase block font-space-mono text-[10px] bg-accent/10 py-0.5 px-1.5 rounded w-max">Announcing soon</span>
-                          <p className="font-barlow text-xs text-text-secondary">Fixtures will be announced on {userFriendlyAnnouncementDate}.</p>
+                          <p className="font-barlow text-xs text-text-secondary">Fixtures will be announced on {userFriendlyAnnouncementDate.replaceAll("-", "/")}.</p>
                         </div>
                       )}
                     </div>
@@ -9678,7 +9696,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                       style={{ gridTemplateRows: `repeat(${Math.max(standings.length, 1)}, minmax(0, 1fr))` }}
                     >
                       {standings.map((row, index) => (
-                        <div key={row.teamId} className={`grid min-h-0 grid-cols-[1.5rem_minmax(0,1fr)_2rem_2rem_2rem_2.5rem] items-center gap-1 border-b border-[#16130f]/10 text-[10px] text-text-primary ${row.teamId === userTeamId ? "bg-black/5 font-bold dark:bg-white/5" : ""}`}>
+                        <div key={row.teamId} className={`-ml-3 grid min-h-0 grid-cols-[1.5rem_minmax(0,1fr)_2rem_2rem_2rem_2.5rem] items-center gap-1 border-b border-[#16130f]/10 pl-3 text-[10px] text-text-primary ${row.teamId === userTeamId ? "bg-black/5 font-bold dark:bg-white/5" : ""}`}>
                           <span className="relative right-2 text-center font-space-mono text-sm font-bold text-text-secondary">{index + 1}</span>
                           <Link
                             href={`/game/teams/${row.teamId}`}

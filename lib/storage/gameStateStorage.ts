@@ -1,4 +1,5 @@
 import type { PersistStorage, StateStorage, StorageValue } from "zustand/middleware";
+import { deleteCareerSlot, listCareerSummaries, readCareerSlot, writeCareerParts, type CareerSlot, type CareerSummary } from "./careerParts";
 import { PERSIST_KEY, restoreSideStorage, snapshotSideStorage, uploadSave, setCloudSyncStatus } from "../supabase/cloudSaves";
 
 /** Debounced cloud mirror of the latest persisted value. Local IndexedDB is the primary store. */
@@ -62,6 +63,10 @@ async function readIndexedValue(name: string): Promise<string | null> {
   const database = await openDatabase();
   if (!database) return null;
   try {
+    if (name === PERSIST_KEY) {
+      const slot = await readCareerSlot(database, name, false);
+      return slot ? JSON.stringify(slot.state) : null;
+    }
     return await new Promise<string | null>((resolve, reject) => {
       const transaction = database.transaction(STORE_NAME, "readonly");
       const request = transaction.objectStore(STORE_NAME).get(name);
@@ -109,89 +114,41 @@ async function deleteIndexedValue(name: string): Promise<void> {
 
 const LOCAL_SAVE_SLOT_PREFIX = "ipl-local-save:";
 
-export interface LocalSaveMeta {
-  id: string;
-  user_team_id: string | null;
-  current_season: number | null;
-  game_date: string | null;
-  updated_at: string;
-  size_bytes: number;
-}
+export type LocalSaveMeta = CareerSummary;
 
-interface LocalSaveSlot {
-  state: StorageValue<unknown>;
-  local_storage: Record<string, string>;
-  updated_at: string;
-}
-
-function localSaveSummary(slot: LocalSaveSlot): LocalSaveMeta | null {
-  const state = (slot.state?.state ?? {}) as { saveId?: string; userTeamId?: string; currentSeason?: number; currentDate?: string };
-  if (!state.saveId) return null;
-  return {
-    id: state.saveId,
-    user_team_id: state.userTeamId ?? null,
-    current_season: state.currentSeason ?? null,
-    game_date: state.currentDate ?? null,
-    updated_at: slot.updated_at,
-    size_bytes: new TextEncoder().encode(JSON.stringify(slot)).byteLength,
-  };
-}
-
-/** Preserve the active browser career before starting or loading another one. */
+/** Flush queued changes before copying side data and switching careers. */
 export async function archiveActiveLocalSave(): Promise<void> {
-  const active = await gameStatePersistStorage.getItem(PERSIST_KEY) as StorageValue<unknown> | null;
-  const state = (active?.state ?? {}) as { saveId?: string; userTeamId?: string };
-  if (!active || !state.saveId) return;
-  const slot: LocalSaveSlot = {
-    state: active,
-    local_storage: snapshotSideStorage(state.saveId, state.userTeamId),
-    updated_at: new Date().toISOString(),
-  };
-  await writeIndexedValue(`${LOCAL_SAVE_SLOT_PREFIX}${state.saveId}`, JSON.stringify(slot));
+  const pending = pendingObjectWrites.get(PERSIST_KEY);
+  if (pending) await gameStatePersistStorage.setItem(PERSIST_KEY, pending.value);
+  const active = await gameStatePersistStorage.getItem(PERSIST_KEY);
+  if ((active?.state as { saveId?: string })?.saveId) await gameStatePersistStorage.setItem(PERSIST_KEY, active!);
 }
 
 export async function listLocalSaves(): Promise<LocalSaveMeta[]> {
-  const database = await openDatabase();
-  if (!database) return [];
-  try {
-    const slots = await new Promise<LocalSaveSlot[]>((resolve, reject) => {
-      const values: LocalSaveSlot[] = [];
-      const transaction = database.transaction(STORE_NAME, "readonly");
-      const request = transaction.objectStore(STORE_NAME).openCursor();
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) { resolve(values); return; }
-        if (typeof cursor.key === "string" && cursor.key.startsWith(LOCAL_SAVE_SLOT_PREFIX) && typeof cursor.value === "string") {
-          try { values.push(JSON.parse(cursor.value) as LocalSaveSlot); } catch { /* Ignore corrupt optional slots. */ }
-        }
-        cursor.continue();
-      };
-      request.onerror = () => reject(request.error ?? new Error("Unable to list local saves."));
-    });
-    return slots.map(localSaveSummary).filter((save): save is LocalSaveMeta => Boolean(save)).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-  } finally {
-    database.close();
-  }
+  const db = await openDatabase();
+  if (!db) return [];
+  try { return await listCareerSummaries(db); } finally { db.close(); }
+}
+
+export async function readLocalSavePreview(id: string): Promise<CareerSlot | null> {
+  const db = await openDatabase();
+  if (!db) return null;
+  try { return await readCareerSlot(db, LOCAL_SAVE_SLOT_PREFIX + id); } finally { db.close(); }
 }
 
 export async function loadLocalSave(id: string): Promise<StorageValue<unknown> | null> {
-  const serialized = await readIndexedValue(`${LOCAL_SAVE_SLOT_PREFIX}${id}`);
-  if (!serialized) return null;
-  const slot = JSON.parse(serialized) as LocalSaveSlot;
-  const state = (slot.state?.state ?? {}) as { saveId?: string; userTeamId?: string };
+  const slot = await readLocalSavePreview(id);
+  if (!slot) return null;
+  const state = slot.state.state as { saveId?: string; userTeamId?: string };
   restoreSideStorage(slot.local_storage, state.saveId, state.userTeamId);
   await gameStatePersistStorage.setItem(PERSIST_KEY, slot.state);
   return slot.state;
 }
 
-/** Inspect a career without activating it or restoring its side storage. */
-export async function readLocalSavePreview(id: string): Promise<LocalSaveSlot | null> {
-  const serialized = await readIndexedValue(`${LOCAL_SAVE_SLOT_PREFIX}${id}`);
-  return serialized ? JSON.parse(serialized) as LocalSaveSlot : null;
-}
-
 export async function deleteLocalSave(id: string): Promise<void> {
-  await deleteIndexedValue(`${LOCAL_SAVE_SLOT_PREFIX}${id}`);
+  const db = await openDatabase();
+  if (!db) return;
+  try { await deleteCareerSlot(db, id, PERSIST_KEY); } finally { db.close(); }
 }
 
 type PendingWrite = {
@@ -215,32 +172,31 @@ const pendingObjectWrites = new Map<string, PendingObjectWrite>();
 function scheduleObjectWrite(name: string, pending: PendingObjectWrite): void {
   if (pending.scheduled || pending.running) return;
   pending.scheduled = true;
-  globalThis.setTimeout(() => {
+  globalThis.setTimeout(async () => {
     pending.scheduled = false;
     pending.running = true;
     const latestValue = pending.value;
     const waiters = pending.waiters.splice(0);
-    scheduleCloudSync(latestValue);
-    const persistedState = (latestValue.state ?? {}) as { saveId?: string; userTeamId?: string };
-    const serializedValue = JSON.stringify(latestValue);
-    // The active save and slot envelope share exactly the same encoded career.
-    const mirrorCurrentSave = persistedState.saveId
-      ? writeIndexedValue(
-          `${LOCAL_SAVE_SLOT_PREFIX}${persistedState.saveId}`,
-          `{"state":${serializedValue},"local_storage":${JSON.stringify(snapshotSideStorage(persistedState.saveId, persistedState.userTeamId))},"updated_at":${JSON.stringify(new Date().toISOString())}}`,
-        )
-      : Promise.resolve(false);
-    void Promise.all([
-      gameStateStorage.setItem(name, serializedValue),
-      mirrorCurrentSave,
-    ])
-      .then(() => waiters.forEach((waiter) => waiter.resolve()))
-      .catch((error: unknown) => waiters.forEach((waiter) => waiter.reject(error)))
-      .finally(() => {
-        pending.running = false;
-        if (pending.waiters.length > 0) scheduleObjectWrite(name, pending);
-        else pendingObjectWrites.delete(name);
-      });
+    try {
+      const persistedState = (latestValue.state ?? {}) as { saveId?: string; userTeamId?: string };
+      const db = name === PERSIST_KEY && persistedState.saveId ? await openDatabase().catch(() => null) : null;
+      if (db) {
+        try {
+          await writeCareerParts(db, name, latestValue, snapshotSideStorage(persistedState.saveId, persistedState.userTeamId));
+        } finally { db.close(); }
+        removeLegacyValue(name);
+      } else {
+        await gameStateStorage.setItem(name, JSON.stringify(latestValue));
+      }
+      scheduleCloudSync(latestValue);
+      waiters.forEach((waiter) => waiter.resolve());
+    } catch (error) {
+      waiters.forEach((waiter) => waiter.reject(error));
+    } finally {
+      pending.running = false;
+      if (pending.waiters.length > 0) scheduleObjectWrite(name, pending);
+      else pendingObjectWrites.delete(name);
+    }
   }, 0);
 }
 
@@ -379,12 +335,20 @@ export const gameStateStorage: StateStorage = {
 };
 
 /**
- * Zustand's createJSONStorage serializes the complete career synchronously for
- * every state update. Defer and coalesce that work so rapid simulation updates
- * paint first, while retaining exactly the same persisted JSON representation.
+ * Coalesce same-tick updates. Local careers commit only changed fields, while
+ * callers and cloud saves receive the ordinary Zustand storage value.
  */
 export const gameStatePersistStorage: PersistStorage<unknown> = {
   getItem: async (name) => {
+    if (name === PERSIST_KEY) {
+      const db = await openDatabase().catch(() => null);
+      if (db) {
+        try {
+          const slot = await readCareerSlot(db, name, false);
+          if (slot) return slot.state;
+        } finally { db.close(); }
+      }
+    }
     const serialized = await gameStateStorage.getItem(name);
     return serialized === null ? null : JSON.parse(serialized) as StorageValue<unknown>;
   },

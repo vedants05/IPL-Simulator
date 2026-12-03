@@ -1,7 +1,7 @@
 "use client";
 import { isIplAuctionWithdrawn } from "@/lib/logic/matchAvailability";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useGameStore, getActiveSeasonYear } from "@/lib/store/gameStore";
 import { useShallow } from "zustand/react/shallow";
@@ -44,10 +44,10 @@ export default function AuctionPage() {
   })));
   const players = useGameStore(state => state.players);
   const availabilityPeriods = useGameStore(state => state.availabilityPeriods);
-  const unavailablePlayerIds = Array.from(new Set(availabilityPeriods
+  const unavailablePlayerIds = useMemo(() => Array.from(new Set(availabilityPeriods
     .filter(period => period.season === auction?.season && players[period.playerId]
       && isIplAuctionWithdrawn(period.playerId, period.season, availabilityPeriods))
-    .map(period => period.playerId)));
+    .map(period => period.playerId))), [availabilityPeriods, auction?.season, players]);
   const startAuction = useGameStore((s) => s.startAuction);
   const [activePopup, setActivePopup] = useState<PopupTab>(null);
   const [showTargetNotice, setShowTargetNotice] = useState(false);
@@ -1661,7 +1661,8 @@ function TeamSquadCard({
     return () => observer.disconnect();
   }, []);
 
-  const auctionSquadIds = auction?.phase === "completed"
+  const squad = useMemo(() => {
+    const ids = auction?.phase === "completed"
     ? getAuctionEndSquadIds({
         team,
         auctionSeason: auction.season,
@@ -1669,12 +1670,13 @@ function TeamSquadCard({
         replacementRecords: injuryReplacementRecords,
       })
     : team.squad;
-  const squad = Array.from(new Set(auctionSquadIds)).map((id) => players[id]).filter(Boolean);
+    return Array.from(new Set(ids)).map(id => players[id]).filter(Boolean);
+  }, [auction?.phase, auction?.season, team, tradeRecords, injuryReplacementRecords, players]);
   const auctionPurse = auction?.teamPurses[team.id];
   const displayedRemainingPurse = auctionPurse?.remaining ?? team.remainingPurse;
   const displayedSpentAmount = team.totalPurse - displayedRemainingPurse;
   const overseas = squad.filter((p) => p.nationality === "Overseas").length;
-  const lineup = selectPotentialLineup(squad);
+  const lineup = useMemo(() => selectPotentialLineup(squad), [squad]);
 
   // Find the primary wicketkeeper (prefer full-time keeper; fall back to part-time keeper if 0 full-time keepers exist)
   const fullTimeWks = lineup.filter((p) => (p.role === "WK-Batsman" || p.isWicketkeeper) && !p.isPartTimeWk);

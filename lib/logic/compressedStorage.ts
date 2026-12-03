@@ -20,7 +20,11 @@ function fromBase64(encoded: string): Uint8Array {
 }
 
 export function encodeCompressedJson(value: unknown): string {
-  return DEFLATE_PREFIX + toBase64(deflateSync(strToU8(JSON.stringify(value)), { level: 1 }));
+  return compressJsonText(JSON.stringify(value));
+}
+
+export function compressJsonText(json: string): string {
+  return DEFLATE_PREFIX + toBase64(deflateSync(strToU8(json), { level: 1 }));
 }
 
 export function decodeCompressedJson(serialized: string): any {

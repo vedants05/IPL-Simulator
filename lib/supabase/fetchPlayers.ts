@@ -1,4 +1,3 @@
-import { supabase } from "./client";
 import { applyOpeningRetentionContracts, OPENING_PLAYER_PROFILES } from "../data/openingRetentionRoster";
 import { isRemovedPlayingProfile } from "../data/removedPlayingProfiles";
 import { correctIplCareerStats } from "../data/iplCareerCorrections";
@@ -348,6 +347,20 @@ export function withOpeningRoster(players: Player[]): Player[] {
 let serverCachedPlayers: Player[] | null = null;
 let clientCachedPlayers: Player[] | null = null;
 
+export async function fetchRosterUpdate(etag?: string) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const response = await fetch("/api/players", {signal: controller.signal, cache: "no-store", headers: etag ? {"If-None-Match":etag} : undefined});
+    if (response.status === 304) return null;
+    if (!response.ok) throw new Error("Unable to check roster updates");
+    const data = await response.json();
+    if (!Array.isArray(data) || !data.length) throw new Error("The roster is empty");
+    clientCachedPlayers = (data as Player[]).map(correctWillJacksOpeningRole);
+    return {players:clientCachedPlayers, etag:response.headers.get("etag") ?? undefined};
+  } finally { clearTimeout(timeout); }
+}
+
 export async function fetchPlayersFromSupabase(forceRefresh = false): Promise<Player[]> {
   try {
     if (typeof window !== "undefined") {
@@ -355,21 +368,7 @@ export async function fetchPlayersFromSupabase(forceRefresh = false): Promise<Pl
         return clientCachedPlayers;
       }
       try {
-        const controller = new AbortController();
-        // The player payload is large enough that a cold API route can easily
-        // take longer than one second. Aborting here used to create a valid-
-        // looking new save with zero players and therefore an empty opening
-        // retention screen.
-        const timeoutId = setTimeout(() => controller.abort(), 12_000);
-        const res = await fetch("/api/players", { signal: controller.signal });
-        clearTimeout(timeoutId);
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data) && data.length > 0) {
-            clientCachedPlayers = (data as Player[]).map(correctWillJacksOpeningRole);
-            return clientCachedPlayers;
-          }
-        }
+        await fetchRosterUpdate();
       } catch (e) {
         // Silent fallback
       }
@@ -380,6 +379,7 @@ export async function fetchPlayersFromSupabase(forceRefresh = false): Promise<Pl
       return serverCachedPlayers;
     }
 
+    const { supabase } = await import("./client");
     const { data, error } = await supabase
       .from("players")
       .select("*")

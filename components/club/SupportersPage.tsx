@@ -140,7 +140,7 @@ export default function SupportersPage(props: SupportersPageProps) {
     ["Results", view.categoryApproval.results],
     ["Playing squad", view.categoryApproval.squad],
     ["Staff", view.categoryApproval.staff],
-    ["Board and ownership", view.categoryApproval.board],
+    ["Board + Owners", view.categoryApproval.board],
     ["Captaincy", view.categoryApproval.leadership],
   ] as const;
 

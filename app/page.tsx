@@ -3,15 +3,14 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useGameStore } from "@/lib/store/gameStore";
+import { ensureCareerHydrated, useGameStore } from "@/lib/store/gameStore";
 import { formatDisplayDate } from "@/lib/logic/displayDate";
 import HomeSettings from "@/components/home/HomeSettings";
 import CareerPreview, { type HomeCareerPreview } from "@/components/home/CareerPreview";
 import TeamBadge from "@/components/shared/TeamBadge";
 import { careerSnapshotStorageKey, legacyCareerSnapshotStorageKey, parseCareerSnapshot } from "@/lib/logic/careerSnapshotStorage";
 import type { GameState } from "@/lib/types";
-import { PERSIST_KEY } from "@/lib/supabase/cloudSaves";
-import { archiveActiveLocalSave, gameStatePersistStorage, listLocalSaves, loadLocalSave, readLocalSavePreview, type LocalSaveMeta } from "@/lib/storage/gameStateStorage";
+import { archiveActiveLocalSave, listLocalSaves, loadLocalSave, readLocalSavePreview, type LocalSaveMeta } from "@/lib/storage/gameStateStorage";
 
 export default function HomePage() {
   const router = useRouter();
@@ -28,8 +27,7 @@ export default function HomePage() {
     const readSaves = async () => {
       try {
         const saves = await listLocalSaves();
-        const persisted = await gameStatePersistStorage.getItem(PERSIST_KEY);
-        const current = persisted?.state as { saveId?: string; userTeamId?: string; currentSeason?: number; currentDate?: string } | undefined;
+        const current = useGameStore.getState();
         // Older careers may have an active record without a named local slot.
         const legacyActive = current?.saveId && current.userTeamId && !saves.some(save => save.id === current.saveId)
           ? { id: current.saveId, user_team_id: current.userTeamId, current_season: current.currentSeason ?? null, game_date: current.currentDate ?? null, updated_at: "", size_bytes: 0 }
@@ -38,13 +36,15 @@ export default function HomePage() {
         if (active) setLatest(selected);
         if (selected) {
           try {
-            const slot = await readLocalSavePreview(selected.id);
-            const state = (current?.saveId === selected.id ? persisted?.state : slot?.state.state) as Partial<GameState> | undefined;
             const teamId = selected.user_team_id ?? "";
             const key = careerSnapshotStorageKey(selected.id, teamId);
             const legacyKey = legacyCareerSnapshotStorageKey(teamId);
+            const scopedSnapshot = localStorage.getItem(key);
+            const isCurrent = current.saveId === selected.id;
+            const slot = isCurrent && scopedSnapshot != null ? null : await readLocalSavePreview(selected.id);
+            const state = (isCurrent ? current : slot?.state.state) as Partial<GameState> | undefined;
             // The live scoped cache can be newer than the last archived mirror.
-            const serialized = localStorage.getItem(key) ?? slot?.local_storage[key]
+            const serialized = scopedSnapshot ?? slot?.local_storage[key]
               ?? (current?.saveId === selected.id ? localStorage.getItem(legacyKey) : null)
               ?? slot?.local_storage[legacyKey];
             let snapshot: { season?: number; fixtures?: HomeCareerPreview["fixtures"]; standings?: HomeCareerPreview["standings"] } = {};
@@ -73,7 +73,7 @@ export default function HomePage() {
     };
     const unsubscribe = useGameStore.persist.onFinishHydration(onReady);
     if (useGameStore.persist.hasHydrated()) onReady();
-    else void Promise.resolve(useGameStore.persist.rehydrate()).then(() => {
+    else void ensureCareerHydrated().then(() => {
       if (active && !useGameStore.persist.hasHydrated()) {
         setLoading(false);
         setError("Your recent career could not be loaded.");

@@ -1,4 +1,4 @@
-import { EDEN_REGIONS } from './edenModules';
+import { EDEN_REGIONS } from './edenRegions';
 import type { ViewerModule } from './types';
 
 // Matches the imported model's coordinates, not the old procedural bowl.

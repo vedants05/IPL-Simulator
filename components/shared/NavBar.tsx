@@ -18,7 +18,7 @@ import {
   type AppearanceTheme,
 } from "@/lib/theme/appearance";
 import AuctionGuidedTour from "@/components/auction/AuctionGuidedTour";
-import CloudAccountPanel from "./CloudAccountPanel";
+import dynamic from "next/dynamic";
 import {
   getSeasonAccessStorageKey,
   hasSeasonAccess,
@@ -48,6 +48,8 @@ import {
   History,
   Gavel,
 } from "lucide-react";
+
+const CloudAccountPanel = dynamic(() => import("./CloudAccountPanel"));
 
 const NAV_ITEMS = [
   { label: "Home", href: "/game/overview?tab=home", icon: Home },

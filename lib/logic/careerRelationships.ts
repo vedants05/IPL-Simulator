@@ -129,6 +129,15 @@ export function documentedRelationships(players: Record<string, Pick<Player, "id
   return result;
 }
 
+type ProfileRelationshipIndex = {
+  records: CareerRelationshipState["records"];
+  contracts: CareerStaffState["contracts"];
+  dhoniStaffName?: string;
+  byPerson: Map<string, CareerRelationship[]>;
+};
+// Immutable roster keys let an old career and its lookup disappear together.
+const profileIndexes = new WeakMap<Record<string, Player>, ProfileRelationshipIndex>();
+
 export function relationshipsForPerson(
   state: CareerRelationshipState,
   players: Record<string, Player>,
@@ -140,6 +149,24 @@ export function relationshipsForPerson(
     : !players["ms-dhoni"] && Object.values(staff.contracts).some(contract => contract.staffSlug === "ms-dhoni")
       ? { kind: "staff" as const, id: "ms-dhoni", name: "MS Dhoni" }
       : undefined;
+  let index = profileIndexes.get(players);
+  if (!index || index.records !== state.records || index.contracts !== staff.contracts || index.dhoniStaffName !== dhoniStaff?.name) {
+    index = { records: state.records, contracts: staff.contracts, dhoniStaffName: dhoniStaff?.name, byPerson: indexProfileRelationships(state, players, staff, dhoniStaff) };
+    profileIndexes.set(players, index);
+  }
+  const profileRecords = index.byPerson.get(key) ?? [];
+  const formerPlayersWithCoachLinks = new Set(profileRecords
+    .filter((record) => record.type === "former_teammates" && personKey(record.subject) === key)
+    .map((record) => record.formerPlayerId).filter(Boolean));
+  return profileRecords.flatMap((record) => {
+    const carriedIntoCoaching = continuedPlayingRelationships.has(record.type);
+    if (personKey(record.subject) === key && !(carriedIntoCoaching && formerPlayersWithCoachLinks.has(record.partner.id))) return [{ record, partner: record.partner }];
+    if (record.type !== "idol" && personKey(record.partner) === key && !(carriedIntoCoaching && formerPlayersWithCoachLinks.has(record.subject.id))) return [{ record, partner: record.subject }];
+    return [];
+  }).sort((a, b) => b.record.rating - a.record.rating);
+}
+
+function indexProfileRelationships(state: CareerRelationshipState, players: Record<string, Player>, staff: CareerStaffState, dhoniStaff?: RelationshipPerson) {
   const seedPlayers = dhoniStaff && !players["ms-dhoni"]
     ? { ...players, "ms-dhoni": { id: "ms-dhoni", name: "MS Dhoni" } }
     : players;
@@ -154,15 +181,16 @@ export function relationshipsForPerson(
     if (!prior || record.rating > prior.rating) profileRecords.set(id,
       subject === record.subject && partner === record.partner ? record : { ...record, subject, partner });
   }
-  const formerPlayersWithCoachLinks = new Set(Array.from(profileRecords.values())
-    .filter((record) => record.type === "former_teammates" && personKey(record.subject) === key)
-    .map((record) => record.formerPlayerId).filter(Boolean));
-  return Array.from(profileRecords.values()).flatMap((record) => {
-    const carriedIntoCoaching = continuedPlayingRelationships.has(record.type);
-    if (personKey(record.subject) === key && !(carriedIntoCoaching && formerPlayersWithCoachLinks.has(record.partner.id))) return [{ record, partner: record.partner }];
-    if (record.type !== "idol" && personKey(record.partner) === key && !(carriedIntoCoaching && formerPlayersWithCoachLinks.has(record.subject.id))) return [{ record, partner: record.subject }];
-    return [];
-  }).sort((a, b) => b.record.rating - a.record.rating);
+  const byPerson = new Map<string, CareerRelationship[]>();
+  for (const record of Array.from(profileRecords.values())) {
+    for (const member of [record.subject, record.partner]) {
+      const key = personKey(member);
+      const list = byPerson.get(key);
+      if (list) list.push(record);
+      else byPerson.set(key, [record]);
+    }
+  }
+  return byPerson;
 }
 
 export function relationshipSoftCap(activeSeasons: number): number {

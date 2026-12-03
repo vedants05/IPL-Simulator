@@ -1,4 +1,3 @@
-import { supabase } from "./client";
 import { Team, FanBase, AIPersonality } from "../types";
 import { getHomeStadium, getHomeStadiumName } from "../data/pitchCurator";
 
@@ -480,6 +479,7 @@ export async function fetchTeamsFromSupabase(forceRefresh = false): Promise<Team
       return STATIC_TEAMS;
     }
 
+    const { supabase } = await import("./client");
     const { data, error } = await supabase
       .from("teams")
       .select("*")

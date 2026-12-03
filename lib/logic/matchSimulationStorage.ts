@@ -17,7 +17,9 @@ function openDatabase(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+    let abandoned = false;
     const timeoutId = setTimeout(() => {
+      abandoned = true;
       reject(new Error("Opening detailed match storage timed out."));
     }, ARCHIVE_OPERATION_TIMEOUT_MS);
     request.onupgradeneeded = () => {
@@ -29,6 +31,10 @@ function openDatabase(): Promise<IDBDatabase | null> {
     };
     request.onsuccess = () => {
       clearTimeout(timeoutId);
+      if (abandoned) {
+        request.result.close();
+        return;
+      }
       resolve(request.result);
     };
     request.onerror = () => {
@@ -36,6 +42,7 @@ function openDatabase(): Promise<IDBDatabase | null> {
       reject(request.error ?? new Error("Unable to open the match archive."));
     };
     request.onblocked = () => {
+      abandoned = true;
       clearTimeout(timeoutId);
       reject(new Error("Detailed match storage is blocked by another game tab. Close the other tab and try again."));
     };
@@ -90,8 +97,7 @@ async function writeMatchSimulations(
       clearTimeout(timeoutId);
       reject(transaction.error ?? new Error("Saving match records was aborted."));
     };
-  });
-  database.close();
+  }).finally(() => database.close());
 }
 
 export function saveMatchSimulations(
@@ -148,8 +154,8 @@ export async function loadMatchSimulations(
       request.onerror = () => reject(request.error ?? new Error("Unable to load a saved match."));
     });
     transaction.onerror = () => reject(transaction.error ?? new Error("Unable to load match records."));
-  });
-  database.close();
+    transaction.onabort = () => reject(transaction.error ?? new Error("Loading match records was aborted."));
+  }).finally(() => database.close());
   return records;
 }
 
@@ -163,23 +169,23 @@ export async function deleteMatchSimulationsBeforeSeason(
   await new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, "readwrite");
     const store = transaction.objectStore(STORE_NAME);
-    const cursorRequest = store.openCursor();
+    // Use the career index so cleanup never deserializes ball-by-ball records.
+    const range = IDBKeyRange.bound(`${userTeamId}:`, `${userTeamId};`, false, true);
+    const cursorRequest = store.index("careerId").openKeyCursor(range);
     cursorRequest.onsuccess = () => {
-      const cursor = cursorRequest.result as IDBCursorWithValue | null;
+      const cursor = cursorRequest.result;
       if (!cursor) return;
-      const record = cursor.value as StoredSimulation;
-      const [careerUser, seasonText] = record.careerId.split(":");
+      const [careerUser, seasonText] = String(cursor.key).split(":");
       const season = Number(seasonText);
       if (careerUser === userTeamId && Number.isFinite(season) && season < activeSeason) {
-        cursor.delete();
+        store.delete(cursor.primaryKey);
       }
       cursor.continue();
     };
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error ?? new Error("Unable to clean old match records."));
     transaction.onabort = () => reject(transaction.error ?? new Error("Cleaning old match records was aborted."));
-  });
-  database.close();
+  }).finally(() => database.close());
 }
 
 /**

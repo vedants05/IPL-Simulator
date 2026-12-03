@@ -82,6 +82,7 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
   }, [directory, isOpen]);
 
   const index = useMemo(() => {
+    if (!isOpen) return [];
     const entries: SearchResult[] = [
       { label: "Auction", category: "page", destination: { href: "/game/auction" } },
     ];
@@ -148,7 +149,7 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
       aliases: normalizeSearch(`${entry.aliases ?? ""} ${RESULT_CATEGORIES[entry.category].keyword} ${entry.detail ?? ""}`),
       exactAlias: normalizeSearch(entry.aliases ?? ""),
     }));
-  }, [directory, editorEnabled, players, retiredPlayers, seasonAvailable, staff.contracts, staff.generatedProfiles, teams]);
+  }, [isOpen, directory, editorEnabled, players, retiredPlayers, seasonAvailable, staff.contracts, staff.generatedProfiles, teams]);
 
   const { groups, results } = useMemo(() => {
     const byCategory = new Map<ResultCategory, SearchResult[]>();

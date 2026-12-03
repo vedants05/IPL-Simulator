@@ -3,6 +3,7 @@ import { compactCareerSnapshot, parseCareerSnapshot, serializeCareerSnapshot, wr
 import { parseSmatCareer, serializeSmatCareer } from "../lib/logic/smatStorage";
 import type { SmatCareerState } from "../lib/logic/smat";
 import LZString from "lz-string";
+import { encodeCompressedJson } from "../lib/logic/compressedStorage";
 
 const innings = (inningsNumber: 1 | 2) => ({
   inningsNumber,
@@ -30,6 +31,7 @@ const fixture = (id: number) => ({
 const snapshot = { season: 2027, fixtures: Array.from({ length: 74 }, (_, i) => fixture(i)), shortlist: ["player-1"], startingXI: ["player-1"] };
 const legacy = JSON.stringify(snapshot);
 assert.deepEqual(parseCareerSnapshot(legacy), snapshot, "existing JSON saves remain readable");
+assert.deepEqual(parseCareerSnapshot(encodeCompressedJson(snapshot)), snapshot, "single-stream deflate saves remain readable");
 assert.deepEqual(parseCareerSnapshot(`lz16:${LZString.compressToUTF16(legacy)}`), snapshot, "previously compressed saves remain readable");
 
 const serialized = serializeCareerSnapshot(snapshot);
@@ -41,6 +43,10 @@ assert.deepEqual(restored.fixtures[0].simulation.innings[0].oversDetail, []);
 assert.equal(restored.fixtures[0].commentary, undefined);
 assert.equal(restored.fixtures[0].scorecard, undefined);
 assert.equal(restored.startingXI, undefined);
+const updated = { ...restored, shortlist: ["player-2"] };
+assert.deepEqual(parseCareerSnapshot(serializeCareerSnapshot(updated, true)), updated);
+const changedFixtures = { ...updated, fixtures: restored.fixtures.slice(0, 73) };
+assert.deepEqual(parseCareerSnapshot(serializeCareerSnapshot(changedFixtures, true)), changedFixtures);
 assert.ok(serialized.length < legacy.length / 5, `compressed snapshot should leave quota headroom: ${serialized.length} vs ${legacy.length}`);
 assert.deepEqual(parseCareerSnapshot(serializeCareerSnapshot(compactCareerSnapshot(restored))), restored);
 

@@ -1,16 +1,10 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import dynamic from "next/dynamic";
-import ProfileLoading from "@/components/shared/ProfileLoading";
+import { LinkedStaffProfile } from "@/components/club/StaffManagementPage";
 import type { ProfileModalMatch } from "@/components/player/PlayerProfileModal";
 import { useGameStore } from "@/lib/store/gameStore";
 import { getCachedTeamProfileCareer } from "@/lib/logic/teamProfileCareerCache";
-
-const LinkedStaffProfile = dynamic(() => import("@/components/club/StaffManagementPage").then(module => module.LinkedStaffProfile), {
-  ssr: false,
-  loading: () => <ProfileLoading kind="staff" />,
-});
 
 export default function StaffProfilePage({ params }: { params: { staffId: string } }) {
   const router = useRouter();

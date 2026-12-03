@@ -3,7 +3,7 @@ import NextImage from "next/image";
 import { socialAccountLogo } from "@/lib/data/socialAccountLogos";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Award, BadgeCheck, Bell, Bookmark, CalendarDays, Camera, ChevronDown, CircleHelp, Compass, Heart, Home, Image, Mail, MessageCircle, MoreHorizontal, Play, Plus, Repeat2, Search, Send, Settings, Share2, Shield, Smile, Star, Users, Video, X, Zap } from "lucide-react";
-import { isManagerSocialEntry, publishSocialPosts, publishSocialReply, readOrCreateSocialThread, type PublishedSocialPost } from "@/lib/logic/socialPublication";
+import { isManagerSocialEntry, publishSocialPosts, publishSocialReply, readOrCreateSocialThread, readSocialFeedPage, readThreadReplies, readResponseIds, readSocialActivity, readSocialIds, searchSocialRoots, readEngagementCounts, type FeedCursor, type PublishedSocialPost } from "@/lib/logic/socialPublication";
 import { eventVoices, matchVoices, seasonMilestones, previewVoices, selectSocialFeed, socialAuthorClub, socialAuthorName, socialReplyAuthors, type SocialEvents } from "@/lib/logic/socialVoices";
 import { buildReplyEntityIndex, interpretSocialReply, socialReplyBranch, type ReplyEntity } from "@/lib/logic/socialReplyInterpretation";
 import { conversationFact } from "@/lib/logic/socialConversationEvidence";
@@ -1694,6 +1694,7 @@ type SocialReaction = { liked?: boolean; shared?: boolean; saved?: boolean; save
 type SocialReactions = Record<string, SocialReaction>;
 type SocialPanel = "feed" | "notifications" | "conversations" | "bookmarks" | "profile" | "explore";
 type SocialSearchTarget = { kind: "team" | "player" | "match"; id: string; label: string; terms: string; fixture?: SocialFixture; season?: number };
+const normalizeSearchTerms = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 function socialSearchHistory<T extends { date?: string }>(entries: T[], recent: number, older: number) {
   const sorted = [...entries].sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
@@ -1786,10 +1787,8 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
     return Array.from(matches.values()).sort((a, b) => Number(b.fixture.played) - Number(a.fixture.played)
       || (a.fixture.played ? b.fixture.date!.localeCompare(a.fixture.date!) : a.fixture.date!.localeCompare(b.fixture.date!)));
   }, [socialPanel, searchDropdownOpen, props.archivedSeasons, currentSeason, fixtures, currentDate]);
-  const searchChoices = useMemo(() => {
+  const searchIndex = useMemo(() => {
     if (socialPanel !== "explore" && !searchDropdownOpen) return [];
-    const normal = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
-    const query = normal(searchQuery);
     const found: SocialSearchTarget[] = [
       ...Object.values(teams).map(team => ({ kind: "team" as const, id: team.id, label: team.name, terms: `${team.name} ${team.shortName}` })),
       ...Array.from(new Map([...props.events.retirements.map(p => [p.playerId, p.name] as const), ...Object.values(props.players).map(p => [p.id, p.name] as const)]).entries()).map(([id, name]) => ({ kind: "player" as const, id, label: name, terms: name })),
@@ -1799,8 +1798,12 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
         return { kind: "match" as const, id: `${season}:${fixture.id}`, label: `${a}vs${b} · ${fixture.date}`, terms: `${a}vs${b} ${b}vs${a} ${a}v${b} ${b}v${a}`, fixture, season };
       }),
     ];
-    return found.filter(option => !query || normal(option.terms).includes(query));
-  }, [socialPanel, searchDropdownOpen, searchQuery, teams, props.players, props.events.retirements, searchableMatches]);
+    return found.map(option => ({ ...option, terms: normalizeSearchTerms(option.terms) }));
+  }, [socialPanel, searchDropdownOpen, teams, props.players, props.events.retirements, searchableMatches]);
+  const searchChoices = useMemo(() => {
+    const query = normalizeSearchTerms(searchQuery);
+    return query ? searchIndex.filter(option => option.terms.includes(query)) : searchIndex;
+  }, [searchQuery, searchIndex]);
   const candidates = useMemo(() => {
     const posts = [
       ...fixturePreviews(fixtures, teams, currentDate, currentSeason, teamId),
@@ -1852,29 +1855,48 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
         || (!existing.authorTeamId && candidate.authorTeamId) || (!existing.evidence && candidate.evidence);
     }) : candidates;
     if (indexed && !pending.length) return;
-    publishSocialPosts(saveId, pending, !indexed).then(posts => {
-      if (!cancelled) {
-        const roots = posts.filter(post => !post.parentId);
-        const storedReplies = posts.filter(post => post.parentId);
-        const known = indexed ?? new Map<string, PublishedSocialPost>();
-        for (const root of roots) known.set(root.id, root);
-        indexedPosts.current = known;
-        if (roots.length) setPublished(current => mergeSocialPosts(current, roots));
-        if (storedReplies.length) setPublishedReplies(current => mergeSocialPosts(current, storedReplies));
-        setLoadedHistory(true);
-        setStorageFailed(false);
-      }
-    }).catch(() => {
-      if (!cancelled) setStorageFailed(true);
-    });
+    publishSocialPosts(saveId, pending).then(posts => {
+      if (cancelled) return;
+      indexedPosts.current = new Map(candidates.map(post => [post.id, post]));
+      if (posts.length) setPublicationRevision(value => value + 1);
+      setLoadedHistory(true);
+    }).catch(() => { if (!cancelled) setStorageFailed(true); });
     return () => { cancelled = true; };
   }, [saveId, candidates]);
 
-  const feed = useMemo(() => {
-    const phase = derivePhase(props.team.id, fixtures, currentDate);
-    const posts = selectSocialFeed(saveId ? published : candidates, activePlatform, currentDate, teamId);
-    return { ...phase, posts };
-  }, [saveId, published, candidates, activePlatform, currentDate, fixtures, teamId]);
+  const [publicationRevision, setPublicationRevision] = useState(0);
+  const feedKey = JSON.stringify([saveId, activePlatform, currentDate, publicationRevision]);
+  const [timeline, setTimeline] = useState<{ key: string; posts: PublishedSocialPost[]; next?: FeedCursor }>({key: "", posts: []});
+  const [olderPage, setOlderPage] = useState<{ key: string; cursor: FeedCursor }>();
+  const feedEnd = useRef<HTMLDivElement>(null);
+  const cursor = olderPage?.key === feedKey ? olderPage.cursor : undefined;
+  useEffect(() => {
+    if (!saveId) return;
+    let active = true;
+    readSocialFeedPage(saveId, activePlatform, currentDate, cursor).then(page => {
+      if (!active) return;
+      const selected = selectSocialFeed(page.posts, activePlatform, currentDate, teamId);
+      setTimeline(prior => ({key: feedKey, posts: cursor && prior.key === feedKey ? mergeSocialPosts(prior.posts, selected) : selected, next: page.next}));
+      if (selected.length) setPublished(prior => mergeSocialPosts(prior, selected));
+      setStorageFailed(false);
+    }).catch(() => { if (active) setStorageFailed(true); });
+    return () => { active = false; };
+  }, [feedKey, cursor, saveId, activePlatform, currentDate, teamId]);
+  useEffect(() => {
+    const element = feedEnd.current;
+    if (!element || socialPanel !== "feed" || timeline.key !== feedKey || !timeline.next) return;
+    const next = timeline.next;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) { observer.disconnect(); setOlderPage({key: feedKey, cursor: next}); }
+    }, {rootMargin: "240px"});
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [timeline, feedKey, socialPanel]);
+
+  const feed = useMemo(() => ({
+    ...derivePhase(teamId, fixtures, currentDate),
+    posts: saveId ? timeline.key === feedKey ? timeline.posts : [] : selectSocialFeed(candidates, activePlatform, currentDate, teamId),
+  }), [saveId, timeline, feedKey, candidates, activePlatform, currentDate, fixtures, teamId]);
   const trending = useMemo(() => {
     const counts = new Map<string, number>();
     feed.posts.forEach((post) => counts.set(post.tag, (counts.get(post.tag) ?? 0) + 1));
@@ -1956,15 +1978,16 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
         }
         const normalize = (text: string) => " " + text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " ";
         const playerName = normalize(target.label);
-        const existing = allRoots.filter(post => {
+        const matchesPost = (post: PublishedSocialPost) => {
           if (post.publishedAt.slice(0, 10) > currentDate.slice(0, 10)) return false;
           if (target.kind === "match") return post.id.startsWith(`match:${target.id}:`);
-          if (target.kind === "team") return post.teamIds?.includes(target.id);
+          if (target.kind === "team") return !!post.teamIds?.includes(target.id);
           return post.evidence?.playerId === target.id || normalize(`${post.username} ${post.comment} ${post.graphic?.title ?? ""} ${post.graphic?.detail ?? ""}`).includes(playerName);
-        });
-        const saved = saveId && generated.length ? await publishSocialPosts(saveId, generated, false) : generated;
+        };
+        const existing = saveId ? await searchSocialRoots(saveId, target, matchesPost) : allRoots.filter(matchesPost);
+        const saved = saveId && generated.length ? await publishSocialPosts(saveId, generated) : generated;
         if (request !== searchRequest.current) return;
-        setPublished(current => mergeSocialPosts(current, saved));
+        setPublished(current => mergeSocialPosts(current, [...existing, ...saved]));
         setExploredPosts(mergeSocialPosts(existing, saved));
       } catch {
         if (request === searchRequest.current) setSearchError(true);
@@ -1973,6 +1996,30 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
       }
     }, 0);
   }
+  const [replyRevision, setReplyRevision] = useState(0);
+  const [responseIds, setResponseIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (!saveId) return;
+    let active = true;
+    readResponseIds(saveId,currentDate).then(ids => { if (active) setResponseIds(ids); }).catch(() => { if (active) setStorageFailed(true); });
+    return () => { active = false; };
+  }, [saveId, currentDate, replyRevision]);
+  useEffect(() => {
+    if (!saveId || !["bookmarks","profile","conversations","notifications"].includes(socialPanel)) return;
+    let active = true;
+    async function loadPanel() {
+      const posts = socialPanel === "bookmarks"
+        ? await readSocialIds(saveId,Object.keys(reactions).filter(id => reactions[id].saved))
+        : await readSocialActivity(saveId,socialPanel === "notifications" ? "response" : "manager",currentDate);
+      const replies = posts.filter(post => post.parentId);
+      const parents = await readSocialIds(saveId,replies.map(post => post.rootId ?? post.parentId!));
+      if (!active) return;
+      setPublished(current => mergeSocialPosts(current,[...posts.filter(post => !post.parentId),...parents]));
+      if (replies.length) setPublishedReplies(current => mergeSocialPosts(current,replies));
+    }
+    void loadPanel().catch(() => { if (active) setStorageFailed(true); });
+    return () => { active = false; };
+  }, [saveId, socialPanel, currentDate, reactions, replyRevision]);
   const bookmarkedPosts = useMemo(() => {
     if (socialPanel !== "bookmarks") return [];
     return Object.entries(reactions).flatMap(([id, reaction]) => {
@@ -2003,13 +2050,31 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
     post.publishedAt.slice(0, 10) <= currentDate.slice(0, 10) && (post.respondsToManager || isManagerSocialEntry(post))
     && post.rootId && rootsById.has(post.rootId),
   ).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt)), [publishedReplies, currentDate, rootsById]);
-  const unreadReplies = conversationEntries.filter(post => post.respondsToManager && !reactions[post.id]?.read).length;
+  const unreadReplies = responseIds.filter(id => !reactions[id]?.read).length;
+  const [replyCounts, setReplyCounts] = useState<Record<string, number[]>>({});
+  const previousCounts = useRef<{key: string; values: Record<string, number[]>}>();
+  const countPosts = socialPanel === "feed" ? feed.posts : socialPanel === "bookmarks" ? bookmarkedPosts : socialPanel === "explore" ? exploredPosts : managerPosts;
+  useEffect(() => {
+    if (!saveId || !countPosts.length) return;
+    let active = true;
+    const key = JSON.stringify([saveId, currentDate, replyRevision]);
+    const known = previousCounts.current?.key === key ? previousCounts.current.values : {};
+    const missing = countPosts.filter(post => !known[post.id]).map(post => post.id);
+    if (!missing.length) return;
+    readEngagementCounts(saveId, missing, currentDate).then(counts => {
+      if (!active) return;
+      const values = { ...known, ...counts };
+      previousCounts.current = { key, values };
+      setReplyCounts(values);
+    }).catch(() => { if (active) setStorageFailed(true); });
+    return () => { active = false; };
+  },[saveId,countPosts,currentDate,replyRevision]);
   function getPostEngagement(post: PublishedSocialPost) {
     const base = socialEngagement(post, currentDate);
     const saved = savedReplies.get(post.id);
     return {
       ...base,
-      replies: Math.max(base.replies, saved?.simulated.length ?? 0) + (saved?.manager.length ?? 0) + (saved?.responses.length ?? 0),
+      replies: Math.max(base.replies, saved?.simulated.length ?? 0, replyCounts[post.id]?.[0] ?? 0) + Math.max(saved?.manager.length ?? 0, replyCounts[post.id]?.[1] ?? 0) + Math.max(saved?.responses.length ?? 0, replyCounts[post.id]?.[2] ?? 0),
     };
   }
   const savedThread = thread ? savedReplies.get(thread.id) : undefined;
@@ -2020,7 +2085,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
     let cancelled = false;
     setThreadError(false);
     const root = thread;
-    const savedThread = savedThreadRef.current;
+    let savedThread = savedThreadRef.current;
     const metrics = socialEngagement(root, root.publishedAt);
     function create() {
       const storedReactions = readReactions(reactionKey);
@@ -2039,8 +2104,15 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
       if (socialEngagement(root, currentDate).replies < 25) return current;
       return extendSocialReplies(root, current, teamId, readableSocialReplyCount(root, currentDate));
     };
-    const load = saveId ? readOrCreateSocialThread(saveId, root.id, create, reconcile) : Promise.resolve().then(() => reconcile(create()));
-    load.then(posts => {
+    const load = async () => {
+      if (!saveId) return reconcile(create());
+      const rows = (await readThreadReplies(saveId,root.id)).filter(row => row.publishedAt.slice(0,10) <= currentDate.slice(0,10));
+      if (cancelled) return [];
+      savedThread = {manager: rows.filter(isManagerSocialEntry), responses: rows.filter(row => row.respondsToManager), simulated: rows.filter(row => !isManagerSocialEntry(row) && !row.respondsToManager)};
+      if (rows.length) setPublishedReplies(current => mergeSocialPosts(current,rows));
+      return readOrCreateSocialThread(saveId,root.id,create,reconcile);
+    };
+    load().then(posts => {
       if (!cancelled) setConversation({ id: root.id, posts });
     }, () => {
       if (!cancelled) setThreadError(true);
@@ -2185,6 +2257,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
       const responses = planManagerResponses({ manager: reply, parent, root: thread, ...context, managerTeamId: teamId, visibleReplies: replies });
       await publishSocialReply(saveId, reply, responses);
       setPublishedReplies(current => mergeSocialPosts(current, [reply, ...responses]));
+      setReplyRevision(value => value + 1);
       setHighlightReply(undefined);
       if (replyTarget) setBranches(current => ({ ...current, [replyTarget.id]: true }));
       setDraft("");
@@ -2773,6 +2846,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
       {activePlatform === "reddit" && <div className="border-b border-[#343536] bg-[#1a1a1b] p-3"><div className="rounded-md border border-[#343536] bg-[#0f0f10] px-4 py-3 text-sm text-[#818384]">Create a post in r/{props.team.shortName.toLowerCase()}fans</div><div className="mt-2 flex gap-2"><button type="button" className="flex items-center gap-2 rounded-full border border-[#343536] px-3 py-2 text-xs font-bold text-white"><Image size={16} /> Image</button><button type="button" className="flex items-center gap-2 rounded-full border border-[#343536] px-3 py-2 text-xs font-bold text-white"><Video size={16} /> Link</button><button type="button" className="ml-auto rounded-full bg-[#ff4500] px-4 py-2 text-xs font-bold text-white">Create post</button></div></div>}
       {activePlatform === "instagram" && <div className="border-b border-white/10 bg-black px-4 py-4"><div className="mb-4 flex gap-4 overflow-hidden"><div className="flex shrink-0 flex-col items-center gap-1 text-[10px] text-white/65"><div className="flex size-16 items-center justify-center rounded-full border-2 border-pink-500 bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] text-xl font-bold">+</div><span>Your story</span></div><div className="flex shrink-0 flex-col items-center gap-1 text-[10px] text-white/65"><div className="flex size-16 items-center justify-center rounded-full border-2 border-pink-500 bg-white/10"><Camera size={22} /></div><span>Supporters</span></div></div><div className="flex items-center gap-3 border-t border-white/10 pt-3"><div className="flex size-9 items-center justify-center rounded-full bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] font-bold">{props.team.shortName[0]}</div><span className="flex-1 text-sm text-white/45">Share a photo or thought...</span><button type="button" className="rounded-lg bg-gradient-to-r from-[#f09433] via-[#dc2743] to-[#bc1888] px-4 py-2 text-xs font-bold">Share</button></div></div>}
       {visiblePosts.length ? visiblePosts.map(renderPost) : empty}
+      <div ref={feedEnd} aria-hidden="true" />
       </div>}
       {thread && (
         <dialog

@@ -1,6 +1,6 @@
 import type { MatchSimulationRecord } from "./matchSimulation";
 import { compactMatchSimulation } from "./matchSimulationStorage";
-import { decodeCompressedJson, encodeCompressedJson } from "./compressedStorage";
+import { compressJsonText, decodeCompressedJson, encodeCompressedJson } from "./compressedStorage";
 
 interface SnapshotFixture extends Record<string, unknown> {
   simulation?: MatchSimulationRecord;
@@ -50,11 +50,32 @@ export function compactCareerSnapshot<T extends Record<string, any>>(state: T): 
   return compact as T;
 }
 
+// The fixture archive and everyday decisions change independently. Keep a
+// single atomic storage value, but only deflate sections whose contents changed.
+const seasonPrefix = "season2:";
+type PackedSection = { json: string; packed: string };
+let lastFixtures: PackedSection | undefined;
+let lastDetails: PackedSection | undefined;
+function packSection(value: unknown, previous?: PackedSection): PackedSection {
+  const json = JSON.stringify(value);
+  return previous?.json === json ? previous : { json, packed: compressJsonText(json) };
+}
+
 export function serializeCareerSnapshot(state: Record<string, any>, alreadyCompact = false): string {
-  return encodeCompressedJson(alreadyCompact ? state : compactCareerSnapshot(state));
+  const compact = alreadyCompact ? state : compactCareerSnapshot(state);
+  if (!Array.isArray(compact.fixtures)) return encodeCompressedJson(compact);
+  const { fixtures, ...details } = compact;
+  lastFixtures = packSection(fixtures, lastFixtures);
+  lastDetails = packSection(details, lastDetails);
+  return seasonPrefix + lastFixtures.packed + "|" + lastDetails.packed;
 }
 
 export function parseCareerSnapshot(serialized: string): Record<string, any> {
+  if (serialized.startsWith(seasonPrefix)) {
+    const delimiter = serialized.indexOf("|");
+    if (delimiter < 0) throw new Error("Incomplete season snapshot.");
+    return { ...decodeCompressedJson(serialized.slice(delimiter + 1)), fixtures: decodeCompressedJson(serialized.slice(seasonPrefix.length, delimiter)) };
+  }
   return decodeCompressedJson(serialized);
 }
 

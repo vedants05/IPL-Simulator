@@ -291,12 +291,12 @@ export default function StadiumProfilePage({ params }: { params: { stadiumId: st
               <h2 className="font-anton text-lg uppercase">First-innings trends</h2>
               <p className="text-right font-space-mono text-[8px] uppercase text-text-secondary">Last {overviewStats?.count ?? 0} qualifying innings · maximum 10</p>
             </div>
-            <dl className="mt-3 flex flex-wrap items-start gap-x-6 gap-y-2">
+            <dl className="mt-3 grid grid-cols-[repeat(6,max-content)] items-start justify-between gap-x-1 whitespace-nowrap">
               {[
                 ["Avg winning score", overviewStats?.winningAverage?.toFixed(1) ?? "—", `${overviewStats?.defendedCount ?? 0} defended`],
-                ["Run-rate difference", overviewStats?.rateDifference == null ? "—" : Math.abs(overviewStats.rateDifference) < 0.005 ? "Level" : `+${Math.abs(overviewStats.rateDifference).toFixed(2)} in ${overviewStats.rateDifference > 0 ? "first" : "second"} innings`, `${overviewStats?.rateCount ?? 0} matches`],
-                ["Highest score", overviewStats?.highest == null ? "—" : `${overviewStats.highest} runs`, ""],
-                ["Lowest score", overviewStats?.lowest == null ? "—" : `${overviewStats.lowest} runs`, ""],
+                ["Run-rate difference", overviewStats?.rateDifference == null ? "—" : Math.abs(overviewStats.rateDifference) < 0.005 ? "Level" : `+${Math.abs(overviewStats.rateDifference).toFixed(2)} in ${overviewStats.rateDifference > 0 ? "1st" : "2nd"} innings`, `${overviewStats?.rateCount ?? 0} matches`],
+                ["High score", overviewStats?.highest == null ? "—" : `${overviewStats.highest} runs`, ""],
+                ["Low score", overviewStats?.lowest == null ? "—" : `${overviewStats.lowest} runs`, ""],
                 ["Pace economy", overviewStats?.paceEconomy?.toFixed(2) ?? "—", "Runs per over"],
                 ["Spin economy", overviewStats?.spinEconomy?.toFixed(2) ?? "—", "Runs per over"],
               ].map(([label, value, detail]) => (
@@ -310,16 +310,16 @@ export default function StadiumProfilePage({ params }: { params: { stadiumId: st
             <dl className="mt-3 grid grid-cols-8 items-start gap-x-2">
               {[
                 ["Avg wkts", overviewStats?.averageWickets?.toFixed(1) ?? "—", "First innings"],
-                ["200+ scores", overviewStats?.count ? overviewStats.totals200 : "—", "First innings"],
+                ["200+ totals", overviewStats?.count ? overviewStats.totals200 : "—", "First innings"],
                 ["Avg PP", overviewStats?.powerplayAverage?.toFixed(1) ?? "—", `${overviewStats?.powerplayCount ?? 0} innings`],
                 ["Avg death", overviewStats?.deathAverage?.toFixed(1) ?? "—", `${overviewStats?.deathCount ?? 0} innings`],
                 ["Top chase", overviewStats?.highestChase == null ? "—" : `${overviewStats.highestChase} runs`, "Successful"],
-                ["Low defence", overviewStats?.lowestDefended == null ? "—" : `${overviewStats.lowestDefended} runs`, "First innings"],
-                ["Def. margin", overviewStats?.defenceMargin == null ? "—" : `${overviewStats.defenceMargin.toFixed(1)} runs`, ""],
-                ["Chase margin", overviewStats?.chaseMargin == null ? "—" : `${overviewStats.chaseMargin.toFixed(1)} wkts`, ""],
+                ["Low def.", overviewStats?.lowestDefended == null ? "—" : `${overviewStats.lowestDefended} runs`, "First innings"],
+                ["Def. mgn", overviewStats?.defenceMargin == null ? "—" : `${overviewStats.defenceMargin.toFixed(1)} runs`, ""],
+                ["Chase mgn", overviewStats?.chaseMargin == null ? "—" : `${overviewStats.chaseMargin.toFixed(1)} wkts`, ""],
               ].map(([label, value, detail]) => (
                 <div key={label} className="min-w-0">
-                  <dt className="font-space-mono text-[8px] font-bold uppercase tracking-[0.1em] text-text-secondary">{label}</dt>
+                  <dt className="whitespace-nowrap font-space-mono text-[8px] font-bold uppercase text-text-secondary">{label}</dt>
                   <dd className="mt-1 font-anton text-xl leading-none text-text-primary">{value}</dd>
                   {detail && <dd className="mt-1 font-space-mono text-[8px] uppercase text-text-secondary">{detail}</dd>}
                 </div>
@@ -374,13 +374,13 @@ export default function StadiumProfilePage({ params }: { params: { stadiumId: st
             {displayedPitch ? <>
               <div className="mb-2 mt-1 flex min-w-0 items-center gap-2"><span className="truncate font-barlow text-sm font-bold">{displayedPitch.name}</span><span className="truncate font-space-mono text-[8px] uppercase text-text-secondary">{displayedPitch.type}</span>{displayedPitch.id === selectedPitch?.id && <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 font-space-mono text-[8px] font-bold uppercase text-bg">In use</span>}</div>
               <PitchSurfaceVisual pitch={displayedPitch} preparation={stadium.teamId === userTeamId ? pitchPreparations[displayedPitch.id] : undefined} date={date} compact />
-              <dl className="mt-auto grid grid-cols-2 gap-3 pt-2">
+              <dl className="mt-auto grid grid-cols-2 gap-2 pt-1">
                 {[["Favours", displayedPitch.favours], ["Less suited", displayedPitch.doesNotFavour]].map(([label, values]) => (
                   <div key={label as string} className="min-w-0">
                     <dt className={`font-space-mono text-[8px] font-bold uppercase ${label === "Favours" ? "text-green-600" : "text-red-600"}`}>{label}</dt>
-                    <dd className="mt-1 flex flex-wrap gap-1">
+                    <dd className="mt-0.5 flex flex-wrap gap-0.5">
                       {(values as readonly string[]).length ? (values as readonly string[]).map(value => (
-                        <span key={value} className={`rounded border px-1.5 py-1 font-space-mono text-[7px] font-bold uppercase ${label === "Favours" ? "border-success bg-success/[0.07] text-success" : "border-danger bg-danger/[0.06] text-danger"}`}>
+                        <span key={value} className={`rounded border px-1 py-0.5 font-space-mono text-[7px] font-bold uppercase leading-none ${label === "Favours" ? "border-success bg-success/[0.07] text-success" : "border-danger bg-danger/[0.06] text-danger"}`}>
                           {value.replaceAll("-", " ")}
                         </span>
                       )) : <span className="font-space-mono text-[7px] uppercase text-text-secondary">No registered disadvantage</span>}

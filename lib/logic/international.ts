@@ -251,31 +251,33 @@ function battingPositionFit(profile: InternationalPlayerProfile, position: numbe
 }
 
 function optimizeTopSeven(players: InternationalPlayerProfile[]): { order: InternationalPlayerProfile[]; score: number } {
-  const requiredTopSevenIds = new Set(players.filter((profile) => profile.isWicketkeeper).map((profile) => profile.id));
+  const keeperMask = players.reduce((mask, player, index) => player.isWicketkeeper ? mask | (1 << index) : mask, 0);
   const openerCount = players.filter((profile) => isInternationalBattingOption(profile) && isInternationalOpener(profile)).length;
   const battingCount = players.filter(isInternationalBattingOption).length;
-  const memo = new Map<string, { score: number; ids: string[] }>();
+  const slotScores = Array.from({length:7}, (_, slot) => players.map(player => {
+    const position = slot + 1;
+    const batter = isInternationalBattingOption(player);
+    if (position <= 2 && openerCount >= 2 && !isInternationalOpener(player)) return -Infinity;
+    if (position <= Math.min(5, battingCount) && !batter) return -Infinity;
+    return player.batting + battingPositionFit(player, position) + (batter ? 0 : -100);
+  }));
+  // The number of occupied slots uniquely determines the next position.
+  const memo = new Map<number, { score: number; ids: string[] }>();
   const solve = (position: number, usedMask: number): { score: number; ids: string[] } => {
     if (position > 7) {
-      const includesRequired = Array.from(requiredTopSevenIds).every((id) => {
-        const index = players.findIndex((profile) => profile.id === id);
-        return index >= 0 && (usedMask & (1 << index)) !== 0;
-      });
+      const includesRequired = (usedMask & keeperMask) === keeperMask;
       return includesRequired ? { score: 0, ids: [] } : { score: -Infinity, ids: [] };
     }
-    const key = `${position}:${usedMask}`;
-    const cached = memo.get(key); if (cached) return cached;
+    const cached = memo.get(usedMask); if (cached) return cached;
     let best = { score: -Infinity, ids: [] as string[] };
     players.forEach((profile, index) => {
       if ((usedMask & (1 << index)) !== 0) return;
-      if (position <= 2 && openerCount >= 2 && !isInternationalOpener(profile)) return;
-      if (position <= Math.min(5, battingCount) && !isInternationalBattingOption(profile)) return;
-      const specialistPenalty = isInternationalBattingOption(profile) ? 0 : -100;
-      const slotScore = profile.batting + battingPositionFit(profile, position) + specialistPenalty;
+      const slotScore = slotScores[position - 1][index];
+      if (slotScore === -Infinity) return;
       const tail = solve(position + 1, usedMask | (1 << index));
       if (slotScore + tail.score > best.score) best = { score: slotScore + tail.score, ids: [profile.id, ...tail.ids] };
     });
-    memo.set(key, best); return best;
+    memo.set(usedMask, best); return best;
   };
   const result = solve(1, 0);
   return { order: result.ids.map((id) => players.find((profile) => profile.id === id)!), score: result.score };
@@ -389,32 +391,47 @@ function selectXI(squad: string[], profiles: Record<string, InternationalPlayerP
   let bestScore = -Infinity;
   let fallback: InternationalPlayerProfile[] | null = null;
   let bestFallbackScore = -Infinity;
-  const combinations = (start: number, picked: InternationalPlayerProfile[]) => {
+  // A player occurs in thousands of candidate XIs. Evaluate their roles once
+  // and carry the totals down the search, retaining the original tie order.
+  const options = rows.map(row => {
+    const bowl = Number(isCredibleInternationalBowlingOption(row));
+    let positions = 0;
+    for (const position of profileBattingPositions(row)) {
+      if (position >= 3 && position <= 7) positions |= 1 << (position - 3);
+    }
+    return { row, ability: roleValue(row), bonus: standing[row.id] ?? 0, required: Number(requiredIds.has(row.id)),
+      open: Number(isInternationalOpener(row)), keep: Number(Boolean(row.isWicketkeeper)), bat: Number(isInternationalBattingOption(row)),
+      pace: row.role === "Pace Bowler" ? bowl : 0, spin: row.role === "Spin Bowler" ? bowl : 0, bowl, positions };
+  });
+  const coverage = Array.from({length:32}, (_, mask) => [1,2,4,8,16].filter(bit => mask & bit).length);
+  const picked: InternationalPlayerProfile[] = [];
+  const combinations = (start: number, ability: number, required: number, openers: number, keepers: number,
+    batters: number, pace: number, spin: number, bowling: number, positions: number) => {
     if (picked.length === 11) {
-      if (Array.from(requiredIds).some((id) => !picked.some((row) => row.id === id))) return;
-      const openers = picked.filter(isInternationalOpener).length;
-      const keepers = picked.filter((row) => row.isWicketkeeper).length;
-      const batters = picked.filter(isInternationalBattingOption).length;
-      const pace = picked.filter((row) => row.role === "Pace Bowler" && isCredibleInternationalBowlingOption(row)).length;
-      const spin = picked.filter((row) => row.role === "Spin Bowler" && isCredibleInternationalBowlingOption(row)).length;
-      const bowling = picked.filter(isCredibleInternationalBowlingOption).length;
-      const fallbackScore = picked.reduce((sum, row) => sum + roleValue(row) + (standing[row.id] ?? 0), 0)
+      if (required !== requiredIds.size) return;
+      const fallbackScore = ability
         - Math.max(0, 2 - openers) * 500 - Math.max(0, 1 - keepers) * 500
         - Math.max(0, 6 - batters) * 500 - Math.max(0, 5 - bowling) * 500
         - Math.max(0, 2 - pace) * 200 - Math.max(0, 1 - spin) * 200;
       if (fallbackScore > bestFallbackScore) { bestFallbackScore = fallbackScore; fallback = [...picked]; }
       if (openers < 2 || keepers < 1 || batters < 6 || pace < 2 || spin < 1 || bowling < 5) return;
-      const score = picked.reduce((sum, row) => sum + roleValue(row) + (standing[row.id] ?? 0), 0)
+      const score = ability
         + Math.min(7, batters) * 1.5 + Math.min(5, bowling) * 1.5
-        + [3, 4, 5, 6, 7].filter((position) => picked.some((row) => profileBattingPositions(row).includes(position))).length * 3
+        + coverage[positions] * 3
         - Math.max(0, openers - 2) * 14;
       if (score > bestScore) { bestScore = score; chosen = [...picked]; }
       return;
     }
-    if (picked.length + rows.length - start < 11) return;
-    for (let index = start; index < rows.length; index += 1) combinations(index + 1, [...picked, rows[index]]);
+    const last = options.length - (11 - picked.length);
+    for (let index = start; index <= last; index++) {
+      const option = options[index];
+      picked.push(option.row);
+      combinations(index + 1, ability + option.ability + option.bonus, required + option.required, openers + option.open,
+        keepers + option.keep, batters + option.bat, pace + option.pace, spin + option.spin, bowling + option.bowl, positions | option.positions);
+      picked.pop();
+    }
   };
-  combinations(0, []);
+  combinations(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   if (!chosen) chosen = fallback ?? rows.slice(0, 11);
   const optimized = optimizeTopSeven(chosen);
   const topSevenIds = new Set(optimized.order.map((row) => row.id));

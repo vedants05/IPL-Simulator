@@ -148,12 +148,21 @@ function settlePayment(s: BusinessState, p: Payment) {
 }
 export function reconcile(s: BusinessState): BusinessState {
     const x = s.experience;
-    x.cash = x.opening + x.ledger.reduce((sum, t) => sum + t.amount, 0);
-    const income = x.ledger.reduce((sum, t) => sum + (t.revenue ?? 0), 0), expense = x.ledger.reduce((sum, t) => sum + (t.expense ?? 0), 0);
+    let movement = 0, income = 0, expense = 0, merchRevenue = 0, merchCost = 0;
+    for (const transaction of x.ledger) {
+        movement += transaction.amount;
+        income += transaction.revenue ?? 0;
+        expense += transaction.expense ?? 0;
+        if (transaction.category === "merchandise") {
+            merchRevenue += transaction.revenue ?? 0;
+            merchCost += transaction.expense ?? 0;
+        }
+    }
+    x.cash = x.opening + movement;
     const remaining = x.payments.filter(p => p.status === "pending").reduce((sum, p) => sum + p.amount, 0);
     s.finance = { ...s.finance, startingCashBalanceCr: cr(x.opening), currentCashBalanceCr: cr(x.cash), totalIncomeCr: cr(income), totalExpenditureCr: cr(expense), netOperatingProfitCr: cr(income - expense), profitMarginPercent: income ? 100 * (income - expense) / income : 0, projectedEndSeasonCashCr: cr(x.cash + remaining), transactions: [...x.ledger].reverse().map(t => ({ id: t.id, date: t.date, type: t.amount >= 0 ? "credit" : "debit", category: t.category as CommercialState["finance"]["transactions"][number]["category"], description: t.description, amountCr: cr(Math.abs(t.amount)) })) };
-    s.merchandising.totalMerchRevenueCr = cr(x.ledger.filter(t => t.category === "merchandise").reduce((sum, t) => sum + (t.revenue ?? 0), 0));
-    s.merchandising.totalMerchCostCr = cr(x.ledger.filter(t => t.category === "merchandise").reduce((sum, t) => sum + (t.expense ?? 0), 0));
+    s.merchandising.totalMerchRevenueCr = cr(merchRevenue);
+    s.merchandising.totalMerchCostCr = cr(merchCost);
     s.merchandising.grossMerchProfitCr = s.merchandising.totalMerchRevenueCr - s.merchandising.totalMerchCostCr;
     s.sponsorships.totalAnnualSponsorshipCr = cr(x.contracts.filter(c => c.status === "active" && c.starts <= s.season && c.ends >= s.season).reduce((sum, c) => sum + c.annual, 0));
     return s;
@@ -424,7 +433,13 @@ export function executeCommand(source: BusinessState, command: Command, context:
     return { ok: true, state: reconcile(s), message };
 }
 export function advanceBusiness(source: BusinessState, context: BusinessContext, serializedSource = JSON.stringify(source)): BusinessState {
-    const s: BusinessState = JSON.parse(serializedSource), x = s.experience;
+    return advanceBusinessDraft(JSON.parse(serializedSource), context, serializedSource);
+}
+
+// loadBusiness returns a private draft. A projection can advance it directly.
+function advanceBusinessDraft(s: BusinessState, context: BusinessContext, serializedSource: string): BusinessState {
+    const x = s.experience;
+    const startingDate = x.date;
     if (context.supporters)
         x.supporters = copy(context.supporters);
     if (context.fixtures) {
@@ -491,7 +506,7 @@ export function advanceBusiness(source: BusinessState, context: BusinessContext,
         }
         x.date = context.date;
     }
-    if (JSON.stringify(s) !== serializedSource)
+    if (s.experience.date !== startingDate || JSON.stringify(s) !== serializedSource)
         s.experience.revision++;
     if (x.seasonClosed) {
         const statement = x.history.find(h => h.season === s.season);
@@ -732,9 +747,10 @@ export function syncCommercialOffice(saveId: string, teamId: string, season: num
     }
     const original = loadBusiness(saveId, teamId, season, context.capacity, squad, context.date);
     const serializedSource = JSON.stringify(original);
-    const next = advanceBusiness(original, context, serializedSource);
-    if ((!raw && createIfMissing) || original.experience.revision !== next.experience.revision || serializedSource !== JSON.stringify(next)) {
-        saveBusiness(saveId, next, original.experience.revision);
+    const startingRevision = original.experience.revision;
+    const next = advanceBusinessDraft(original, context, serializedSource);
+    if ((!raw && createIfMissing) || startingRevision !== next.experience.revision || serializedSource !== JSON.stringify(next)) {
+        saveBusiness(saveId, next, startingRevision);
     }
     const stored = localStorage.getItem(key);
     if (stored !== null) lastProjection = { key, raw: stored, signature, state: next };

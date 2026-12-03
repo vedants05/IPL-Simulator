@@ -315,7 +315,7 @@ export default function PitchCuratorPage({
         </div>
       )}
 
-      <div className={`grid min-h-0 min-w-0 flex-1 grid-cols-1 content-start gap-x-2 overflow-x-hidden overflow-y-auto md:grid-cols-2 ${pitchCards.length === 5 ? "xl:grid-cols-5" : pitchCards.length === 4 ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(auto-fit,minmax(min(100%,15rem),1fr))] content-stretch gap-x-2 overflow-x-hidden overflow-y-auto">
         {pitchCards.map((basePitch) => {
           const pitch = applyPitchPreparation(basePitch, preparations[basePitch.id], currentDate);
           const custom = isCustomCuratorPitch(basePitch);

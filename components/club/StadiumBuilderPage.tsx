@@ -14,46 +14,14 @@ import { createStadiumPlan } from './stadiums/planGeometry';
 import { edenSelectionContiguous } from './stadiums/edenPlan';
 import { PITCH_LENGTH, PITCH_WIDTH } from './stadiums/siteGeometry';
 
+import { applyCompletedProject, capacityForTemplate, type Action, type ProjectPhase, type StadiumPlan, type StadiumProject, type StoredBuilderState } from "./stadiums/projectProgress";
+export { reconcileStoredStadiumProject } from "./stadiums/projectProgress";
+
 const StadiumViewer3D = dynamic(() => import("./StadiumViewer3D"), {
   ssr: false,
   loading: () => <div className="flex h-full items-center justify-center bg-[#17241c] font-space-mono text-[8px] font-bold uppercase tracking-widest text-white/70">Loading stadium viewer…</div>,
 });
 const StadiumGallery = dynamic(() => import('./StadiumGallery'), { ssr:false });
-
-type Action = "replace" | "add-tier" | "refurbish" | "demolish";
-type ProjectPhase = "demolition" | "cleared" | "construction" | "completed" | "cancelled";
-
-interface StadiumPlan {
-  preserveImportedDesign?: boolean;
-  id: string;
-  name: string;
-  moduleIds: number[];
-  action: Action;
-  templateId: string;
-  quality: Quality;
-  roof: Roof;
-  priceCrore: number;
-  capacityDelta: number;
-  demolitionDays: number;
-  constructionDays: number;
-  fanReaction: number;
-  createdOn: string;
-}
-
-interface StadiumProject extends StadiumPlan {
-  startedOn: string;
-  demolitionCompletesOn?: string;
-  constructionStartsOn?: string;
-  constructionCompletesOn: string;
-  phase: ProjectPhase;
-}
-
-interface StoredBuilderState {
-  modules: StadiumModule[];
-  plans: StadiumPlan[];
-  activeProject: StadiumProject | null;
-  projectHistory: StadiumProject[];
-}
 
 interface StadiumBuilderPageProps {
   teamId: string;
@@ -65,7 +33,6 @@ interface StadiumBuilderPageProps {
 
 const QUALITY_MULTIPLIER: Record<Quality, number> = { Basic: 0.82, Standard: 1, Modern: 1.18, Premium: 1.43, Elite: 1.72 };
 const ROOF_PRICE: Record<Roof, number> = { None: 0, "Partial canopy": 8, "Full roof": 17, Cantilever: 28, "Landmark roof": 48 };
-const QUALITY_CAPACITY: Record<Quality, number> = { Basic: 0.96, Standard: 1, Modern: 1, Premium: 1.02, Elite: 1.04 };
 // Stadium projects use their normal dated demolition and construction phases.
 const STADIUM_PROJECT_TIMING_ENABLED = true;
 
@@ -76,61 +43,6 @@ const addDays = (dateKey: string, days: number) => {
 };
 const money = (value: number) => `₹${value.toFixed(1)} Cr`;
 const integer = (value: number) => new Intl.NumberFormat("en-GB").format(Math.round(value));
-
-const capacityForTemplate = (baseCapacity: number, templateId: string, quality: Quality) =>
-  Math.round(baseCapacity * template(templateId).capacityMultiplier * QUALITY_CAPACITY[quality]);
-
-function applyCompletedProject(
-  current: StadiumModule[],
-  project: StadiumProject,
-  completionYear: number,
-): StadiumModule[] {
-  return current.map((entry) => {
-    if (!project.moduleIds.includes(entry.id)) return entry;
-    if (project.action === "demolish") return { ...entry, empty: true, capacity: 0 };
-    const chosen = template(project.templateId);
-    if (project.action === "refurbish") return { ...entry, quality: project.quality, roof: project.preserveImportedDesign ? entry.roof : project.roof, condition: 100, lastRefurbishedYear: completionYear };
-    if (project.action === "add-tier") return { ...entry, templateId: project.templateId, visualTemplateId: project.templateId, quality: project.quality, roof: project.roof, capacity: capacityForTemplate(entry.baseCapacity, chosen.id, project.quality), condition: 100, lastRefurbishedYear: completionYear, empty: false };
-    return { ...entry, standName: project.name, templateId: chosen.id, visualTemplateId: chosen.id, quality: project.quality, roof: project.roof, capacity: capacityForTemplate(entry.baseCapacity, chosen.id, project.quality), constructionYear: completionYear, lastRefurbishedYear: completionYear, condition: 100, maxTiers: Math.max(chosen.tiers, chosen.tiers + Number(chosen.supportsTierExpansion)), hospitalityBoxes: undefined, empty: false };
-  });
-}
-
-/** Advances a persisted stadium project from the career clock even when the builder UI is closed. */
-export function reconcileStoredStadiumProject(input: {
-  teamId: string;
-  currentDate: string;
-  saveId: string;
-  legacySaveId?: string;
-}): number | null {
-  if (typeof window === "undefined") return null;
-  const storageKey = `ipl-stadium-builder:${input.saveId || "career"}:${input.teamId}:v2`;
-  const legacyKey = input.legacySaveId ? `ipl-stadium-builder:${input.legacySaveId}:${input.teamId}:v2` : null;
-  try {
-    const source = localStorage.getItem(storageKey) ?? (legacyKey ? localStorage.getItem(legacyKey) : null);
-    if (!source) return null;
-    const stored = JSON.parse(source) as StoredBuilderState;
-    const project = stored.activeProject;
-    if (!Array.isArray(stored.modules) || !project || ["completed", "cancelled"].includes(project.phase)) {
-      if (source && !localStorage.getItem(storageKey)) localStorage.setItem(storageKey, source);
-      return Array.isArray(stored.modules) ? stored.modules.reduce((sum, entry) => sum + (entry.capacity ?? 0), 0) : null;
-    }
-    let phase: ProjectPhase = project.phase;
-    if (project.demolitionCompletesOn && input.currentDate >= project.demolitionCompletesOn && (!project.constructionStartsOn || input.currentDate < project.constructionStartsOn)) phase = "cleared";
-    if (project.constructionStartsOn && input.currentDate >= project.constructionStartsOn && input.currentDate < project.constructionCompletesOn) phase = "construction";
-    if (input.currentDate >= project.constructionCompletesOn) phase = "completed";
-    let modules = stored.modules;
-    if (phase === "cleared" && project.phase !== "cleared") modules = modules.map((entry) => project.moduleIds.includes(entry.id) ? { ...entry, empty: true, capacity: 0 } : entry);
-    if (phase === "completed") modules = applyCompletedProject(modules, project, Number(input.currentDate.slice(0, 4)));
-    const completedProject = { ...project, phase };
-    const projectHistory = phase === "completed" && !stored.projectHistory.some((entry) => entry.id === project.id)
-      ? [completedProject, ...stored.projectHistory]
-      : stored.projectHistory;
-    localStorage.setItem(storageKey, JSON.stringify({ ...stored, modules, activeProject: completedProject, projectHistory } satisfies StoredBuilderState));
-    return modules.reduce((sum, entry) => sum + (entry.capacity ?? 0), 0);
-  } catch {
-    return null;
-  }
-}
 
 const shortStandName = (name: string) => name
   .replace("B.C. Roy Club House", "B.C. ROY")
@@ -303,7 +215,7 @@ function StadiumBuilderState({ teamId: savedTeamId, currentDate, saveId, legacyS
   };
 
   return (
-    <div className="flex h-[calc(100vh-200px)] min-h-[500px] flex-col overflow-hidden rounded-lg border-2 border-border bg-bg">
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-lg border-2 border-border bg-bg">
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-4 py-2">
         <div><p className="font-space-mono text-[7px] font-bold uppercase tracking-[.2em] text-accent">{teamId.toUpperCase()} · {homeStadium ? <Link className="underline underline-offset-2" href={stadiumProfileHref(homeStadium, "/game/overview?tab=club&subtab=stadiumbuilder")}>{stadiumProfile.name}</Link> : stadiumProfile.name}</p><h2 className="font-anton text-[22px] uppercase leading-none text-text-primary">Stadium Builder</h2><p className="mt-1 text-[8px] text-text-secondary">{stadiumProfile.association} · {integer(totalCapacity)} seats · opened {stadiumProfile.opened}</p></div>
         <div className="flex shrink-0 flex-wrap justify-end gap-2">
@@ -313,7 +225,7 @@ function StadiumBuilderState({ teamId: savedTeamId, currentDate, saveId, legacyS
       </div>
 
       {showGallery && <StadiumGallery teamId={savedTeamId} saveId={saveId} currentDate={currentDate} modules={modules} project={activeProject} createModules={createTeamModules} onClose={()=>setShowGallery(false)}/>}
-      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto xl:grid-cols-[minmax(440px,1.2fr)_minmax(310px,.8fr)] xl:overflow-hidden">
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto xl:grid-cols-[minmax(440px,1.2fr)_minmax(310px,.8fr)] xl:grid-rows-[minmax(0,1fr)] xl:overflow-hidden">
         <section className="flex min-h-[520px] flex-col border-b border-border p-4 xl:min-h-0 xl:border-b-0 xl:border-r [&>div:nth-child(3)]:hidden">
           <div className="mb-2 flex items-center justify-between gap-2"><div><h3 className="font-anton text-base uppercase text-text-primary">{viewMode === "plan" ? `${stadiumProfile.name} plan` : `${stadiumProfile.name} viewer`}</h3><p className="text-[9px] text-text-secondary">Choose up to four adjacent sections.</p></div><div className="flex items-center gap-2"><button type="button" onClick={() => setViewMode((mode) => mode === "plan" ? "viewer" : "plan")} className="rounded border border-accent/60 px-2 py-1 font-space-mono text-[7px] font-bold uppercase text-accent">{viewMode === "plan" ? "Stadium viewer" : "Plan view"}</button><button type="button" onClick={() => setSelected([])} className="font-space-mono text-[7px] font-bold uppercase text-text-secondary hover:text-accent">Clear selection</button></div></div>
           <div className="stadium-map relative min-h-0 flex-1 overflow-hidden rounded-xl border border-white/10 bg-[#17241c]">
@@ -343,7 +255,7 @@ function StadiumBuilderState({ teamId: savedTeamId, currentDate, saveId, legacyS
           <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">{selectedModules.map((entry) => <article key={entry.id} className="rounded border border-accent/30 bg-surface p-2"><p className="truncate text-[9px] font-bold text-text-primary">{entry.standName}</p><p className="font-space-mono text-[6px] uppercase text-text-secondary">Module {entry.id + 1} · {template(entry.templateId).tiers} tiers</p><p className="mt-1 font-anton text-sm text-accent">{integer(entry.capacity)}</p></article>)}</div>
         </section>
 
-        <section className="overflow-y-auto border-b border-border p-4 xl:border-b-0 xl:border-r [&>div:first-child]:hidden">
+        <section className="min-h-0 overflow-y-auto border-b border-border p-4 xl:border-b-0 xl:border-r [&>div:first-child]:hidden">
           <div className="mb-4 rounded border border-border bg-surface p-3"><div className="flex items-center justify-between"><h3 className="font-anton text-base uppercase text-text-primary">Stadium stats</h3><span className="font-space-mono text-[7px] uppercase text-text-secondary">{selected.length ? `${selected.length} selected` : "No selection"}</span></div><div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4"><div><p className="font-space-mono text-[6px] uppercase text-text-secondary">Stadium before</p><p className="font-anton text-sm text-text-primary">{integer(totalCapacity)}</p></div><div><p className="font-space-mono text-[6px] uppercase text-text-secondary">Sections before</p><p className="font-anton text-sm text-text-primary">{integer(selectedCapacity)}</p></div><div><p className="font-space-mono text-[6px] uppercase text-text-secondary">Sections after</p><p className={`font-anton text-sm ${newCapacity >= selectedCapacity ? "text-success" : "text-danger"}`}>{integer(newCapacity)}</p></div><div><p className="font-space-mono text-[6px] uppercase text-text-secondary">Stadium after</p><p className={`font-anton text-sm ${projectedCapacity >= totalCapacity ? "text-success" : "text-danger"}`}>{integer(projectedCapacity)}</p></div></div><p className="mt-2 text-[8px] leading-relaxed text-text-secondary">{selected.length ? changeReason : "Select adjacent sections to preview capacity changes and why they occur."}</p>{selected.length > 0 && <p className="mt-1 font-space-mono text-[7px] uppercase text-text-secondary">Selected change: <span className={newCapacity - selectedCapacity >= 0 ? "text-success" : "text-danger"}>{newCapacity - selectedCapacity >= 0 ? "+" : ""}{integer(newCapacity - selectedCapacity)} seats</span></p>}{selectedModules.length > 0 && <div className="mt-3 border-t border-border pt-2"><p className="mb-2 font-space-mono text-[7px] font-bold uppercase text-accent">Selected stand details</p><div className="space-y-2">{selectedModules.map((entry) => <div key={entry.id} className="rounded border border-accent/25 p-2"><div className="flex items-center justify-between gap-2"><p className="truncate text-[10px] font-bold text-text-primary">{entry.standName} · Module {entry.id + 1}</p><p className="font-anton text-sm text-accent">{integer(entry.capacity)} seats</p></div><div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-1 text-[7px] text-text-secondary sm:grid-cols-4"><span>Fan favouritism <b className="text-text-primary">{entry.fanOpinion}/100</b></span><span>Condition <b className="text-text-primary">{Math.round(entry.condition)}/100</b></span><span>Type <b className="text-text-primary">{template(entry.templateId).name}</b></span><span>Built/refurbished <b className="text-text-primary">{entry.constructionYear}/{entry.lastRefurbishedYear}</b></span></div></div>)}</div></div>}</div>
           <div className="mb-3 flex items-center gap-2"><Hammer size={15} className="text-accent"/><h3 className="font-anton text-base uppercase text-text-primary">Design a project</h3></div>
           {teamId === 'KKR' && <p className="mb-2 text-[9px] text-text-secondary" role="note">Imported-model editing: click sections in 3D or Plan view. Refurbishment preserves the existing stands, roof and capacity. Replacement, extra tiers and demolition require compatible replacement meshes and are not available yet. Legacy High Court slots select the north sight-screen recess, not a separate pavilion.</p>}

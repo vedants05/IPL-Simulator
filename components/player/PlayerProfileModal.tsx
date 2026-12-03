@@ -732,64 +732,67 @@ export function PlayerProfileModal({
   ];
   if (lastInternationalSelection.date) internationalCareerRows.push([lastInternationalSelection.label === "Retired" ? "Retired on" : "Last squad match", formatLongDisplayDate(new Date(lastInternationalSelection.date + "T12:00:00"))]);
 
-  const seasonSummary = summarizeCareerSeasons(detailedPlayer, Array.from(teamHistoryIplStats, ([season, stats]) => ({ season: Number(season), ...stats })));
-  const recordedFirstSeason = [...detailedPlayerHistory]
-    .filter((entry) => entry.teamId && entry.teamId !== "UNSOLD" && Number(entry.season) <= currentSeason)
-    .map((entry) => Number(entry.season)).sort((a, b) => a - b)[0];
-  const debutSeason = seasonSummary.played[0]?.season;
-  const firstSeason = recordedFirstSeason ?? debutSeason;
-  const debutDates = (customFixtures ?? []).filter((fixture) => fixture.played && fixture.date
-    && Number(fixture.date.slice(0, 4)) === firstSeason
-    && (Object.values(fixture.simulation?.lineups ?? {}).some((lineup) => lineup.startingXI?.includes(detailedPlayer.id) || lineup.finalXI?.includes(detailedPlayer.id))
-      || (fixture.simulation?.innings ?? []).some((innings) => innings.batting.some((entry) => entry.id === detailedPlayer.id) || innings.bowling.some((entry) => entry.id === detailedPlayer.id))))
-    .map((fixture) => fixture.date!).sort();
-  const careerSummaryRows: Array<[string, string]> = [["Age", String(detailedPlayer.age)]];
-  if (firstSeason) careerSummaryRows.push([debutSeason === firstSeason ? "IPL debut season" : "First recorded IPL season", String(firstSeason) + (debutDates[0] ? ` · ${formatDisplayDate(debutDates[0])}` : "")]);
-  for (const [label, entry] of [["Best season", seasonSummary.best], ["Weakest season", seasonSummary.worst]] as const) {
-    if (!entry) continue;
-    const existing = careerSummaryRows.findIndex(([key]) => key.includes("season") && firstSeason === entry.season);
-    const historicalStats = detailedPlayerHistory.find((history) => Number(history.season) === entry.season)?.seasonStats;
-    let balls = historicalStats?.balls ?? 0;
-    let conceded = historicalStats?.runsConceded ?? 0;
-    const overs = historicalStats?.oversBowled ?? 0;
-    let bowlingBalls = Math.floor(overs) * 6 + Math.round((overs % 1) * 10);
-    const fixtures = (customFixtures ?? []).filter((fixture) => fixture.played && fixture.date && Number(fixture.date.slice(0, 4)) === entry.season);
-    const logs = careerSeasonArchives.find((archive) => archive.season === entry.season)?.playerMatchLogs?.[detailedPlayer.id];
-    if (fixtures.length) {
-      balls = 0;
-      conceded = 0;
-      bowlingBalls = 0;
-      for (const fixture of fixtures) {
-        const innings = fixture.simulation?.innings ?? (fixture.scorecard ? [fixture.scorecard.inningsA, fixture.scorecard.inningsB] : []);
-        for (const inningsRow of innings) {
-          for (const batting of inningsRow.batting) if (batting.id === detailedPlayer.id) balls += batting.balls ?? 0;
-          for (const bowling of inningsRow.bowling) if (bowling.id === detailedPlayer.id) {
-            conceded += bowling.runsConceded ?? 0;
-            bowlingBalls += Math.floor(bowling.overs ?? 0) * 6 + Math.round(((bowling.overs ?? 0) % 1) * 10);
+  const buildCareerSummaryRows = () => {
+    const seasonSummary = summarizeCareerSeasons(detailedPlayer, Array.from(teamHistoryIplStats, ([season, stats]) => ({ season: Number(season), ...stats })));
+    const recordedFirstSeason = [...detailedPlayerHistory]
+      .filter((entry) => entry.teamId && entry.teamId !== "UNSOLD" && Number(entry.season) <= currentSeason)
+      .map((entry) => Number(entry.season)).sort((a, b) => a - b)[0];
+    const debutSeason = seasonSummary.played[0]?.season;
+    const firstSeason = recordedFirstSeason ?? debutSeason;
+    const debutDates = (customFixtures ?? []).filter((fixture) => fixture.played && fixture.date
+      && Number(fixture.date.slice(0, 4)) === firstSeason
+      && (Object.values(fixture.simulation?.lineups ?? {}).some((lineup) => lineup.startingXI?.includes(detailedPlayer.id) || lineup.finalXI?.includes(detailedPlayer.id))
+        || (fixture.simulation?.innings ?? []).some((innings) => innings.batting.some((entry) => entry.id === detailedPlayer.id) || innings.bowling.some((entry) => entry.id === detailedPlayer.id))))
+      .map((fixture) => fixture.date!).sort();
+    const careerSummaryRows: Array<[string, string]> = [["Age", String(detailedPlayer.age)]];
+    if (firstSeason) careerSummaryRows.push([debutSeason === firstSeason ? "IPL debut season" : "First recorded IPL season", String(firstSeason) + (debutDates[0] ? ` · ${formatDisplayDate(debutDates[0])}` : "")]);
+    for (const [label, entry] of [["Best season", seasonSummary.best], ["Weakest season", seasonSummary.worst]] as const) {
+      if (!entry) continue;
+      const existing = careerSummaryRows.findIndex(([key]) => key.includes("season") && firstSeason === entry.season);
+      const historicalStats = detailedPlayerHistory.find((history) => Number(history.season) === entry.season)?.seasonStats;
+      let balls = historicalStats?.balls ?? 0;
+      let conceded = historicalStats?.runsConceded ?? 0;
+      const overs = historicalStats?.oversBowled ?? 0;
+      let bowlingBalls = Math.floor(overs) * 6 + Math.round((overs % 1) * 10);
+      const fixtures = (customFixtures ?? []).filter((fixture) => fixture.played && fixture.date && Number(fixture.date.slice(0, 4)) === entry.season);
+      const logs = careerSeasonArchives.find((archive) => archive.season === entry.season)?.playerMatchLogs?.[detailedPlayer.id];
+      if (fixtures.length) {
+        balls = 0;
+        conceded = 0;
+        bowlingBalls = 0;
+        for (const fixture of fixtures) {
+          const innings = fixture.simulation?.innings ?? (fixture.scorecard ? [fixture.scorecard.inningsA, fixture.scorecard.inningsB] : []);
+          for (const inningsRow of innings) {
+            for (const batting of inningsRow.batting) if (batting.id === detailedPlayer.id) balls += batting.balls ?? 0;
+            for (const bowling of inningsRow.bowling) if (bowling.id === detailedPlayer.id) {
+              conceded += bowling.runsConceded ?? 0;
+              bowlingBalls += Math.floor(bowling.overs ?? 0) * 6 + Math.round(((bowling.overs ?? 0) % 1) * 10);
+            }
+          }
+        }
+      } else if (logs?.length) {
+        balls = 0;
+        conceded = 0;
+        bowlingBalls = 0;
+        for (const logValue of logs) {
+          if (!logValue || typeof logValue !== "object") continue;
+          const log = logValue as { batting?: string; bowling?: string };
+          balls += Number(log.batting?.match(/\((\d+)\)/)?.[1] ?? 0);
+          const bowling = log.bowling?.match(/^(\d+)\/(\d+)\s*\((\d+)(?:\.(\d))?\)/);
+          if (bowling) {
+            conceded += Number(bowling[2]);
+            bowlingBalls += Number(bowling[3]) * 6 + Number(bowling[4] ?? 0);
           }
         }
       }
-    } else if (logs?.length) {
-      balls = 0;
-      conceded = 0;
-      bowlingBalls = 0;
-      for (const logValue of logs) {
-        if (!logValue || typeof logValue !== "object") continue;
-        const log = logValue as { batting?: string; bowling?: string };
-        balls += Number(log.batting?.match(/\((\d+)\)/)?.[1] ?? 0);
-        const bowling = log.bowling?.match(/^(\d+)\/(\d+)\s*\((\d+)(?:\.(\d))?\)/);
-        if (bowling) {
-          conceded += Number(bowling[2]);
-          bowlingBalls += Number(bowling[3]) * 6 + Number(bowling[4] ?? 0);
-        }
-      }
+      const strikeRate = balls > 0 ? (entry.runs * 100 / balls).toFixed(1) : "—";
+      const economy = bowlingBalls > 0 ? (conceded * 6 / bowlingBalls).toFixed(2) : "—";
+      const stats = `${entry.matches}M · ${entry.runs.toLocaleString()} runs @ ${strikeRate} · ${entry.wickets} wickets @ ${economy}`;
+      if (existing >= 0) careerSummaryRows[existing] = [careerSummaryRows[existing][0] + ` / ${label.toLowerCase()}`, `${entry.season} · ${stats}`];
+      else careerSummaryRows.push([label, `${entry.season} · ${stats}`]);
     }
-    const strikeRate = balls > 0 ? (entry.runs * 100 / balls).toFixed(1) : "—";
-    const economy = bowlingBalls > 0 ? (conceded * 6 / bowlingBalls).toFixed(2) : "—";
-    const stats = `${entry.matches}M · ${entry.runs.toLocaleString()} runs @ ${strikeRate} · ${entry.wickets} wickets @ ${economy}`;
-    if (existing >= 0) careerSummaryRows[existing] = [careerSummaryRows[existing][0] + ` / ${label.toLowerCase()}`, `${entry.season} · ${stats}`];
-    else careerSummaryRows.push([label, `${entry.season} · ${stats}`]);
-  }
+    return careerSummaryRows;
+  };
 
   const iplContractsBySeason = new Map<string, number>();
   detailedPlayerHistory.forEach((entry) => {
@@ -1407,7 +1410,7 @@ export function PlayerProfileModal({
                       <p className="shrink-0 py-1.5 font-barlow-condensed text-[22px] font-bold leading-tight text-accent">{careerStage ?? "Stage Untracked"}</p>
                       <div className="min-h-0 flex-1 overflow-y-auto border-t border-border pt-1">
                         <dl className="space-y-1">
-                          {careerSummaryRows.map(([label, value]) => <div key={label} data-expanded-width className="flex items-baseline justify-between gap-x-3 border-b border-border/50 py-0.5">
+                          {buildCareerSummaryRows().map(([label, value]) => <div key={label} data-expanded-width className="flex items-baseline justify-between gap-x-3 border-b border-border/50 py-0.5">
                             <dt className="whitespace-nowrap font-space-mono text-[9px] uppercase text-text-secondary">{label}</dt>
                             <dd className="whitespace-nowrap font-space-mono text-[10px] font-bold text-text-primary">{value}</dd>
                           </div>)}

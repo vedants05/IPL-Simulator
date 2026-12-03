@@ -25,7 +25,7 @@ import {
   TradeOffer,
   TradeRecord,
 } from "@/lib/types";
-import { calculateBasePrice, fetchPlayersFromSupabase } from "@/lib/supabase/fetchPlayers";
+import { calculateBasePrice, fetchPlayersFromSupabase, fetchRosterUpdate } from "@/lib/supabase/fetchPlayers";
 import { buildOpeningTradeRecords } from "@/lib/data/openingTrades";
 import { recoverHistoricalTrades } from "@/lib/logic/playerHistory";
 import { OPENING_RETENTIONS } from "@/lib/data/openingRetentionLists";
@@ -429,7 +429,9 @@ function archivedFixtureSeason(archive: { fixtures: unknown[] }): number | null 
 
 interface GameActions {
   initNewGame: (userTeamId: string) => Promise<void>;
-  refreshPlayersFromSupabase: () => Promise<void>;
+  rosterRevision?: { saveId: string; etag: string };
+  playerMigrationVersion?: number;
+  refreshPlayersFromSupabase: (background?: boolean) => Promise<void>;
   refreshFloaterEligibility: () => Promise<void>;
   retainPlayer: (playerId: string) => void;
   releaseRetention: (playerId: string) => void;
@@ -669,15 +671,8 @@ async function fetchStartingStaffDirectory(): Promise<{
   members: StaffDirectoryMember[];
   assignments: StaffStartingAssignment[];
 }> {
-  const response = await fetch("/api/staff", { cache: "no-store" });
-  if (!response.ok) throw new Error("The staff directory did not load. No game state was created.");
-  const result = await response.json() as {
-    members?: StaffDirectoryMember[];
-    assignments?: StaffStartingAssignment[];
-    error?: string;
-  };
-  if (!result.members?.length) throw new Error(result.error || "The staff directory is empty.");
-  return { members: result.members, assignments: result.assignments ?? [] };
+  const result = await loadStaffDirectory();
+  return { members: result.members as unknown as StaffDirectoryMember[], assignments: result.assignments as StaffStartingAssignment[] };
 }
 
 // Fields refreshPlayersFromSupabase already keeps from the save and which career
@@ -1203,16 +1198,21 @@ function removeResolvedAuctionTargets<T>(
 
 const MAX_PERSISTED_AUTOMATIC_BIDS = 24;
 
+const compactAuctions = new WeakMap<NonNullable<GameState["auction"]>, NonNullable<GameState["auction"]>>();
 function compactAuctionBidHistory(auction: GameState["auction"]): GameState["auction"] {
   if (!auction) return null;
-  return {
-    ...auction,
-    biddingHistory: auction.biddingHistory.slice(0, MAX_PERSISTED_AUTOMATIC_BIDS),
-    saleHistory: auction.saleHistory.map((sale) => ({
-      ...sale,
-      bids: sale.bids.slice(0, MAX_PERSISTED_AUTOMATIC_BIDS),
-    })),
-  };
+  const cached = compactAuctions.get(auction);
+  if (cached) return cached;
+  const result = auction.biddingHistory.length <= MAX_PERSISTED_AUTOMATIC_BIDS && auction.saleHistory.every(sale => sale.bids.length <= MAX_PERSISTED_AUTOMATIC_BIDS)
+    ? auction : {
+      ...auction,
+      biddingHistory: auction.biddingHistory.slice(0, MAX_PERSISTED_AUTOMATIC_BIDS),
+      saleHistory: auction.saleHistory.map(sale => sale.bids.length <= MAX_PERSISTED_AUTOMATIC_BIDS ? sale : {
+        ...sale, bids: sale.bids.slice(0, MAX_PERSISTED_AUTOMATIC_BIDS),
+      }),
+    };
+  compactAuctions.set(auction, result);
+  return result;
 }
 
 function compactCompletedAuctionForRollover(auction: GameState["auction"]): GameState["auction"] {
@@ -1722,6 +1722,7 @@ export const useGameStore = create<Store>()(
         }
         set({
           saveId: newSaveId,
+          playerMigrationVersion: undefined,
           saveCreatedAt: new Date().toISOString(),
           editorUsed: false,
           editorFirstUsedAt: null,
@@ -1835,8 +1836,14 @@ export const useGameStore = create<Store>()(
         })) }));
       },
 
-      refreshPlayersFromSupabase: async () => {
-        const fetchedPlayers = await fetchPlayersFromSupabase(true);
+      refreshPlayersFromSupabase: async (background = false) => {
+        const { saveId, rosterRevision } = get();
+        const known = background && rosterRevision?.saveId === saveId ? rosterRevision?.etag : undefined;
+        const update = background && typeof window !== "undefined"
+          ? await fetchRosterUpdate(known)
+          : { players: await fetchPlayersFromSupabase(true), etag: undefined };
+        if (!update || get().saveId !== saveId) return;
+        const fetchedPlayers = update.players;
         if (fetchedPlayers.length === 0) {
           throw new Error("The player contract roster could not be loaded.");
         }
@@ -2036,6 +2043,8 @@ export const useGameStore = create<Store>()(
           state.auctionMarketProfile ?? createAuctionMarketProfile(Object.values(refreshedPlayers)),
         ));
         set({
+          rosterRevision: update.etag ? { saveId, etag: update.etag } : undefined,
+          playerMigrationVersion: undefined,
           players: refreshedMarketPlayers,
           retiredPlayerSnapshots: refreshedRetiredSnapshots,
           teams: Object.fromEntries(Object.entries(state.teams).map(([teamId, team]) => [teamId, {
@@ -6371,6 +6380,7 @@ export const useGameStore = create<Store>()(
       resetGame: () => {
         set({
           saveId: "",
+          playerMigrationVersion: undefined,
           saveCreatedAt: "",
           editorUsed: false,
           editorFirstUsedAt: null,
@@ -6452,10 +6462,13 @@ export const useGameStore = create<Store>()(
     },
     {
       name: "ipl-simulator-save-v5",
+      skipHydration: true,
       storage: gameStatePersistStorage,
       partialize: (state) => ({
         saveId: state.saveId,
         saveCreatedAt: state.saveCreatedAt,
+        rosterRevision: state.rosterRevision,
+        playerMigrationVersion: state.playerMigrationVersion,
         editorUsed: state.editorUsed,
         editorFirstUsedAt: state.editorFirstUsedAt,
         fixtureSeed: state.fixtureSeed,
@@ -6553,7 +6566,9 @@ export const useGameStore = create<Store>()(
               },
             ]))
           : current.teams;
-        const migratedPlayers = initializeCareerPlayers(
+        // New or refreshed rosters take the full compatibility pass once.
+        const migratedPlayers = p.playerMigrationVersion === 1 && p.players
+          ? { ...p.players } : initializeCareerPlayers(
           p.players ? { ...p.players } : current.players,
           migratedCurrentSeason - 1,
         );
@@ -6779,6 +6794,7 @@ export const useGameStore = create<Store>()(
           ...current,
           ...p,
           ...normalizeEditorUsage(p),
+          playerMigrationVersion: 1,
           currentSeason: migratedCurrentSeason,
           fixtureSeed: migratedFixtureSeed,
           auction: cycleAuction ?? null,
@@ -7660,6 +7676,15 @@ function ensureMinimumSquadSizes(
 }
 
 export { hammerFall, advanceToNextLot, scheduleAIBids, ensureMinimumSquadSizes };
+let startupHydration: Promise<void> | undefined;
+export function ensureCareerHydrated(): Promise<void> {
+  if (useGameStore.persist.hasHydrated()) return Promise.resolve();
+  if (!startupHydration) {
+    startupHydration = Promise.resolve(useGameStore.persist.rehydrate()).finally(() => { startupHydration = undefined; });
+  }
+  return startupHydration;
+}
+if (typeof window !== "undefined") void ensureCareerHydrated().catch(() => {});
 export type { }; // keep module boundary
 
 if (typeof globalThis !== "undefined") {

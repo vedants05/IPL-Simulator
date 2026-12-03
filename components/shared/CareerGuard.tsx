@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useGameStore } from "@/lib/store/gameStore";
+import { ensureCareerHydrated, useGameStore } from "@/lib/store/gameStore";
 
 /** Mount career screens and their background effects only after a valid save loads. */
 export default function CareerGuard({ children }: { children: ReactNode }) {
@@ -21,7 +21,7 @@ export default function CareerGuard({ children }: { children: ReactNode }) {
     const unsubscribe = useGameStore.persist.onFinishHydration(finish);
     if (useGameStore.persist.hasHydrated()) finish();
     else {
-      void Promise.resolve(useGameStore.persist.rehydrate()).then(() => {
+      void ensureCareerHydrated().then(() => {
         if (!active) return;
         if (useGameStore.persist.hasHydrated()) finish();
         else setLoadFailed(true);
