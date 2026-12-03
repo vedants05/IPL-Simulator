@@ -50,7 +50,9 @@ console.log("Game-state persistence performance verification passed", {
 
 const circular: { self?: unknown } = {};
 circular.self = circular;
-await assert.rejects(gameStatePersistStorage.setItem("retry-save", { state: circular }), TypeError);
+await assert.rejects(async () => {
+  await gameStatePersistStorage.setItem("retry-save", { state: circular });
+}, TypeError);
 await gameStatePersistStorage.setItem("retry-save", { state: "recovered" });
 assert.deepEqual(await gameStatePersistStorage.getItem("retry-save"), { state: "recovered" });
 }

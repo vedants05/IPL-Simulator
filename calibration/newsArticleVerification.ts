@@ -131,7 +131,8 @@ import { buildRetirementFeature } from "../lib/logic/retirementNewsFeature";
 import type { Player } from "../lib/types";
 
 const retirementFixture = { season: 2030, seasons: 16, teams: {}, archives: [] };
-const kohli = { name: "Virat Kohli", role: "Batsman", iplStats: { matches: 250, runs: 8000 }, iplHistory: [] } as Player;
+// The retirement feature only reads career fields from this fixture.
+const kohli = { name: "Virat Kohli", role: "Batsman", iplStats: { matches: 250, runs: 8000 }, iplHistory: [] } as unknown as Player;
 const pandey = { ...kohli, name: "Manish Pandey" };
 const rohit = { ...kohli, name: "Rohit Sharma", iplTitleSeasons: [2027, 2028, 2029], iplRunnerUpSeasons: [] };
 const rohitFeature = buildRetirementFeature({ ...retirementFixture, player: rohit,
