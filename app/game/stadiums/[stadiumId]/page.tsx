@@ -14,6 +14,7 @@ import PitchSurfaceVisual from "@/components/club/PitchSurfaceVisual";
 import { HOME_STADIUMS, type CuratorPitch } from "@/lib/data/pitchCurator";
 import { buildCatalogueCuratorPitch, getCatalogueStadiumMetadata, getCatalogueTeamTheme } from "@/lib/data/catalogueStadiumMetadata";
 import { INTERNATIONAL_TEAMS } from "@/lib/logic/international";
+import { NationalTeamFlag } from "@/components/shared/NationalTeamFlag";
 import { SMAT_TEAMS } from "@/lib/logic/smat";
 import { internationalMatchVenues } from "@/lib/data/internationalVenues";
 import { smatMatchVenues } from "@/lib/data/smatVenues";
@@ -535,7 +536,14 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
                       <div className="flex items-center justify-between gap-2 font-space-mono text-[8px] font-bold uppercase text-text-secondary"><span>Match {match.matchNumber} · {dateLabel(match.date)} · {match.time ?? "TBC"}</span>{match.played ? <button type="button" className="shrink-0 text-accent hover:underline" onClick={() => setScorecard(match)}>{match.simulation || match.scorecard ? "Scorecard →" : "Result →"}</button> : <span className="shrink-0 rounded border border-accent/40 bg-accent/10 px-2 py-0.5 text-accent">Upcoming</span>}</div>
                       <div className="flex min-h-0 flex-1 items-center justify-between gap-2 py-1">
                         {[{ id: match.teamA, score: match.scoreA }, { id: match.teamB, score: match.scoreB }].map((side, index) => <div key={`${side.id}:${index}`} className={`flex min-w-0 flex-1 items-center gap-2 ${index ? "flex-row-reverse text-right" : ""}`}>
-                          <span className="flex size-8 shrink-0 items-center justify-center rounded-full border font-anton text-[10px]" style={{ backgroundColor: teams[side.id]?.primaryColor ?? "#34433b", color: teams[side.id]?.secondaryColor ?? "#fff", borderColor: teams[side.id]?.secondaryColor ?? "#fff" }}>{teamLabel(side.id)}</span>
+                          {(() => {
+                            const nationalTeam = match.label !== "SMAT" && !teams[side.id]
+                              ? INTERNATIONAL_TEAMS.find(team => team.id === side.id || team.name === side.id)
+                              : undefined;
+                            return nationalTeam
+                              ? <NationalTeamFlag teamId={nationalTeam.id} className="size-8 shrink-0 rounded-full border border-border object-cover" />
+                              : <span className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full border font-anton text-[10px]" style={{ backgroundColor: teams[side.id]?.primaryColor ?? "#34433b", color: teams[side.id]?.secondaryColor ?? "#fff", borderColor: teams[side.id]?.secondaryColor ?? "#fff" }}>{teams[side.id]?.shortName ?? teamLabel(side.id).slice(0, 3).toUpperCase()}</span>;
+                          })()}
                           <div className="min-w-0"><p className="truncate font-barlow text-xs font-bold">{teams[side.id]?.name ?? teamLabel(side.id)}</p>{match.played && side.score && <p className="font-anton text-lg leading-none">{side.score.runs}/{side.score.wickets}</p>}</div>
                         </div>)}
                         <span className="rounded-full border border-border/50 px-1.5 py-0.5 font-space-mono text-[8px] font-bold text-text-secondary">VS</span>
