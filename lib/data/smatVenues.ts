@@ -2,7 +2,7 @@ import { assignMatchVenue, indexMatchVenues, makeMatchVenues, sharedIplVenues } 
 
 const domesticVenues = makeMatchVenues("India", [
   ["holkar-stadium", "Holkar Stadium", "Indore, Madhya Pradesh", ["F", "B"], 66, 62],
-  ["emerald-high-school-ground", "Emerald High School Ground", "Indore, Madhya Pradesh", ["B"], 67, 64],
+  ["emerald-high-school-ground", "Emerald High School Ground", "Indore, Madhya Pradesh", ["B", "F"], 67, 64],
   ["niranjan-shah-stadium", "Niranjan Shah Stadium", "Rajkot, Gujarat", ["F", "B"], 72, 67, ["Saurashtra Cricket Association Stadium"]],
   ["aca-vdca-visakhapatnam", "Dr. Y. S. Rajasekhara Reddy ACA–VDCA Cricket Stadium", "Visakhapatnam, Andhra Pradesh", ["B", "T"], 70, 66],
   ["mca-stadium-gahunje", "Maharashtra Cricket Association Stadium", "Gahunje, Pune district, Maharashtra", ["B", "F", "S"], 73, 69],
@@ -10,21 +10,21 @@ const domesticVenues = makeMatchVenues("India", [
   ["motera-ground-b", "Narendra Modi Stadium Ground B", "Motera, Ahmedabad, Gujarat", ["B", "F"], 67, 64, ["Sardar Patel Stadium B Ground"]],
   ["gymkhana-ground-secunderabad", "Gymkhana Ground", "Secunderabad, Telangana", ["B", "F"], 67, 63, ["Gymkhana Ground, Hyderabad"]],
   ["nagaland-cricket-stadium", "Nagaland Cricket Stadium", "Sovima, Nagaland", ["B", "S"], 69, 65],
-  ["sovima-cricket-ground", "Sovima Cricket Ground", "Sovima, Nagaland", ["B"], 66, 63],
+  ["sovima-cricket-ground", "Sovima Cricket Ground", "Sovima, Nagaland", ["B", "L"], 66, 63],
   ["vca-jamtha", "Vidarbha Cricket Association Stadium", "Jamtha, Nagpur, Maharashtra", ["B", "T", "F"], 75, 70],
   ["vca-civil-lines", "VCA Ground", "Civil Lines, Nagpur, Maharashtra", ["B", "L"], 69, 65],
   ["jsca-international-stadium", "JSCA International Stadium Complex", "Ranchi, Jharkhand", ["T", "B"], 72, 69],
-  ["jsca-oval-ground", "JSCA Oval Ground", "Ranchi, Jharkhand", ["B"], 68, 64],
+  ["jsca-oval-ground", "JSCA Oval Ground", "Ranchi, Jharkhand", ["B", "T"], 68, 64],
   ["abhimanyu-cricket-academy", "Abhimanyu Cricket Academy", "Dehradun, Uttarakhand", ["S", "B"], 68, 64],
-  ["maharana-pratap-college-ground", "Maharana Pratap Sports College Ground", "Dehradun, Uttarakhand", ["B"], 67, 64],
-  ["ekana-ground-b", "Ekana Cricket Stadium Ground B", "Lucknow, Uttar Pradesh", ["B"], 68, 65],
-  ["jadavpur-second-campus", "Jadavpur University Second Campus Ground", "Salt Lake, Kolkata, West Bengal", ["B"], 66, 63],
+  ["maharana-pratap-college-ground", "Maharana Pratap Sports College Ground", "Dehradun, Uttarakhand", ["B", "S"], 67, 64],
+  ["ekana-ground-b", "Ekana Cricket Stadium Ground B", "Lucknow, Uttar Pradesh", ["B", "L"], 68, 65],
+  ["jadavpur-second-campus", "Jadavpur University Second Campus Ground", "Salt Lake, Kolkata, West Bengal", ["B", "T"], 66, 63],
   ["is-bindra-stadium", "PCA I. S. Bindra Stadium", "Mohali, Punjab", ["S", "B"], 72, 67],
   ["niranjan-shah-ground-c", "Niranjan Shah Stadium Ground C", "Rajkot, Gujarat", ["B", "F"], 68, 64, ["Saurashtra Cricket Association Stadium Ground C"]],
   ["pvg-raju-aca-complex", "Dr. P. V. G. Raju ACA Sports Complex", "Vizianagaram, Andhra Pradesh", ["B", "T"], 69, 66],
   ["sharad-pawar-academy-bkc", "Sharad Pawar Cricket Academy Ground", "Bandra Kurla Complex, Mumbai, Maharashtra", ["B", "S"], 66, 63],
-  ["ksca-alur", "KSCA Cricket Ground", "Alur, Karnataka", ["B"], 68, 64],
-  ["daly-college-ground", "Daly College Ground", "Indore, Madhya Pradesh", ["F"], 66, 62],
+  ["ksca-alur", "KSCA Cricket Ground", "Alur, Karnataka", ["B", "P"], 68, 64],
+  ["daly-college-ground", "Daly College Ground", "Indore, Madhya Pradesh", ["F", "B"], 66, 62],
 ]);
 
 export const smatMatchVenues = indexMatchVenues([...domesticVenues, ...sharedIplVenues]);

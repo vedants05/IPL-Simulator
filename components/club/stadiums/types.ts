@@ -10,6 +10,7 @@ export interface ViewerModule {
   constructionYear?: number;
   hospitalityBoxes?: number;
   empty?: boolean;
+  grassBank?: boolean;
 }
 export interface ViewerProject {
   startedOn?: string;

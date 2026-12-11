@@ -32,6 +32,15 @@ export function createEdenPlan(modules:readonly ViewerModule[]) {
   return {
     scale,
     section:(index:number) => path([...edge(index,0),...edge(index,1).reverse()],true),
+    band:(index:number,innerFraction:number,outerFraction:number) => path([...edge(index,innerFraction),...edge(index,outerFraction).reverse()],true),
+    arcAt:(index:number,fraction:number) => path(edge(index,fraction)),
+    rib:(index:number,u:number,innerFraction:number,outerFraction:number) => {
+      const a=edge(index,innerFraction),b=edge(index,outerFraction);
+      if(!a.length||!b.length) return '';
+      const i=Math.min(a.length-1,Math.max(0,Math.round(u*(a.length-1))));
+      return path([a[i],b[i]]);
+    },
+    masts:[0.25,0.75,1.25,1.75].map(q=>{const angle=q*Math.PI,[x,y]=point(129*Math.sin(angle),129*Math.cos(angle));return {x,y,angle};}),
     detail:(index:number,radius:number) => path(edge(index,Math.max(0,Math.min(1,(radius-116)/56)))),
     connector:(_index:number) => '',
     field:ellipse(74,80), boundary:ellipse(68,74),

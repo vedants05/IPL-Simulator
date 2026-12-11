@@ -113,6 +113,7 @@ const cityData: Record<string, CityData> = {
   dubai: ["Dubai", "ae", 25.20, 55.27],
   sharjah: ["Sharjah", "ae", 25.35, 55.39],
   "grand prairie": ["Grand Prairie", "us", 32.75, -97.00],
+  irvine: ["Irvine", "us", 33.68, -117.83],
   harare: ["Harare", "zw", -17.83, 31.05],
   bridgetown: ["Bridgetown", "bb", 13.10, -59.62],
   providence: ["Providence", "gy", 6.76, -58.18],
@@ -166,4 +167,171 @@ export function geographicPoint(latitude: number, longitude: number, india: bool
     width * (wrappedLongitude - west) / (east - west),
     height * (mercator(north) - mercator(latitude)) / (mercator(north) - mercator(south)),
   ];
+}
+
+const SVG_CMD_ARITY: Record<string, number> = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
+
+interface SubpathBox {
+  raw: string;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+function parseSvgSubpaths(d: string): SubpathBox[] {
+  const chunks = d.match(/[Mm][^Mm]*/g) ?? [];
+  let cx = 0;
+  let cy = 0;
+  const results: SubpathBox[] = [];
+  for (const chunk of chunks) {
+    const tokens = chunk.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/g) ?? [];
+    let sx = cx;
+    let sy = cy;
+    let cmd = "";
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const mark = (px: number, py: number) => {
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    };
+    let i = 0;
+    const isNum = () => i < tokens.length && !/^[a-zA-Z]$/.test(tokens[i]);
+    const num = () => Number(tokens[i++]);
+    let firstMoveAbs = chunk[0] === "M";
+    let absMovePrefix = "";
+    while (i < tokens.length) {
+      if (/^[a-zA-Z]$/.test(tokens[i])) cmd = tokens[i++];
+      const upper = cmd.toUpperCase();
+      const rel = cmd !== upper;
+      if (upper === "Z") {
+        cx = sx;
+        cy = sy;
+        continue;
+      }
+      do {
+        if (upper === "M") {
+          const nx = num();
+          const ny = num();
+          cx = rel ? cx + nx : nx;
+          cy = rel ? cy + ny : ny;
+          sx = cx;
+          sy = cy;
+          mark(cx, cy);
+          if (!absMovePrefix) {
+            absMovePrefix = `M ${cx} ${cy}`;
+          }
+          cmd = rel ? "l" : "L";
+          break;
+        } else if (upper === "L" || upper === "T") {
+          const nx = num();
+          const ny = num();
+          cx = rel ? cx + nx : nx;
+          cy = rel ? cy + ny : ny;
+          mark(cx, cy);
+        } else if (upper === "H") {
+          const nx = num();
+          cx = rel ? cx + nx : nx;
+          mark(cx, cy);
+        } else if (upper === "V") {
+          const ny = num();
+          cy = rel ? cy + ny : ny;
+          mark(cx, cy);
+        } else if (upper === "C") {
+          const x1 = num(), y1 = num(), x2 = num(), y2 = num(), nx = num(), ny = num();
+          mark(rel ? cx + x1 : x1, rel ? cy + y1 : y1);
+          mark(rel ? cx + x2 : x2, rel ? cy + y2 : y2);
+          cx = rel ? cx + nx : nx;
+          cy = rel ? cy + ny : ny;
+          mark(cx, cy);
+        } else if (upper === "S" || upper === "Q") {
+          const x1 = num(), y1 = num(), nx = num(), ny = num();
+          mark(rel ? cx + x1 : x1, rel ? cy + y1 : y1);
+          cx = rel ? cx + nx : nx;
+          cy = rel ? cy + ny : ny;
+          mark(cx, cy);
+        } else if (upper === "A") {
+          num(); num(); num(); num(); num();
+          const nx = num(), ny = num();
+          cx = rel ? cx + nx : nx;
+          cy = rel ? cy + ny : ny;
+          mark(cx, cy);
+        }
+      } while (SVG_CMD_ARITY[cmd.toUpperCase()] > 0 && isNum());
+    }
+    const normalizedRaw = firstMoveAbs
+      ? chunk
+      : chunk.replace(
+          /^m\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?[\s,]+[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?\s*/,
+          (_, offset, str) => {
+            const tail = str.slice(offset + _.length);
+            return /^[-+.\d]/.test(tail) ? `${absMovePrefix} l ` : `${absMovePrefix} `;
+          },
+        );
+    if (Number.isFinite(minX)) {
+      results.push({ raw: normalizedRaw, minX, minY, maxX, maxY });
+    }
+  }
+  return results;
+}
+
+const countryClipBounds: Record<string, [number, number, number, number]> = {
+  // Exclude remote sub-Antarctic / non-contiguous islands so the country fills the badge cleanly.
+  au: [788, 488, 916, 602],
+  za: [518, 522, 572, 572],
+  nz: [938, 562, 980, 616],
+  us: [122, 300, 292, 396],
+};
+
+const countryMapCache = new Map<string, { path: string; bounds: Bounds }>();
+
+export function isolatedCountryMap(countryId?: string, point?: Point): { path: string; viewBox: string; span: number } | undefined {
+  const shape = countryId ? worldShapes.find(entry => entry.id === countryId) : undefined;
+  if (!shape) return undefined;
+  let cached = countryMapCache.get(shape.id);
+  if (!cached) {
+    const subs = parseSvgSubpaths(shape.path);
+    const clip = countryClipBounds[shape.id];
+    const kept = clip
+      ? subs.filter(b => b.maxX >= clip[0] && b.minX <= clip[2] && b.maxY >= clip[1] && b.minY <= clip[3])
+      : subs;
+    const active = kept.length ? kept : subs;
+    const box = active.reduce(
+      (acc, b) => ({
+        minX: Math.min(acc.minX, b.minX),
+        minY: Math.min(acc.minY, b.minY),
+        maxX: Math.max(acc.maxX, b.maxX),
+        maxY: Math.max(acc.maxY, b.maxY),
+      }),
+      { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity },
+    );
+    cached = {
+      path: active.map(b => b.raw).join(" "),
+      bounds: [box.minX, box.minY, Math.max(0.4, box.maxX - box.minX), Math.max(0.4, box.maxY - box.minY)],
+    };
+    countryMapCache.set(shape.id, cached);
+  }
+  let [minX, minY, width, height] = cached.bounds;
+  let maxX = minX + width;
+  let maxY = minY + height;
+  if (point) {
+    minX = Math.min(minX, point[0]);
+    minY = Math.min(minY, point[1]);
+    maxX = Math.max(maxX, point[0]);
+    maxY = Math.max(maxY, point[1]);
+  }
+  const w = maxX - minX;
+  const h = maxY - minY;
+  const span = Math.max(w, h) * 1.18;
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  return {
+    path: cached.path,
+    viewBox: `${(cx - span / 2).toFixed(3)} ${(cy - span / 2).toFixed(3)} ${span.toFixed(3)} ${span.toFixed(3)}`,
+    span,
+  };
 }

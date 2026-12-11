@@ -40,9 +40,16 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url);
   }
   if (user && pathname === "/login" && !request.nextUrl.searchParams.has("switch")) {
+    const next = request.nextUrl.searchParams.get("next");
     const url = request.nextUrl.clone();
-    url.pathname = "/saves";
-    url.search = "";
+    if (next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/login")) {
+      const target = new URL(next, request.url);
+      url.pathname = target.pathname;
+      url.search = target.search;
+    } else {
+      url.pathname = "/saves";
+      url.search = "";
+    }
     return NextResponse.redirect(url);
   }
   return response;

@@ -49,6 +49,7 @@ export const stadiumCoordinates: Partial<Record<string, readonly [latitude: numb
   "malahide": [53.4493, -6.1612],
   "sharjah-cricket-stadium": [25.330905, 55.420952],
   "grand-prairie-stadium": [32.76823, -96.98571],
+  "great-park-stadium": [33.6719, -117.7420],
   "harare-sports-club": [-17.814041, 31.050913],
   "emerald-high-school-ground": [22.65056, 75.81667],
   "niranjan-shah-stadium": [22.362974, 70.709743],
@@ -76,4 +77,8 @@ export const stadiumCoordinates: Partial<Record<string, readonly [latitude: numb
   "jsca-oval-ground": [23.31119, 85.27565],
   "sovima-cricket-ground": [25.841888, 93.741316],
   "maharana-pratap-college-ground": [30.302062, 78.103328],
+  "dy-patil-academy-ambi": [18.7554, 73.6694],
+  "motera-ground-b": [23.0928, 72.5992],
+  "jadavpur-second-campus": [22.5608, 88.4134],
+  "niranjan-shah-ground-c": [22.3642, 70.7112],
 };

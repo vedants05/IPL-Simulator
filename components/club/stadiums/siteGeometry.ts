@@ -1,4 +1,5 @@
 import layouts from '../../../public/stadiums/maps/layouts.json';
+import { buildBlueprintBaselineGroups, getCatalogueBlueprint, type CatalogueBlueprint } from './catalogueBlueprints';
 import type { StadiumDefinition, TeamId } from './definitions';
 import type { ViewerModule } from './types';
 import { STAND_DESIGNS } from '../stadiumVisualDesigns';
@@ -19,7 +20,87 @@ const baselineGroups: Record<TeamId, readonly (readonly [number, number])[]> = {
   MI:[[18,2],[6,1]], PBKS:[[18,2],[6,1]], RCB:[[18,2],[6,1]],
   RR:[[15,2],[6,1],[3,2]], SRH:[[24,2]], LSG:[[6,2],[9,3],[3,2],[6,1]],
 };
+type RadialSite = { groundR: readonly number[]; outerR: readonly number[] };
+
+function makeCatalogueSite(
+  groundFn: (angle: number) => number,
+  slotDepths: readonly number[],
+  smoothWindow = 2,
+): RadialSite {
+  const groundR = Array.from({ length: 180 }, (_, ray) => Number(groundFn((ray / 180) * TAU).toFixed(2)));
+  const rawOuter = Array.from({ length: 180 }, (_, ray) => {
+    const angle = (ray / 180) * TAU;
+    const slot = Math.min(23, Math.max(0, Math.floor(((-angle % TAU + TAU) % TAU) / TAU * 24)));
+    return groundR[ray] + slotDepths[slot];
+  });
+  const outerR = rawOuter.map((_, ray) => {
+    let sum = 0;
+    let count = 0;
+    for (let d = -smoothWindow; d <= smoothWindow; d++) {
+      const idx = (ray + d + 180) % 180;
+      const slotA = Math.floor(((-(ray / 180 * TAU) % TAU + TAU) % TAU) / TAU * 24);
+      const slotB = Math.floor(((-(idx / 180 * TAU) % TAU + TAU) % TAU) / TAU * 24);
+      if (Math.abs(slotDepths[slotA] - slotDepths[slotB]) <= 8) {
+        sum += rawOuter[idx];
+        count++;
+      }
+    }
+    return Number((sum / Math.max(1, count)).toFixed(2));
+  });
+  return { groundR, outerR };
+}
+
+function buildSiteFromBlueprint(bp: CatalogueBlueprint): RadialSite {
+  const exp = bp.field.exponent ?? 2.05;
+  const tilt = bp.field.tilt ?? 0;
+  const wide = Math.max(54, bp.field.wide);
+  const straight = Math.max(54, bp.field.straight);
+  const slotDepths: number[] = [];
+  for (const [, count, , , depth, flag] of bp.stands) {
+    for (let i = 0; i < count; i++) {
+      if (flag === "arch" && count >= 3) {
+        const u = (i + 0.5) / count;
+        const bulge = Math.sin(u * Math.PI) * 6;
+        slotDepths.push(Number((depth - 3 + bulge).toFixed(1)));
+      } else {
+        slotDepths.push(depth);
+      }
+    }
+  }
+  while (slotDepths.length < 24) slotDepths.push(30);
+  return makeCatalogueSite(
+    (a) => {
+      const t = a - tilt;
+      return (Math.abs(Math.sin(t) / wide) ** exp + Math.abs(Math.cos(t) / straight) ** exp) ** (-1 / exp);
+    },
+    slotDepths.slice(0, 24),
+  );
+}
+
+const catalogueSiteCache: Record<string, RadialSite> = {};
+const catalogueBaselineCache: Record<string, readonly (readonly [number, number])[]> = {};
+
 export function siteLayout(teamId: TeamId) { return layouts[teamId]; }
+function definitionSite(def: StadiumDefinition): RadialSite {
+  if (def.catalogueId) {
+    if (!catalogueSiteCache[def.catalogueId]) {
+      const bp = getCatalogueBlueprint(def.catalogueId);
+      if (bp) catalogueSiteCache[def.catalogueId] = buildSiteFromBlueprint(bp);
+    }
+    if (catalogueSiteCache[def.catalogueId]) return catalogueSiteCache[def.catalogueId];
+  }
+  return layouts[def.teamId];
+}
+function definitionBaselineGroups(def: StadiumDefinition): readonly (readonly [number, number])[] {
+  if (def.catalogueId) {
+    if (!catalogueBaselineCache[def.catalogueId]) {
+      const bp = getCatalogueBlueprint(def.catalogueId);
+      if (bp) catalogueBaselineCache[def.catalogueId] = buildBlueprintBaselineGroups(bp);
+    }
+    if (catalogueBaselineCache[def.catalogueId]) return catalogueBaselineCache[def.catalogueId];
+  }
+  return baselineGroups[def.teamId];
+}
 export function venueVisualModule(def:StadiumDefinition, entry:ViewerModule):ViewerModule {
   if(entry.visualTemplateId&&STAND_DESIGNS[entry.visualTemplateId]) return {...entry,templateId:entry.visualTemplateId};
   // The legacy GT seed used the four-tier capacity template for its enormous
@@ -35,7 +116,7 @@ export function radialSample(values: readonly number[], angle: number): number {
   return values[index % values.length] * (1 - fraction) + values[(index + 1) % values.length] * fraction;
 }
 export function siteRadii(def: StadiumDefinition, angle: number) {
-  const site = siteLayout(def.teamId);
+  const site = definitionSite(def);
   return { ground: radialSample(site.groundR, angle), outer: radialSample(site.outerR, angle) };
 }
 // Clockwise slots in the old SVG start at the top. Geographic +Z is south,
@@ -47,7 +128,7 @@ export function moduleIndexAt(angle: number, count: number): number {
 export function baseTiersAt(def: StadiumDefinition, index: number, count: number): number {
   const slot = Math.floor(index / Math.max(1,count) * 24);
   let end=0;
-  for (const [size,tiers] of baselineGroups[def.teamId]) { end+=size; if(slot<end) return tiers; }
+  for (const [size,tiers] of definitionBaselineGroups(def)) { end+=size; if(slot<end) return tiers; }
   return 2;
 }
 export function templateRear(def: StadiumDefinition, tiers: number): number {
@@ -56,7 +137,7 @@ export function templateRear(def: StadiumDefinition, tiers: number): number {
 export function sectionDefinition(def: StadiumDefinition, index: number, count: number): StadiumDefinition {
   const tiers=baseTiersAt(def,index,count), slot=Math.floor(index/Math.max(1,count)*24);
   let first=0,size=1;
-  for(const [groupSize] of baselineGroups[def.teamId]) {size=groupSize;if(slot<first+size) break;first+=size;}
+  for(const [groupSize] of definitionBaselineGroups(def)) {size=groupSize;if(slot<first+size) break;first+=size;}
   // Linked original sections share row elevations. A neighbouring upgrade
   // cannot alter this permanent reference frame.
   let depth=0;
@@ -112,7 +193,7 @@ export function surfaceYaw(def: StadiumDefinition, radius: number, angle: number
   return Math.atan2(-(b[2]-a[2]),b[0]-a[0]);
 }
 export function stadiumExtent(def: StadiumDefinition, modules: readonly ViewerModule[]): number {
-  let extent=Math.max(...siteLayout(def.teamId).outerR)+15;
+  let extent=Math.max(...definitionSite(def).outerR)+15;
   const frames=sectionDefinitions(def,modules);
   modules.forEach((entry,index)=>{
     if(entry.empty) return;

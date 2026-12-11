@@ -1,4 +1,6 @@
+import { getCatalogueBlueprint } from "./catalogueBlueprints";
 import { getStadiumDefinition } from "./definitions";
+import { getCatalogueStadiumMetadata } from "@/lib/data/catalogueStadiumMetadata";
 
 export type Quality = "Basic" | "Standard" | "Modern" | "Premium" | "Elite";
 export type Roof = "None" | "Partial canopy" | "Full roof" | "Cantilever" | "Landmark roof";
@@ -30,6 +32,7 @@ export interface StadiumModule {
   fanOpinion: number;
   maxTiers: number;
   empty?: boolean;
+  grassBank?: boolean;
 }
 
 export const TEMPLATES: StandTemplate[] = [
@@ -85,7 +88,7 @@ function createEdenModules(): StadiumModule[] {
   })));
 }
 
-type VenueStand = { name: string; modules: number; templateId: string; roof: Roof; maxTiers: number; weight: number };
+type VenueStand = { name: string; modules: number; templateId: string; roof: Roof; maxTiers: number; weight: number; empty?: boolean; grassBank?: boolean };
 type TeamStadium = { name: string; ends: [string, string]; capacity: number; association: string; opened: number; stands: VenueStand[] };
 
 /**
@@ -123,15 +126,24 @@ export const TEAM_STADIUMS: Record<string, TeamStadium> = {
   ] },
 };
 
-export function createTeamModules(teamId: string): StadiumModule[] {
-  teamId=getStadiumDefinition(teamId).teamId;
-  if (teamId.toUpperCase() === "KKR") return createEdenModules();
-  const stadium = TEAM_STADIUMS[teamId.toUpperCase()] ?? TEAM_STADIUMS.CSK;
-  const unitWeight = stadium.stands.reduce((sum, stand) => sum + stand.modules * stand.weight, 0);
+function buildModulesFromStadium(stadium: TeamStadium): StadiumModule[] {
+  const unitWeight = stadium.stands.reduce((sum, stand) => sum + (stand.empty ? 0 : stand.modules * stand.weight), 0);
+  const nonEmptyIndices: Array<[number, number]> = [];
+  stadium.stands.forEach((stand, g) => {
+    if (!stand.empty) for (let m = 0; m < stand.modules; m++) nonEmptyIndices.push([g, m]);
+  });
+  const lastNonEmpty = nonEmptyIndices[nonEmptyIndices.length - 1];
   let allocated = 0;
   let id = 0;
-  const modules = stadium.stands.flatMap((stand, groupIndex) => Array.from({ length: stand.modules }, (_, moduleIndex) => {
-    const isLast = groupIndex === stadium.stands.length - 1 && moduleIndex === stand.modules - 1;
+  return stadium.stands.flatMap((stand, groupIndex) => Array.from({ length: stand.modules }, (_, moduleIndex) => {
+    if (stand.empty) {
+      return {
+        id: id++, standName: stand.name, templateId: stand.templateId, quality: "Modern" as Quality, roof: "None" as Roof,
+        capacity: 0, baseCapacity: 0, constructionYear: stadium.opened, lastRefurbishedYear: stadium.opened,
+        condition: 90, fanOpinion: 75, maxTiers: 1, empty: true,
+      };
+    }
+    const isLast = lastNonEmpty && lastNonEmpty[0] === groupIndex && lastNonEmpty[1] === moduleIndex;
     const capacity = isLast ? stadium.capacity - allocated : Math.round(stadium.capacity * stand.weight / unitWeight);
     allocated += capacity;
     return {
@@ -139,7 +151,42 @@ export function createTeamModules(teamId: string): StadiumModule[] {
       capacity, baseCapacity: Math.round(capacity / template(stand.templateId).capacityMultiplier), constructionYear: stadium.opened,
       lastRefurbishedYear: stadium.opened < 2000 ? 2011 : stadium.opened, condition: stadium.opened < 2000 ? 74 : 88,
       fanOpinion: 70 + Math.min(18, Math.round(stand.weight * 8)), maxTiers: stand.maxTiers, empty: false,
+      grassBank: stand.grassBank,
     };
   }));
-  return modules;
+}
+
+export function createTeamModules(teamId: string): StadiumModule[] {
+  const upper = teamId.toUpperCase();
+  if (!(upper in TEAM_STADIUMS) && upper !== "KKR" && upper !== "PBK") {
+    const bp = getCatalogueBlueprint(teamId);
+    if (bp) {
+      const meta = getCatalogueStadiumMetadata(teamId);
+      const catalogueStadium: TeamStadium = {
+        name: bp.name,
+        ends: ["Pavilion End", "Far End"],
+        capacity: meta.capacity,
+        association: bp.name,
+        opened: meta.opened,
+        stands: bp.stands.map(([name, modules, templateId, roof, depth, flag]) => {
+          const tpl = template(templateId);
+          return {
+            name,
+            modules,
+            templateId,
+            roof: roof as Roof,
+            maxTiers: tpl.tiers,
+            weight: flag === "empty" ? 0 : Number(((depth / 34) * tpl.capacityMultiplier).toFixed(2)),
+            empty: flag === "empty",
+            grassBank: flag === "grass",
+          };
+        }),
+      };
+      return buildModulesFromStadium(catalogueStadium);
+    }
+  }
+  teamId=getStadiumDefinition(teamId).teamId;
+  if (teamId.toUpperCase() === "KKR") return createEdenModules();
+  const stadium = TEAM_STADIUMS[teamId.toUpperCase()] ?? TEAM_STADIUMS.CSK;
+  return buildModulesFromStadium(stadium);
 }

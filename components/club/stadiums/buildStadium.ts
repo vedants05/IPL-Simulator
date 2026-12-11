@@ -681,7 +681,7 @@ export function buildStadium(def: StadiumDefinition, savedModules: readonly View
       ctx.fillStyle=def.fascia; ctx.fillRect(0,0,1536,138);
       ctx.fillStyle='#f4eed8'; ctx.font='bold 60px sans-serif'; ctx.textAlign='center';
       ctx.fillText('WELCOME TO OUR HOME',768,94);
-      ctx.font='bold 160px sans-serif'; ctx.fillText(def.teamId,768,380);
+      ctx.font='bold 160px sans-serif'; ctx.fillText(def.scoreboardCode ?? def.teamId,768,380);
       ctx.font='bold 65px sans-serif'; ctx.fillText(def.name.toUpperCase(),768,510,1410);
       ctx.fillStyle=def.seats[0]; ctx.fillRect(115,584,1306,7);
       ctx.fillStyle='#e5edf3'; ctx.font='38px sans-serif'; ctx.fillText('STADIUM VIEWER',768,710);

@@ -119,6 +119,7 @@ export default function NavBar() {
   const [continuedToSeason, setContinuedToSeason] = useState<boolean | null>(null);
   const isAuctionPage = pathname.startsWith("/game/auction");
   const isPlayerProfilePage = pathname.startsWith("/game/players/") || pathname.startsWith("/game/staff/");
+  const isDirectoryPage = isPlayerProfilePage || pathname.startsWith("/game/world-search") || pathname.startsWith("/game/stadiums/");
   const playerProfileTab = isPlayerProfilePage ? getPlayerProfileTab(searchParams.get("returnTo")) : null;
   const isTradeHubPage = pathname === "/game/overview"
     && activeTabFromUrl === "league"
@@ -146,9 +147,9 @@ export default function NavBar() {
   }, [userTeamId, saveId, pathname]);
 
   useEffect(() => {
-    if (continuedToSeason === null || seasonPagesUnlocked || isAuctionPage || isPlayerProfilePage) return;
+    if (continuedToSeason === null || seasonPagesUnlocked || isAuctionPage || isDirectoryPage) return;
     router.replace("/game/auction");
-  }, [continuedToSeason, isAuctionPage, isPlayerProfilePage, router, seasonPagesUnlocked]);
+  }, [continuedToSeason, isAuctionPage, isDirectoryPage, router, seasonPagesUnlocked]);
 
   useEffect(() => {
     if (!seasonPagesUnlocked || !teamProfilePrefetchKey) return;

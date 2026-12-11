@@ -7,21 +7,25 @@ import IndiaMap from "@svg-maps/india";
 import { useSearchParams } from "next/navigation";
 import { Activity, ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, MapPin, Target, Trophy } from "lucide-react";
 import { readStadiumProfileLayout, type StadiumProfileLayout } from "@/components/club/stadiums/profileLayout";
+import { hasStadiumPlanDefinition } from "@/components/club/stadiums/definitions";
 import StadiumProfileLoading from "@/components/team/StadiumProfileLoading";
 import StadiumPlan from "@/components/team/StadiumPlan";
 import PitchSurfaceVisual from "@/components/club/PitchSurfaceVisual";
 import { HOME_STADIUMS, type CuratorPitch } from "@/lib/data/pitchCurator";
+import { buildCatalogueCuratorPitch, getCatalogueStadiumMetadata, getCatalogueTeamTheme } from "@/lib/data/catalogueStadiumMetadata";
+import { INTERNATIONAL_TEAMS } from "@/lib/logic/international";
+import { SMAT_TEAMS } from "@/lib/logic/smat";
 import { internationalMatchVenues } from "@/lib/data/internationalVenues";
 import { smatMatchVenues } from "@/lib/data/smatVenues";
 import { useCatalogueStadiumFixtures } from "@/components/team/useCatalogueStadiumFixtures";
 import { stadiumHomeTeams } from "@/lib/data/stadiumHomeTeams";
 import { stadiumCoordinates } from "@/lib/data/stadiumCoordinates";
-import { cityPlace, countryPlace, geographicPoint, worldShapes, worldView } from "@/components/world-search/geography";
+import { cityPlace, countryPlace, geographicPoint, isolatedCountryMap, worldShapes, worldView } from "@/components/world-search/geography";
 import { HISTORICAL_LEAGUE_HISTORY } from "@/lib/data/leagueHistory";
 import { readCareerSnapshot, parseCareerSnapshot } from "@/lib/logic/careerSnapshotStorage";
 import { formatLongDisplayDate } from "@/lib/logic/displayDate";
 import { PLAYOFF_TBD_TEAM_ID } from "@/lib/logic/leagueSchedule";
-import { buildPitchMatchStats } from "@/lib/logic/pitchMatchStats";
+import { buildPitchMatchStats, buildVenuePitchMatchStats } from "@/lib/logic/pitchMatchStats";
 import { collectStadiumFixtures, stadiumConditionsStats, stadiumRecentFirstInnings, stadiumRecords, stadiumWinTotals, type StadiumFixture } from "@/lib/logic/stadiumProfile";
 import { resolveScheduledStadium } from "@/lib/logic/stadiumLinks";
 import { getCachedTeamProfileCareer } from "@/lib/logic/teamProfileCareerCache";
@@ -157,8 +161,11 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
       }).catch(error => console.error("Unable to load stadium innings details:", error));
     return () => { cancelled = true; };
   }, [teamId, userTeamId, season, fixtureSeed, phaseIds, phaseKey]);
-  const pitchStats = useMemo(() => tab === "pitches" && iplStadium
-    ? buildPitchMatchStats(fixtures, iplStadium.id, players, archives, season) : undefined, [tab, iplStadium, fixtures, players, archives, season]);
+  const pitchStats = useMemo(() => tab === "pitches"
+    ? (iplStadium
+      ? buildPitchMatchStats(fixtures, iplStadium.id, players, archives, season)
+      : buildVenuePitchMatchStats(completed, stadiumId, players))
+    : undefined, [tab, iplStadium, fixtures, players, archives, season, completed, stadiumId]);
   const recordMatches = useMemo(() => recordsYear && tab === "records"
     ? completed.filter(match => match.season === recordsYear) : completed, [completed, recordsYear, tab]);
   const records = useMemo(() => tab === "records"
@@ -174,21 +181,19 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
   if (!stadium) return <div className="p-6"><p>Stadium unavailable.</p><Link href={back} className="underline">Back to game</Link></div>;
   if (teamId && userTeamId && loaded?.key !== key) return <StadiumProfileLoading />;
 
+  const planId = teamId ?? (hasStadiumPlanDefinition(stadium.id) ? stadium.id : undefined);
   const host = teamId ? teams[teamId] : undefined;
   const homeTeams = stadiumHomeTeams(stadiumId);
   const boundaries = dimensions ?? iplStadium?.defaultBoundaryDimensions ?? {
     straightMetres: catalogueVenue!.straightMetres, wideMetres: catalogueVenue!.wideMetres,
   };
   const layout = loaded?.layout;
-  const capacity = layout?.modules.reduce((total, module) => total + (module.empty ? 0 : module.capacity), 0) ?? iplStadium?.capacity;
+  const catalogueMeta = !iplStadium ? getCatalogueStadiumMetadata(stadium.id) : undefined;
+  const capacity = layout?.modules.reduce((total, module) => total + (module.empty ? 0 : module.capacity), 0) ?? iplStadium?.capacity ?? catalogueMeta?.capacity;
+  const opened = iplStadium?.opened ?? catalogueMeta?.opened;
+  const outfield = iplStadium?.outfield ?? catalogueMeta?.outfield;
   const pitches: CuratorPitch[] = iplStadium ? [...iplStadium.pitches, ...(customPitches ?? [])] :
-    (catalogueVenue?.pitches ?? []).map(pitch => ({
-      id: pitch.id, name: pitch.label, type: "Match surface",
-      characteristics: [pitch.label],
-      expectedFirstInningsScore: { min: 0, max: 0 },
-      favours: [...(pitch.profile.pace > 0 ? ["pace-bowlers" as const] : []), ...(pitch.profile.spin > 0 ? ["spin-bowlers" as const] : [])],
-      doesNotFavour: [...(pitch.profile.pace < 0 ? ["pace-bowlers" as const] : []), ...(pitch.profile.spin < 0 ? ["spin-bowlers" as const] : [])],
-    }));
+    (catalogueVenue?.pitches ?? []).map((pitch, index) => buildCatalogueCuratorPitch(pitch, catalogueVenue, index));
   const availablePitches = pitchProject?.kind === "destroy" ? pitches.filter(pitch => pitch.id !== pitchProject.pitchId) : pitches;
   const displayedPitchIndex = availablePitches.length ? pitchIndex % availablePitches.length : 0;
   const displayedPitch = availablePitches[displayedPitchIndex];
@@ -197,9 +202,26 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
   const mapCountry = cityPlace(stadium.location)?.countries[0] ?? countryPlace(catalogueVenue?.country)?.countries[0];
   const point = stadiumCoordinates[stadium.id];
   const mapPoint = point ? geographicPoint(...point, isIndia) : undefined;
-  const homeMatches = completed.filter(({ match }) => match.teamA === teamId || match.teamB === teamId);
-  const homeWins = homeMatches.filter(({ match }) => match.winner === teamId).length;
-  const homeLosses = homeMatches.filter(({ match }) => match.winner && match.winner !== teamId && (match.winner === match.teamA || match.winner === match.teamB)).length;
+  const countryMap = !isIndia ? isolatedCountryMap(mapCountry, mapPoint) : undefined;
+  const mapViewBox = isIndia ? "-48 -20 708 708" : (countryMap?.viewBox ?? worldView.join(" "));
+  const mapSpan = isIndia ? 708 : (countryMap?.span ?? 708);
+  const recordTeamKey = teamId ?? homeTeams.inGame[0];
+  const recordTeamName = teamId ? (host?.name ?? teamId) : (homeTeams.inGame[0] ?? homeTeams.other[0]);
+  const officialShortName = recordTeamName
+    ? (SMAT_TEAMS.find(team => team.name === recordTeamName)?.shortName
+      ?? INTERNATIONAL_TEAMS.find(team => team.name === recordTeamName)?.shortName)
+    : undefined;
+  const recordTeamBadge = teamId ?? officialShortName ?? (recordTeamName
+    ? (recordTeamName.includes(" ")
+      ? recordTeamName.split(/\s+/).map(word => word[0]).join("").slice(0, 3).toUpperCase()
+      : recordTeamName.slice(0, 3).toUpperCase())
+    : undefined);
+  const catalogueTheme = !host ? getCatalogueTeamTheme(recordTeamName, stadium.id) : undefined;
+  const primaryColor = host?.primaryColor ?? catalogueTheme?.primaryColor ?? "#345b46";
+  const secondaryColor = host?.secondaryColor ?? catalogueTheme?.secondaryColor ?? "#fff";
+  const homeMatches = recordTeamKey ? completed.filter(({ match }) => match.teamA === recordTeamKey || match.teamB === recordTeamKey) : [];
+  const homeWins = recordTeamKey ? homeMatches.filter(({ match }) => match.winner === recordTeamKey).length : 0;
+  const homeLosses = recordTeamKey ? homeMatches.filter(({ match }) => match.winner && match.winner !== recordTeamKey && (match.winner === match.teamA || match.winner === match.teamB)).length : 0;
   const homeDecided = homeWins + homeLosses;
   const temperatures = completed.flatMap(({ match }) => match.simulation?.conditions?.weather?.temperatureCelsius == null ? [] : [match.simulation.conditions.weather.temperatureCelsius]);
   const averageTemperature = temperatures.length ? temperatures.reduce((sum, value) => sum + value, 0) / temperatures.length : undefined;
@@ -229,20 +251,23 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
   return (
     <div className="season-team-page flex h-[calc(100vh-3rem)] min-h-0 flex-col bg-bg text-text-primary">
       <header className="flex min-h-28 shrink-0 items-center gap-4 border-b border-border px-6 py-3"
-        style={{ background: `linear-gradient(110deg, color-mix(in srgb, ${host?.primaryColor ?? "#345b46"} 72%, #101812), #14251f)`, color: "#fff" }}>
+        style={{ background: `linear-gradient(110deg, color-mix(in srgb, ${primaryColor} 72%, #101812), #14251f)`, color: "#fff" }}>
         <MapPin className="size-12 shrink-0 rounded-full border border-white/40 p-3" />
-        <svg viewBox={isIndia ? IndiaMap.viewBox : worldView.join(" ")} role="img" aria-label={`Map showing ${stadium.location}`} className="h-20 w-20 shrink-0">
-          <g fill="rgba(255,255,255,.25)" stroke="rgba(255,255,255,.5)" strokeWidth="2">
-            {(isIndia ? indiaMapShapes : worldShapes).map(region =>
-              <path key={region.id} d={region.path} fill={region.id === mapCountry ? "#bacdc3" : undefined} />)}
+        <svg viewBox={mapViewBox} role="img" aria-label={`Map showing ${stadium.location}`} className="h-20 w-20 shrink-0">
+          <g fill="rgba(255,255,255,.28)" stroke="rgba(255,255,255,.58)" strokeWidth={isIndia ? "0.6" : "1.15"}>
+            {isIndia
+              ? indiaMapShapes.map(region => <path key={region.id} d={region.path} vectorEffect="non-scaling-stroke" />)
+              : countryMap
+                ? <path d={countryMap.path} vectorEffect="non-scaling-stroke" />
+                : worldShapes.map(region => <path key={region.id} d={region.path} vectorEffect="non-scaling-stroke" />)}
           </g>
           {mapPoint && <g>
-            <circle cx={mapPoint[0]} cy={mapPoint[1]} r="25" fill="#14251f" fillOpacity=".8" stroke="#fff" strokeWidth="5" />
-            <circle cx={mapPoint[0]} cy={mapPoint[1]} r="15" fill="#ffce36" />
+            <circle cx={mapPoint[0]} cy={mapPoint[1]} r={mapSpan * 0.038} fill="#14251f" fillOpacity=".85" stroke="#fff" strokeWidth={mapSpan * 0.0075} />
+            <circle cx={mapPoint[0]} cy={mapPoint[1]} r={mapSpan * 0.023} fill="#ffce36" />
           </g>}
         </svg>
         <div className="min-w-0 flex-1">
-          <p className="font-space-mono text-[10px] font-bold uppercase tracking-widest">{stadium.location} · IPL stadium</p>
+          <p className="font-space-mono text-[10px] font-bold uppercase tracking-widest">{stadium.location} · {iplStadium ? "IPL stadium" : internationalMatchVenues.venue(stadiumId) ? "International stadium" : "Domestic stadium"}</p>
           <h1 className="font-anton text-3xl uppercase leading-tight">{stadium.name}</h1>
           {(teamId || homeTeams.inGame.length > 0) && <p className="flex flex-wrap items-center gap-x-2 text-xs">
             <span className="text-white/75">Home teams</span>
@@ -255,7 +280,7 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
         </div>
         <div className="flex shrink-0 items-center gap-5 text-right">
           <div><div className="font-anton text-2xl">{capacity == null ? "—" : number(capacity)}</div><p className="font-space-mono text-[9px] uppercase">Seats</p></div>
-          <div><div className="font-anton text-2xl">{iplStadium?.opened ?? "—"}</div><p className="font-space-mono text-[9px] uppercase">Opened</p></div>
+          <div><div className="font-anton text-2xl">{opened ?? "—"}</div><p className="font-space-mono text-[9px] uppercase">Opened</p></div>
           <Link href={back} className="flex items-center gap-1 rounded border border-white/50 px-3 py-2 text-xs font-bold"><ArrowLeft size={14} /> Back</Link>
         </div>
       </header>
@@ -271,7 +296,7 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
           <div className="flex h-full min-h-0 w-full flex-col" style={{ maxWidth: `min(27rem, max(0px, calc(100cqh - ${fixtureTileSpace}px)))`, gap: tileGap }}>
             <div className="relative aspect-square shrink-0 overflow-hidden rounded-sm border border-border bg-[#14251e]">
               <h2 className="absolute left-3 top-3 font-anton text-lg uppercase text-[#edf6ed]">Stadium View</h2>
-              {teamId && <StadiumPlan teamId={teamId} savedModules={layout?.modules} pitches={availablePitches} colour={host?.primaryColor} boundaries={boundaries} showCreases />}
+              {planId && <StadiumPlan teamId={planId} savedModules={layout?.modules} pitches={availablePitches} colour={primaryColor} boundaries={boundaries} showCreases />}
             </div>
             <section ref={fixtureTileRef} className="flex min-h-0 flex-1 flex-col border border-border bg-surface">
               <h2 className="flex shrink-0 items-center border-b border-border/40 px-3 font-anton text-lg uppercase leading-none" style={{ height: fixtureHeadingHeight }}>
@@ -316,7 +341,7 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
               </section>
             ))}
           </div>
-          <div className="grid min-h-0 grid-cols-4 items-stretch gap-3" style={{ gridTemplateRows: "auto 1fr" }}>
+          <div className="grid min-h-0 flex-1 grid-cols-4 items-stretch gap-3" style={{ gridTemplateRows: "auto 1fr" }}>
           <section className="relative col-span-3 col-start-1 min-w-0 border border-border bg-surface p-3">
             <svg aria-hidden="true" className="absolute -top-3 left-0 h-3 w-full text-accent" viewBox="0 0 100 12" preserveAspectRatio="none">
               <path d="M50 0 C50 6 48 6 45 6 H5 Q1 6 1 12 M50 0 C50 6 52 6 55 6 H95 Q99 6 99 12" fill="none" stroke="currentColor" vectorEffect="non-scaling-stroke" />
@@ -364,10 +389,10 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
             <h2 className="border-b border-border/40 pb-2 font-anton text-lg uppercase">Ground conditions</h2>
             <dl className="grid flex-1 grid-cols-2 content-evenly gap-x-3 gap-y-2 pt-2">
               {[
-                ...(iplStadium ? [
-                  ["Outfield", iplStadium.outfield.speed],
-                  ["Grass", iplStadium.outfield.grass],
-                  ["Drainage", iplStadium.outfield.drainage],
+                ...(outfield ? [
+                  ["Outfield", outfield.speed],
+                  ["Grass", outfield.grass],
+                  ["Drainage", outfield.drainage],
                   ["Night dew", venueDewTendency(stadium.id)],
                 ] : [
                   ["Straight boundary", `${boundaries.straightMetres} m`],
@@ -381,12 +406,12 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
               ))}
             </dl>
           </section>
-          <section className="col-start-1 row-start-2 flex min-h-0 min-w-0 w-full flex-col overflow-hidden border bg-surface shadow-sm" style={{ height: "min(100%, 100cqw)", aspectRatio: "1 / 1", borderColor: host?.primaryColor ?? "var(--border)" }}>
-            {teamId ? <>
-            <div className="flex items-center gap-2 px-3 py-2 text-white" style={{ background: `linear-gradient(120deg, color-mix(in srgb, ${host?.primaryColor ?? "#345b46"} 75%, #101812), #14251f)` }}>
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-full border-2 font-anton text-xs" style={{ borderColor: host?.secondaryColor ?? "#fff", color: host?.secondaryColor ?? "#fff" }}>{teamId}</span>
+          <section className="col-start-1 row-start-2 flex min-h-0 min-w-0 w-full flex-col overflow-hidden border bg-surface shadow-sm" style={{ height: "min(100%, 100cqw)", aspectRatio: "1 / 1", borderColor: primaryColor }}>
+            {recordTeamName ? <>
+            <div className="flex items-center gap-2 px-3 py-2 text-white" style={{ background: `linear-gradient(120deg, color-mix(in srgb, ${primaryColor} 75%, #101812), #14251f)` }}>
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-full border-2 font-anton text-xs" style={{ borderColor: secondaryColor, color: secondaryColor }}>{recordTeamBadge}</span>
               <div className="min-w-0">
-                <h2 className="font-anton text-base uppercase leading-tight">{host?.name ?? teamId} record</h2>
+                <h2 className="font-anton text-base uppercase leading-tight">{recordTeamName} record</h2>
                 <p className="mt-0.5 truncate font-space-mono text-[7px] uppercase text-white/75">At {stadium.name}</p>
               </div>
             </div>
@@ -400,7 +425,7 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
                 </dd>
               </div>)}
             </dl>
-            <p className="border-t border-border/30 px-3 py-2 font-space-mono text-[8px] uppercase text-text-secondary" style={{ backgroundColor: `color-mix(in srgb, ${host?.primaryColor ?? "#345b46"} 10%, transparent)` }}>Win rate · <strong className="text-text-primary">{homeDecided ? `${(homeWins / homeDecided * 100).toFixed(1)}%` : "—"}</strong> of decided matches</p>
+            <p className="border-t border-border/30 px-3 py-2 font-space-mono text-[8px] uppercase text-text-secondary" style={{ backgroundColor: `color-mix(in srgb, ${primaryColor} 10%, transparent)` }}>Win rate · <strong className="text-text-primary">{homeDecided ? `${(homeWins / homeDecided * 100).toFixed(1)}%` : "—"}</strong> of decided matches</p>
             </> : <h2 className="px-3 py-2 font-anton text-base uppercase">Home team record</h2>}
           </section>
           <section className="col-span-2 col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col overflow-hidden border border-border bg-surface p-3">
@@ -434,12 +459,10 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
           <div className="col-start-4 row-start-2 grid min-h-0 grid-rows-[minmax(0,0.86fr)_minmax(0,1.14fr)] gap-3">
             <section className="min-h-0 overflow-hidden border border-border bg-surface p-3">
               <h2 className="font-anton text-lg uppercase leading-tight">Weather</h2>
-              {teamId && <>
               <dl className="mt-0 grid grid-cols-2 gap-2">
-                <div><dt className="font-space-mono text-[8px] font-bold uppercase text-text-secondary">IPL rain chance</dt><dd className="font-anton text-lg leading-tight">{rainMin}–{rainMax}%</dd><dd className="font-space-mono text-[7px] uppercase text-text-secondary">March–May model</dd></div>
+                <div><dt className="font-space-mono text-[8px] font-bold uppercase text-text-secondary">{teamId ? "IPL rain chance" : "Rain chance"}</dt><dd className="font-anton text-lg leading-tight">{rainMin}–{rainMax}%</dd><dd className="font-space-mono text-[7px] uppercase text-text-secondary">{teamId ? "March–May model" : "Seasonal model"}</dd></div>
                 <div><dt className="font-space-mono text-[8px] font-bold uppercase text-text-secondary">Avg match temp</dt><dd className="font-anton text-lg leading-tight">{averageTemperature == null ? "—" : `${averageTemperature.toFixed(1)}°C`}</dd><dd className="font-space-mono text-[7px] uppercase text-text-secondary">{temperatures.length} recorded</dd></div>
               </dl>
-              </>}
             </section>
             <section className="min-h-0 overflow-hidden border border-border bg-surface p-3">
               <h2 className="font-anton text-lg uppercase leading-tight">Ground leaders</h2>
@@ -459,8 +482,8 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
           </div>
           </div>
         )}
-        {tab === "view" && (teamId
-          ? <StadiumViewer key={stadium.id} teamId={teamId} savedModules={layout?.modules} currentDate={date} boundaries={boundaries} pitches={pitches} />
+        {tab === "view" && (planId
+          ? <StadiumViewer key={stadium.id} teamId={planId} savedModules={layout?.modules} currentDate={date} boundaries={boundaries} pitches={pitches} allow3D={Boolean(teamId)} colour={primaryColor} />
           : <Panel title="Stadium view"><Figures rows={[["Straight boundary", `${boundaries.straightMetres} m`], ["Square boundary", `${boundaries.wideMetres} m`]]} /></Panel>)}
         {tab === "pitches" && (
           <div className="grid min-h-full grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] items-stretch gap-3">
@@ -471,7 +494,7 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
                   <div className="min-w-0"><h2 className="font-anton text-lg uppercase leading-tight">{pitch.name}</h2><p className="mt-0.5 font-space-mono text-[8px] font-bold uppercase text-text-secondary">{pitch.type}</p></div>
                   {selectedPitch?.id === pitch.id && <span className="shrink-0 rounded-full bg-accent px-2 py-1 font-space-mono text-[8px] font-bold uppercase text-bg">In use</span>}
                 </div>
-                {iplStadium && <div className="border-b border-border px-3 py-2"><p className="font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-secondary">Expected first innings</p><p className="mt-1 font-anton text-xl leading-none">{pitch.expectedFirstInningsScore.min}–{pitch.expectedFirstInningsScore.max}</p></div>}
+                <div className="border-b border-border px-3 py-2"><p className="font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-secondary">Expected first innings</p><p className="mt-1 font-anton text-xl leading-none">{pitch.expectedFirstInningsScore.min}–{pitch.expectedFirstInningsScore.max}</p></div>
                 <div className="space-y-3 px-3 py-3">
                   <section><h3 className="mb-1 font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-secondary">Surface characteristics</h3><ul className="space-y-1 text-xs leading-snug">{pitch.characteristics.map(note => <li key={note} className="flex gap-2"><span className="text-accent">•</span><span>{note}</span></li>)}</ul></section>
                   {([["Favours", pitch.favours], ["Less suited", pitch.doesNotFavour]] as const).map(([label, values]) => <section key={label}>
@@ -479,7 +502,7 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
                     <div className="flex flex-wrap gap-1">{values.length ? values.map(value => <span key={value} className={`rounded border px-1.5 py-1 font-space-mono text-[7px] font-bold uppercase ${label === "Favours" ? "border-success bg-success/[0.07] text-success" : "border-danger bg-danger/[0.06] text-danger"}`}>{value.replaceAll("-", " ")}</span>) : <span className="font-space-mono text-[8px] text-text-secondary">None recorded</span>}</div>
                   </section>)}
                 </div>
-                {iplStadium && <section className="mx-3 mb-2 mt-auto rounded border border-border bg-bg/25 px-2 py-1.5">
+                <section className="mx-3 mb-2 mt-auto rounded border border-border bg-bg/25 px-2 py-1.5">
                   <div className="mb-1 flex flex-wrap items-baseline justify-between gap-1"><h3 className="font-space-mono text-[9px] font-bold uppercase">Pitch stats</h3><span className="font-space-mono text-[8px] text-text-secondary">Last 10 · {stats?.matches ?? 0} played</span></div>
                   {stats?.matches ? <dl className="grid grid-cols-3 gap-x-2 gap-y-1">{[
                     ["Avg 1st innings", (stats.firstRuns / stats.matches).toFixed(1)],
@@ -488,8 +511,8 @@ function StadiumProfile({ stadiumId }: { stadiumId: string }) {
                     ["Spin avg", stats.spin.wickets ? (stats.spin.runs / stats.spin.wickets).toFixed(1) : "—"],
                     ["Bat first wins", stats.firstWins], ["Chasing wins", stats.chaseWins],
                   ].map(([label, value]) => <div key={label}><dt className="font-space-mono text-[8px] text-text-secondary">{label}</dt><dd className="font-anton text-sm">{value}</dd></div>)}</dl> : <p className="text-xs text-text-secondary">No full-length matches recorded on this pitch.</p>}
-                </section>}
-                <div className={`mx-3 mb-2 h-[clamp(56px,9vh,90px)] overflow-hidden rounded [&>section]:h-full [&_svg]:h-full ${iplStadium ? "" : "mt-auto"}`}><PitchSurfaceVisual pitch={pitch} preparation={teamId && teamId === userTeamId ? pitchPreparations[pitch.id] : undefined} date={date} compact /></div>
+                </section>
+                <div className="mx-3 mb-2 h-[clamp(56px,9vh,90px)] overflow-hidden rounded [&>section]:h-full [&_svg]:h-full"><PitchSurfaceVisual pitch={pitch} preparation={teamId && teamId === userTeamId ? pitchPreparations[pitch.id] : undefined} date={date} compact /></div>
               </article>;
             })}
             {!availablePitches.length && <p className="text-xs text-text-secondary">No pitches available at this ground.</p>}

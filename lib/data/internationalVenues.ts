@@ -45,7 +45,7 @@ const intlVenues = {
   ]),
   SCO: makeMatchVenues("Scotland", [
     ["the-grange", "The Grange", "Edinburgh", ["S", "B"], 66, 63],
-    ["titwood", "Titwood", "Glasgow", ["B"], 66, 64],
+    ["titwood", "Titwood", "Glasgow", ["B", "S"], 66, 64],
   ]),
   PAK: makeMatchVenues("Pakistan", [
     ["gaddafi-stadium", "Gaddafi Stadium", "Lahore", ["F", "B", "T"], 71, 67],
@@ -61,6 +61,7 @@ const intlVenues = {
   ]),
   USA: makeMatchVenues("United States", [
     ["grand-prairie-stadium", "Grand Prairie Cricket Stadium", "Grand Prairie, Texas", ["B", "F"], 68, 64],
+    ["great-park-stadium", "Great Park Cricket Stadium", "Irvine, California", ["B", "F"], 68, 64],
   ]),
   ZIM: makeMatchVenues("Zimbabwe", [
     ["harare-sports-club", "Harare Sports Club", "Harare", ["B", "S"], 70, 67],

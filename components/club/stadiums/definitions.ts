@@ -1,8 +1,11 @@
 // Art-direction presets, NOT surveyed architectural models or gameplay data.
+import { buildBlueprintDefinition, getCatalogueBlueprint } from "./catalogueBlueprints";
 export type TeamId = 'KKR' | 'RCB' | 'MI' | 'CSK' | 'DC' | 'LSG' | 'SRH' | 'GT' | 'RR' | 'PBKS';
 export type StadiumRoof = 'None' | 'Partial canopy' | 'Full roof' | 'Cantilever' | 'Landmark roof';
 export interface StadiumDefinition {
   teamId: TeamId;
+  catalogueId?: string;
+  scoreboardCode?: string;
   name: string;
   footprint: { x: number; z: number; exponent: number };
   // Internal section-local mapping into the measured stadium envelope.
@@ -39,9 +42,23 @@ export const STADIUMS: Record<TeamId, StadiumDefinition> = {
   RR: venue('RR', 'Sawai Mansingh Stadium', { footprint: { x: 1.12, z: 1.1, exponent: 2 }, seats: ['#dfa4b4', '#7198b8', '#e3bb74'], fascia: '#c65a8b', concrete: '#c5b395', templates: ['heritage', 'open-tier', 'open-tier', 'open-tier', 'open-tier', 'covered-tier', 'corporate', 'media'], roofs: ['Full roof', 'None', 'None', 'None', 'None', 'Partial canopy', 'Full roof', 'Full roof'], mastHeight: 30 }),
   PBKS: venue('PBKS', 'Maharaja Yadavindra Singh Stadium', { footprint: { x: 1.11, z: 1.08, exponent: 2.2 }, seats: ['#bc4b45', '#8caabf', '#e0b57f'], fascia: '#af3038', roofProfile: 'petal', templates: ['pavilion', 'standard-two', 'covered-tier', 'standard-two', 'covered-tier', 'standard-two', 'corporate', 'media'], roofs: ['Full roof', 'Landmark roof', 'Partial canopy', 'Landmark roof', 'Partial canopy', 'Landmark roof', 'Full roof', 'Full roof'], mastHeight: 36 }),
 };
+const catalogueDefinitionCache: Record<string, StadiumDefinition> = {};
+
+export function hasStadiumPlanDefinition(id: string): boolean {
+  const upper = id.toUpperCase();
+  return upper in STADIUMS || upper === "PBK" || Boolean(getCatalogueBlueprint(id));
+}
 export function getStadiumDefinition(teamId = 'KKR'): StadiumDefinition {
-  const id=teamId.toUpperCase();
-  return STADIUMS[(id==='PBK'?'PBKS':id) as TeamId] ?? STADIUMS.KKR;
+  const upper = teamId.toUpperCase();
+  const normalized = (upper === 'PBK' ? 'PBKS' : upper) as TeamId;
+  if (normalized in STADIUMS) return STADIUMS[normalized];
+  if (catalogueDefinitionCache[teamId]) return catalogueDefinitionCache[teamId];
+  const bp = getCatalogueBlueprint(teamId);
+  if (bp) {
+    catalogueDefinitionCache[teamId] = buildBlueprintDefinition(bp);
+    return catalogueDefinitionCache[teamId];
+  }
+  return STADIUMS.KKR;
 }
 export function getInitialStandAppearance(teamId: string, groupIndex: number) {
   const definition = getStadiumDefinition(teamId);

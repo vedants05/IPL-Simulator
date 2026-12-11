@@ -41,7 +41,7 @@ const residentTeams: Record<string, readonly string[]> = {
   "gaddafi-stadium": ["Lahore Qalandars"], "rawalpindi-cricket-stadium": ["Rawalpindi", "Islamabad United"],
   "sher-e-bangla-stadium": ["Dhaka Division"], "sylhet-international-stadium": ["Sylhet Division", "Sylhet Strikers"],
   "dubai-international-stadium": ["Dubai Capitals"], "sharjah-cricket-stadium": ["Sharjah Warriorz"],
-  "grand-prairie-stadium": ["Texas Super Kings"], "harare-sports-club": ["Harare Sports Club", "Mashonaland Eagles"],
+  "grand-prairie-stadium": ["Texas Super Kings"], "great-park-stadium": ["Los Angeles Knight Riders"], "harare-sports-club": ["Harare Sports Club", "Mashonaland Eagles"],
   "kensington-oval": ["Barbados", "Barbados Royals"], "providence-stadium": ["Guyana", "Guyana Amazon Warriors"],
   "brian-lara-cricket-academy": ["Trinidad and Tobago", "Trinbago Knight Riders"],
   "daren-sammy-cricket-ground": ["Saint Lucia", "Saint Lucia Kings"], "sir-vivian-richards-stadium": ["Antigua and Barbuda", "Antigua and Barbuda Falcons"],

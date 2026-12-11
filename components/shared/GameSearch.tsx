@@ -5,7 +5,10 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useMemo, useState } from "react";
-import { ArrowRight, Briefcase, FileText, Globe, History, Shield, UserRound } from "lucide-react";
+import { ArrowRight, Briefcase, FileText, Globe, History, MapPin, Shield, UserRound } from "lucide-react";
+import { HOME_STADIUMS } from "@/lib/data/pitchCurator";
+import { internationalMatchVenues } from "@/lib/data/internationalVenues";
+import { smatMatchVenues } from "@/lib/data/smatVenues";
 import { GAME_OVERVIEW_TABS, gameProfileHref, getGameSubTabs, getSubTabLabel, PLAYER_PROFILE_PARAM, STAFF_PROFILE_PARAM, type GameOverviewTab } from "@/lib/logic/gameNavigation";
 import { loadStaffDirectory, type StaffDirectoryPayload } from "@/lib/logic/staffDirectoryClient";
 import { getCachedTeamProfileCareer } from "@/lib/logic/teamProfileCareerCache";
@@ -22,6 +25,7 @@ const RESULT_CATEGORIES = {
   player: { label: "Players", keyword: "Player", icon: UserRound },
   retired: { label: "Retired players", keyword: "Retired player", icon: History },
   staff: { label: "Staff", keyword: "Staff", icon: Briefcase },
+  stadium: { label: "Stadiums", keyword: "Stadium profile", icon: MapPin },
   page: { label: "Game pages", keyword: "Page", icon: FileText },
 } as const;
 
@@ -86,6 +90,7 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
     if (!isOpen) return [];
     const entries: SearchResult[] = [
       { label: "Auction", category: "page", destination: { href: "/game/auction" } },
+      { label: "World Search", category: "page", aliases: "globe map world viewer", destination: { href: "/game/world-search" } },
     ];
     if (seasonAvailable) {
       for (const tab of Object.keys(GAME_OVERVIEW_TABS) as GameOverviewTab[]) {
@@ -144,6 +149,19 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
       });
     }
     staffEntries.forEach(entry => entries.push(entry));
+    const seenStadiums = new Set<string>();
+    for (const stadium of [...HOME_STADIUMS, ...smatMatchVenues.all, ...internationalMatchVenues.all]) {
+      if (seenStadiums.has(stadium.id)) continue;
+      seenStadiums.add(stadium.id);
+      const aliases = "aliases" in stadium && Array.isArray(stadium.aliases) ? stadium.aliases.join(" ") : "";
+      entries.push({
+        label: stadium.name,
+        category: "stadium",
+        detail: stadium.location,
+        aliases: `${stadium.location} ${aliases} stadium profile`,
+        destination: { href: `/game/stadiums/${stadium.id}` },
+      });
+    }
     return entries.map(entry => ({
       entry,
       label: normalizeSearch(entry.label),
@@ -215,11 +233,19 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
       <div className="app-game-search relative w-[176px] shrink-0">
         <Link
           href="/game/world-search"
+          prefetch={false}
           aria-label="World Search"
           aria-current={pathname === "/game/world-search" ? "page" : undefined}
           title="World Search"
-          className="absolute inset-y-0.5 left-0.5 flex w-6 items-center justify-center rounded text-text-secondary hover:bg-accent/15 hover:text-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent aria-[current=page]:text-accent"
-          onClick={() => setFocused(false)}
+          className="absolute inset-y-0.5 left-0.5 z-10 flex w-6 items-center justify-center rounded text-text-secondary hover:bg-accent/15 hover:text-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent aria-[current=page]:text-accent"
+          onClick={(event) => {
+            setFocused(false);
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            if (pathname !== "/game/world-search") {
+              router.push("/game/world-search");
+            }
+          }}
         >
           <Globe size={14} aria-hidden="true" />
         </Link>

@@ -31,11 +31,12 @@ function Model({ teamId, modules, selected, activeModuleIds, project, currentDat
   const root = useRef<THREE.Group>(null);
   const model = useRef<ReturnType<typeof buildStadium> | null>(null);
   const [map,setMap]=useState<StadiumMap>();
-  const eden=getStadiumDefinition(teamId).teamId==='KKR';
+  const def=getStadiumDefinition(teamId);
+  const eden=def.teamId==='KKR';
   useEffect(()=>{
     const controller=new AbortController();setMap(undefined);
-    if(eden) return ()=>controller.abort();
-    const id=getStadiumDefinition(teamId).teamId;
+    if(eden||def.catalogueId) return ()=>controller.abort();
+    const id=def.teamId;
     fetch(`/stadiums/maps/${id}.json`,{signal:controller.signal})
       .then(response=>{if(!response.ok) throw new Error('Map unavailable');return response.json();})
       .then((data:StadiumMap)=>{if(!controller.signal.aborted && data.team===id && Array.isArray(data.features)) setMap(data);})
