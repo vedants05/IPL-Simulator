@@ -3,6 +3,7 @@ import { HOME_STADIUMS, getDefaultCuratorPitch } from "../lib/data/pitchCurator"
 import { getDefaultOutfieldSettings } from "../lib/logic/stadiumManagement";
 import { simulateInstantMatch, simulatePlayableMatch, type MatchSimulationInput, type MatchTeamPlans } from "../lib/logic/matchSimulation";
 import { createTeamTactics, normalizeTeamTactics, applyTeamTacticsPreset } from "../lib/logic/teamTactics";
+import { autoSelectMatchTactics } from "../lib/logic/aiBowlingPlans";
 import { activeBattingTarget, applyBattingTarget, applyBowlerOverTargetModes, emptyTacticalMatchPlan, normalizeTacticalMatchPlan, matchOverAssignments, canCompleteAssignedOvers, bowlingPlanWarnings, chooseFloater, battingRoleIntent, battingCoveragePhase, shapeBattingTargetRuns, toggleBattingTargetMode, type TacticalMatchPlan } from "../lib/logic/tacticalMatchPlan";
 import type { Player, Team } from "../lib/types";
 import { resolveSpecialBattingRule, selectSpecialBattingRule, applySpecialBattingRuleIntent, shapeSpecialBattingRuleRuns, type BattingSpecialRule } from "../lib/logic/tacticalMatchPlan";
@@ -191,6 +192,24 @@ function instructions(id: string, offset: number): TacticalMatchPlan {
   return result;
 }
 const plans = (id: string): MatchTeamPlans => ({teamId: id, isUserControlled: true, tactics: {...createTeamTactics(), matchPlans: {battingFirst: instructions(id, 0), bowlingFirst: instructions(id, 1)}}, battingFirst: {startingXI: team(id).squad, impactSubs: []}, bowlingFirst: {startingXI: team(id).squad, impactSubs: []}});
+{
+  const saved = plans("A");
+  saved.bowlingFirst.startingXI = team("B").squad;
+  saved.tactics.oppositionApproaches = { rival: "defensive" };
+  const recommended = createTeamTactics("Bowling Dominant");
+  const selected = normalizeTeamTactics(autoSelectMatchTactics(saved, players, recommended));
+  assert.equal(selected.preset, recommended.preset);
+  assert.deepEqual(selected.oppositionApproaches, saved.tactics.oppositionApproaches);
+  for (const scenario of ["battingFirst", "bowlingFirst"] as const) {
+    const plan = selected.matchPlans?.[scenario];
+    const xi = saved[scenario].startingXI;
+    assert.ok(plan);
+    assert.ok(plan.overs.every(slot => slot?.suggested && xi.includes(slot.playerId)));
+    assert.ok(plan.battingCoverage?.[xi[0]]);
+    assert.ok(plan.battingTeamRules?.length);
+    assert.ok(saved.tactics.matchPlans?.[scenario]?.overs.every(slot => slot?.mode === "fixed" && !slot.suggested));
+  }
+}
 const stadium = HOME_STADIUMS[0];
 const input: MatchSimulationInput = {fixtureId: "tactical-plan", matchNumber: 1, seed: "tactical-plan", teamA: team("A"), teamB: team("B"), players, teamAPlans: plans("A"), teamBPlans: plans("B"), conditions: {homeTeamId: "A", stadiumId: stadium.id, stadiumName: stadium.name, pitch: getDefaultCuratorPitch(stadium.teamId)!, boundaries: stadium.defaultBoundaryDimensions, outfield: getDefaultOutfieldSettings(stadium.teamId)!, outfieldSpeedRating: 7.5, adjustedExpectedScore: {min: 180, max: 180}, groundScoringModifier: 0, chasingScoringBonus: 0}, weatherScenario: {kind: "clear", rainDelayMinutes: 0, firstInningsOvers: 20, secondInningsOvers: 20, summary: "Clear"}};
 let verifiedOvers = 0;

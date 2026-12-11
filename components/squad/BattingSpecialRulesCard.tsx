@@ -3,8 +3,8 @@
 import { useState } from "react";
 import { BATTING_SPECIAL_RULES, BATTING_RULE_PRIORITIES, MAX_BATTING_SPECIAL_RULES, type BattingSpecialRule, type BattingSpecialRuleKind } from "@/lib/logic/tacticalMatchPlan";
 
-const field = "h-6 min-w-0 rounded border border-border bg-surface px-1 text-[11px] text-text-primary";
-const action = "h-6 shrink-0 rounded border border-border px-1.5 text-[10px] hover:border-accent focus-visible:outline focus-visible:outline-accent disabled:opacity-40";
+const field = "h-5 min-w-0 rounded border border-border bg-surface px-1 text-[11px] text-text-primary";
+const action = "h-5 shrink-0 rounded border border-border px-1.5 text-[10px] hover:border-accent focus-visible:outline focus-visible:outline-accent disabled:opacity-40";
 const kinds = Object.keys(BATTING_SPECIAL_RULES) as BattingSpecialRuleKind[];
 const ruleHighlight = [
   "border-red-400/40 border-l-red-400 bg-red-400/10",
@@ -23,8 +23,8 @@ export default function BattingSpecialRulesCard({ rules: selected, chasing, onCh
   }
 
   return (
-    <section aria-label="Team batting rules" className="flex min-h-0 min-w-0 flex-col rounded-lg border border-border bg-surface px-2.5 py-2 sm:col-span-2 lg:col-span-3 min-[1360px]:col-span-1">
-      <div className="mb-1.5 flex items-center justify-between gap-2">
+    <section aria-label="Team batting rules" className="flex min-h-0 min-w-0 flex-col rounded-lg border border-border bg-surface px-2.5 py-1.5 sm:col-span-2 lg:col-span-3 min-[1360px]:col-span-1">
+      <div className="mb-1 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <h3 className="shrink-0 font-anton text-sm uppercase leading-tight">Team batting rules</h3>
           <p className="text-[9px] leading-tight text-text-secondary" title="Highest matching priority wins; ties use the first listed rule. Guidance gently influences, Strong strongly influences, Must do overrides player plans. Targets remain subject to match outcomes.">Team-wide · Guidance / Strong / Must do</p>
@@ -45,14 +45,14 @@ export default function BattingSpecialRulesCard({ rules: selected, chasing, onCh
           }])}>+ Add</button>
       </div>
       {!selected.length && <p className="mt-3 text-xs leading-relaxed text-text-secondary">Set shared boundary targets, rebuild after wickets or attack with wickets in hand. The boundary target counts both batters each over; targets guide decisions, not guaranteed outcomes.</p>}
-      <div className="mt-1 grid min-h-0 flex-1 grid-rows-[repeat(3,minmax(0,1fr))] gap-1">
+      <div className="mt-1 grid content-start gap-0.5">
         {selected.map((rule, index) => {
           const spec = BATTING_SPECIAL_RULES[rule.kind];
-          return <div key={index} className={`grid grid-cols-[minmax(0,1fr)_5.25rem_repeat(3,3rem)_auto] items-center gap-x-2 gap-y-1 rounded border border-l-2 px-1.5 ${ruleHighlight[index]}`}>
+          return <div key={index} className={`grid grid-cols-[minmax(0,1fr)_5.25rem_repeat(3,3rem)_auto] items-center gap-x-2 rounded border border-l-2 px-1.5 py-0.5 ${ruleHighlight[index]}`}>
             <span className="min-w-0 text-[11px] leading-tight">{index + 1}. {spec.label}</span>
-            <div className="grid justify-items-center gap-1 justify-self-center text-[8px] leading-none text-text-secondary">
+            <div className="grid justify-items-center gap-px justify-self-center text-[8px] leading-none text-text-secondary">
               <span className="uppercase tracking-wider">{BATTING_RULE_PRIORITIES[rule.priority ?? 2].label}</span>
-              <div role="group" aria-label={`Priority for rule ${index + 1}`} className="flex h-6 items-center gap-0.5 rounded border border-border bg-background/40 p-0.5">
+              <div role="group" aria-label={`Priority for rule ${index + 1}`} className="flex h-5 items-center gap-0.5 rounded border border-border bg-background/40 p-0.5">
                 {([1, 2, 3] as const).map(priority => <button key={priority} type="button"
                   aria-label={`${priority}/3 ${BATTING_RULE_PRIORITIES[priority].label}`}
                   title={`${priority}/3 · ${BATTING_RULE_PRIORITIES[priority].label}`}
@@ -83,7 +83,7 @@ export default function BattingSpecialRulesCard({ rules: selected, chasing, onCh
                 {Array.from({ length: 21 - rule.fromOver }, (_, i) => rule.fromOver + i).map(value => <option key={value} value={value}>{value}</option>)}
               </select>
             </label>
-            <div className="flex items-end gap-0.5 pt-2">
+            <div className="flex self-end">
               <button type="button" aria-label={`Remove rule ${index + 1}`} className={action}
                 onClick={() => onChange(selected.filter((_, i) => i !== index))}>×</button>
             </div>

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef } from "react";
-import { useGameStore, hammerFall } from "@/lib/store/gameStore";
+import { useGameStore } from "@/lib/store/gameStore";
 import { formatPrice, getNextBidAmount, canTeamBidOnPlayer, canTeamAffordBid } from "@/lib/logic/auctionRules";
 
 function crore(lakhs: number) {
@@ -35,12 +35,7 @@ export default function BidPanel() {
         clearInterval(timerRef.current!);
         return;
       }
-      if (s.auction.timerSeconds <= 0) {
-        clearInterval(timerRef.current!);
-        hammerFall();
-      } else {
-        s.tickTimer();
-      }
+      s.tickTimer();
     }, 1000 / speed);
 
     return () => { if (timerRef.current) clearInterval(timerRef.current); };

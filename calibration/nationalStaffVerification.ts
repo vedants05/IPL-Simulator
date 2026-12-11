@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import {
   appointNationalHeadCoach,
+  appointNationalStaff,
   initializeCareerStaffState,
   maintainNationalHeadCoaches,
   poachCareerStaff,
+  reconcileNationalStaffEligibility,
   releaseCareerStaff,
   reviewNationalStaffContracts,
   processStaffContractExpiries,
@@ -124,6 +126,33 @@ assert.ok(Object.values(specialistRefilled.contracts).some((contract) => contrac
 assert.equal(specialistRefilled.contracts["gautam-gambhir"].nationalTeamId, "IND");
 assert.equal(appointNationalHeadCoach(refilled, "eoin-morgan", "ENG", "t20", 2028, "2028-06-02"), refilled,
   "a national side must not receive a second T20 head coach");
+
+const eligibilityPool = initializeCareerStaffState([
+  member("india-head-candidate", "India", 98),
+  { ...member("india-specialist", " Indian "), role_ratings: { batting_coach: 95 } },
+  member("eligible-head-candidate", "New Zealand", 87),
+  { ...member("eligible-specialist", "Pakistan"), role_ratings: { batting_coach: 76 } },
+], [], 2028);
+assert.equal(appointNationalHeadCoach(eligibilityPool, "india-head-candidate", "PAK", "t20", 2028, "2028-06-02"), eligibilityPool);
+assert.equal(appointNationalStaff(eligibilityPool, "india-specialist", "PAK", "test", "batting_coach", 2028, "2028-06-02"), eligibilityPool);
+assert.equal(appointNationalHeadCoach(eligibilityPool, "india-head-candidate", "ENG", "t20", 2028, "2028-06-02").contracts["india-head-candidate"].nationalTeamId, "ENG");
+const pakistanVacancy = releaseCareerStaff({
+  ...initial,
+  contracts: { ...initial.contracts, ...eligibilityPool.contracts },
+}, "mike-hesson", "retired", 2028, "2028-06-01");
+const pakistanRefill = maintainNationalHeadCoaches(pakistanVacancy, 2028, "2028-06-02");
+assert.equal(pakistanRefill.contracts["eligible-head-candidate"].nationalTeamId, "PAK", "automatic hiring skips the higher-rated ineligible applicant");
+
+const legacyPakistan = appointNationalStaff(eligibilityPool, "india-specialist", "ENG", "test", "batting_coach", 2028, "2028-06-02");
+legacyPakistan.contracts["india-specialist"].nationalTeamId = "PAK";
+assert.ok(validateCareerStaffState(legacyPakistan).some(error => error.includes("ineligible for PAK")));
+const repairedPakistan = reconcileNationalStaffEligibility(legacyPakistan, 2029, "2029-06-02");
+assert.equal(repairedPakistan.contracts["india-specialist"].status, "free_agent");
+assert.equal(repairedPakistan.contracts["eligible-specialist"].nationalTeamId, "PAK");
+assert.equal(repairedPakistan.contracts["eligible-specialist"].nationalFormat, "test");
+assert.equal(repairedPakistan.contracts["eligible-specialist"].primaryRole, "batting_coach");
+assert.deepEqual(validateCareerStaffState(repairedPakistan), []);
+assert.equal(reconcileNationalStaffEligibility(repairedPakistan, 2029, "2029-06-02"), repairedPakistan);
 
 const approachable = structuredClone(initial);
 approachable.contracts["gautam-gambhir"].loyalty = 30;

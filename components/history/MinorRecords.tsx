@@ -1,7 +1,8 @@
 "use client";
 import { useMemo, useState } from "react";
+import styles from "./MinorRecords.module.css";
 import { MINOR_RECORDS, type MinorRecord, type MinorRecordBreak } from "@/lib/data/minorRecords";
-import { formatDateKeysInText } from "@/lib/logic/displayDate";
+import { formatDateKeysInText, formatDisplayDate } from "@/lib/logic/displayDate";
 import { LEAGUE_HISTORY_TEAMS } from "@/lib/data/leagueHistory";
 import { isActualMinorRecordBenchmark } from "@/lib/logic/minorRecordTracker";
 
@@ -15,7 +16,7 @@ type RecordSection = "all" | "recently_broken" | "finals" | "team" | "match_batt
 
 const recordSections: Array<{ id: RecordSection; label: string; description: string }> = [
   { id: "all", label: "All", description: "The complete specialist record archive" },
-  { id: "recently_broken", label: "Recently Broken", description: "Records broken during the active season and the season immediately before it" },
+  { id: "recently_broken", label: "Record History", description: "Records broken during the career" },
   { id: "finals", label: "Finals", description: "Batting, bowling, team and captaincy records from IPL finals" },
   { id: "team", label: "Teams", description: "Totals, chases, margins, phases and winning streaks" },
   { id: "match_batting", label: "Match Batting", description: "Individual scores, scoring speed, boundaries and chase performances" },
@@ -83,9 +84,23 @@ function displayRecordContext(notes?: string) {
   return formatDateKeysInText(firstDetail || "—");
 }
 
+const realLifeBenchmarks = new Map(MINOR_RECORDS.map((record) => [record.id, record]));
+const careerBenchmarkKey = (record: MinorRecord) =>
+  `${record.id.replace(/-\d+$/, "")}:${record.holder}:${record.value}`;
+const realLifeCareerBenchmarks = new Set(
+  MINOR_RECORDS.filter((record) => record.id.startsWith("career-")).map(careerBenchmarkKey),
+);
+
+function recordOrigin(record: MinorRecord) {
+  if (record.source === "IPL records") return "real";
+  if (record.source !== "Career simulation") return undefined;
+  // Some older saves relabelled historical career totals when their rank moved.
+  return realLifeCareerBenchmarks.has(careerBenchmarkKey(record)) ? "real" : "simulated";
+}
+
 function RankedRecordTable({ title, description, records }: { title: string; description: string; records: MinorRecord[] }) {
   if (records.length === 0) return null;
-  return <div className="rounded-lg border border-border bg-bg p-4 overflow-hidden"><div className="mb-3 border-b border-border/40 pb-2"><h3 className="font-anton text-xs uppercase tracking-wider text-text-primary">{title}</h3><p className="font-space-mono text-[9px] text-text-secondary">{description}</p></div><div className="space-y-1 font-space-mono text-[11px]"><div className="grid grid-cols-[42px_minmax(0,1fr)_90px_58px] border-b border-border pb-1 text-[9px] font-bold uppercase text-text-secondary"><span>Rank</span><span>Player</span><span className="text-right">Record</span><span className="text-right">Season</span></div>{records.map((record, index) => <div key={record.id} className="grid grid-cols-[42px_minmax(0,1fr)_90px_58px] items-center rounded px-1 py-1 hover:bg-surface/5"><span className="font-anton text-accent">#{index + 1}</span><span className="truncate font-bold text-text-primary">{record.holder}</span><span className="text-right font-bold text-accent">{displayRecordValue(record)}</span><span className="text-right text-[10px] text-text-secondary">{displaySeasonYear(record.season)}</span></div>)}</div></div>;
+  return <div className="rounded-lg border border-border bg-bg p-4 overflow-hidden"><div className="mb-3 border-b border-border/40 pb-2"><h3 className="font-anton text-xs uppercase tracking-wider text-text-primary">{title}</h3><p className="font-space-mono text-[9px] text-text-secondary">{description}</p></div><div className="space-y-1 font-space-mono text-[11px]"><div className="grid grid-cols-[42px_minmax(0,1fr)_90px_58px] border-b border-border pb-1 text-[9px] font-bold uppercase text-text-secondary"><span>Rank</span><span>Player</span><span className="text-right">Record</span><span className="text-right">Season</span></div>{records.map((record, index) => <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[42px_minmax(0,1fr)_90px_58px] items-center rounded px-1 py-1 hover:bg-surface/5"><span className="font-anton text-accent">#{index + 1}</span><span className="truncate font-bold text-text-primary">{record.holder}</span><span className="text-right font-bold text-accent">{displayRecordValue(record)}</span><span className="text-right text-[10px] text-text-secondary">{displaySeasonYear(record.season)}</span></div>)}</div></div>;
 }
 
 interface MinorRecordsProps {
@@ -100,6 +115,9 @@ function brokenSeason(on?: string) {
 
 export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeason }: MinorRecordsProps) {
   const [category, setCategory] = useState<RecordSection>("all");
+  const [historySeason, setHistorySeason] = useState("recent");
+  const [highlightReal, setHighlightReal] = useState(false);
+  const [highlightSimulated, setHighlightSimulated] = useState(false);
 
   // Group and sort team highest scores
   const highestScores = useMemo(() => {
@@ -273,17 +291,11 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
   };
 
   const records = useMemo(() => minorRecords.filter((record) => {
-    const recordBrokenSeason = brokenSeason(record.lastBrokenOn);
-    const isRecentlyBroken = isActualMinorRecordBenchmark(record)
-      && (recordBrokenSeason === currentSeason || recordBrokenSeason === currentSeason - 1);
     return (
-      (category === "all" || (category === "recently_broken" ? isRecentlyBroken : recordSection(record) === category)) &&
+      (category === "all" || (category === "recently_broken" ? isActualMinorRecordBenchmark(record) : recordSection(record) === category)) &&
       (!(["all", "team", "batting_positions", "partnerships", "age_debut", "milestones", "season_batting", "season_bowling", "career", "fielding"] as RecordSection[]).includes(category) || !isGroupedRecord(record))
     );
-  }).sort((left, right) => category === "recently_broken"
-    ? (right.lastBrokenOn ?? "").localeCompare(left.lastBrokenOn ?? "")
-      || (right.breakSequence ?? 0) - (left.breakSequence ?? 0)
-    : 0), [category, currentSeason, minorRecords]);
+  }), [category, minorRecords]);
 
   const timelineEvents = useMemo(() => records.flatMap((record) => {
     const history: MinorRecordBreak[] = record.breakHistory ?? (record.lastBrokenOn ? [{
@@ -294,10 +306,16 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
       previousHolder: record.previousHolder ?? "Previous holder",
       previousValue: record.previousValue ?? "—",
     }] : []);
-    return history
-      .filter((event) => brokenSeason(event.on) === currentSeason || brokenSeason(event.on) === currentSeason - 1)
-      .map((event) => ({ record, event }));
-  }).sort((left, right) => right.event.on.localeCompare(left.event.on) || right.event.sequence - left.event.sequence), [records, currentSeason]);
+    return history.map((event) => ({ record, event }));
+  }).sort((left, right) => right.event.on.localeCompare(left.event.on) || right.event.sequence - left.event.sequence), [records]);
+  const historyYears = Array.from(new Set(timelineEvents.map(({ event }) => brokenSeason(event.on))))
+    .filter((year): year is number => year != null).sort((a, b) => b - a);
+  const visibleEvents = timelineEvents.filter(({ event }) => {
+    const year = brokenSeason(event.on);
+    return historySeason === "all" || (historySeason === "recent"
+      ? year === currentSeason || year === currentSeason - 1
+      : year === Number(historySeason));
+  });
 
   const teamGameRecords = useMemo(() => {
     return records.filter(r => 
@@ -325,64 +343,99 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
   }, [category, records]);
 
   return (
-    <section className="compact-history min-h-[calc(100vh-200px)] bg-surface px-5 py-5 text-text-primary sm:px-8">
-      <div aria-label="Record categories" className="mb-4 flex flex-nowrap gap-1 overflow-x-auto pb-1">
-        {recordSections.map((section) => (
-          <button
-            key={section.id}
-            type="button"
-            onClick={() => setCategory(section.id)}
-            title={section.description}
-            className={`shrink-0 whitespace-nowrap rounded border px-1.5 py-1.5 font-barlow-condensed text-[11px] font-bold uppercase tracking-wide ${category === section.id ? "border-accent bg-accent/10 text-accent" : "border-border text-text-secondary hover:text-text-primary"}`}
-          >
-            {section.label}
-          </button>
-        ))}
+    <section
+      className={`${styles.records} compact-history min-h-[calc(100vh-200px)] bg-surface px-5 py-5 text-text-primary sm:px-8`}
+      data-highlight-real={highlightReal}
+      data-highlight-simulated={highlightSimulated}
+    >
+      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 lg:flex-nowrap">
+        <div aria-label="Record categories" className="flex min-w-0 flex-nowrap gap-0.5 overflow-x-auto pb-1">
+          {recordSections.map((section) => (
+            <button
+              key={section.id}
+              type="button"
+              onClick={() => setCategory(section.id)}
+              title={section.description}
+              className={`shrink-0 whitespace-nowrap rounded border px-1 py-1.5 font-barlow-condensed text-[11px] font-bold uppercase tracking-wide ${category === section.id ? "border-accent bg-accent/10 text-accent" : "border-border text-text-secondary hover:text-text-primary"}`}
+            >
+              {section.label}
+            </button>
+          ))}
+        </div>
+        <div role="group" aria-label="Record highlights" className="ml-auto grid shrink-0 gap-0.5 whitespace-nowrap font-barlow-condensed text-[11px] font-semibold">
+          <label className="flex cursor-pointer items-center gap-1.5" title="Highlight records from the real IPL">
+            <input type="checkbox" checked={highlightReal} onChange={(event) => setHighlightReal(event.target.checked)} className="size-3 accent-amber-600" />
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-600" />
+            Highlight old records
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5" title="Highlight records set in this career">
+            <input type="checkbox" checked={highlightSimulated} onChange={(event) => setHighlightSimulated(event.target.checked)} className="size-3 accent-cyan-600" />
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-cyan-600" />
+            Highlight broken records
+          </label>
+        </div>
       </div>
 
-      {category !== "all" && <div className="mb-5 flex items-end justify-between gap-4 rounded-lg border border-border bg-bg/60 px-4 py-3"><div><p className="font-anton text-lg uppercase text-text-primary">{recordSections.find((section) => section.id === category)?.label}</p><p className="mt-1 text-[11px] text-text-secondary">{category === "recently_broken" ? `Records broken during the ${currentSeason - 1} and ${currentSeason} IPL seasons` : recordSections.find((section) => section.id === category)?.description}</p></div><span className="shrink-0 font-space-mono text-[9px] font-bold uppercase text-accent">{category === "recently_broken" ? timelineEvents.length : records.length} records</span></div>}
+      {category !== "all" && <div className="mb-5 flex flex-wrap items-end justify-between gap-4 rounded-lg border border-border bg-bg/60 px-4 py-3">
+        <div>
+          <p className="font-anton text-lg uppercase text-text-primary">{recordSections.find((section) => section.id === category)?.label}</p>
+          <p className="mt-1 text-[11px] text-text-secondary">{recordSections.find((section) => section.id === category)?.description}</p>
+        </div>
+        <div className="flex items-center gap-3">
+          {category === "recently_broken" && <select aria-label="Record history season" value={historySeason} onChange={(event) => setHistorySeason(event.target.value)} className="rounded border border-border bg-bg px-2 py-1 text-xs text-text-primary">
+            <option value="recent">Last two seasons</option>
+            <option value="all">All seasons</option>
+            {historyYears.map(year => <option key={year} value={year}>{year}</option>)}
+          </select>}
+          <span className="shrink-0 font-space-mono text-[9px] font-bold uppercase text-accent">{category === "recently_broken" ? visibleEvents.length : records.length} records</span>
+        </div>
+      </div>}
 
-      {category === "recently_broken" && timelineEvents.length === 0 && (
+      {category === "recently_broken" && visibleEvents.length === 0 && (
         <div className="mb-8 flex min-h-52 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-bg/40 px-6 text-center">
-          <p className="font-anton text-lg uppercase text-text-primary">No recently broken records</p>
-          <p className="mt-2 max-w-lg text-xs leading-relaxed text-text-secondary">Records broken during the {currentSeason - 1} or {currentSeason} seasons will appear here as the career progresses.</p>
+          <p className="font-anton text-lg uppercase text-text-primary">No records broken in this period</p>
         </div>
       )}
 
-      {category === "recently_broken" && timelineEvents.length > 0 && (
+      {category === "recently_broken" && visibleEvents.length > 0 && (
         <div className="relative mb-8 ml-2 border-l-2 border-accent/25 pl-6 sm:ml-4 sm:pl-8">
-          {timelineEvents.map(({ record, event }, index) => (
-            <article key={`${record.id}-${event.sequence}-${event.on}`} className={`relative ${index === timelineEvents.length - 1 ? "pb-0" : "pb-6"}`}>
-              <span className="absolute -left-[1.95rem] top-5 flex size-3.5 rounded-full border-[3px] border-surface bg-accent shadow-sm sm:-left-[2.45rem]" />
-              <div className="overflow-hidden rounded-xl border border-border bg-bg shadow-sm transition-colors hover:border-accent/60">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-surface/70 px-4 py-2.5">
-                  <span className="font-space-mono text-[9px] font-bold uppercase tracking-[0.14em] text-accent">Broken {event.on}</span>
-                  <span className="rounded-full border border-border bg-bg px-2 py-1 font-space-mono text-[7px] font-bold uppercase tracking-wider text-text-secondary">{labels[record.category] ?? recordSection(record).replaceAll("_", " ")}</span>
-                </div>
-                <div className="grid gap-4 p-4 md:grid-cols-[minmax(0,1fr)_minmax(15rem,0.8fr)] md:items-center">
-                  <div className="min-w-0">
-                    <h2 className="text-[14px] font-semibold leading-5 text-text-primary">{record.title}</h2>
-                    {record.lastExtendedOn && event.on === record.lastBrokenOn && (
-                      <p className="mt-2 font-space-mono text-[8px] font-bold uppercase text-warning">Extended by the holder on {record.lastExtendedOn}</p>
-                    )}
+          {visibleEvents.map(({ record, event }, index) => {
+            const baseline = realLifeBenchmarks.get(record.id);
+            const previousOrigin = baseline?.holder === event.previousHolder && baseline.value === event.previousValue
+              ? "real" : "simulated";
+            return (
+              <article key={`${record.id}-${event.sequence}-${event.on}`} className={`relative ${index === visibleEvents.length - 1 ? "pb-0" : "pb-6"}`}>
+                <span className="absolute -left-[1.95rem] top-5 flex size-3.5 rounded-full border-[3px] border-surface bg-accent shadow-sm sm:-left-[2.45rem]" />
+                <div className="overflow-hidden rounded-xl border border-border bg-bg shadow-sm transition-colors hover:border-accent/60">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-surface/70 px-4 py-2.5">
+                    <span className="font-space-mono text-[9px] font-bold uppercase tracking-[0.14em] text-accent">{event.matched ? "Matched" : event.extended ? "Extended" : "Broken"} {formatDisplayDate(event.on)}</span>
+                    <span className="rounded-full border border-border bg-bg px-2 py-1 font-space-mono text-[7px] font-bold uppercase tracking-wider text-text-secondary">{labels[record.category] ?? recordSection(record).replaceAll("_", " ")}</span>
                   </div>
-                  <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 rounded-lg border border-border/70 bg-surface/70 p-3">
+                  <div className="grid gap-4 p-4 md:grid-cols-[minmax(0,1fr)_minmax(15rem,0.8fr)] md:items-center">
                     <div className="min-w-0">
-                      <p className="font-space-mono text-[7px] font-bold uppercase text-text-secondary">Previous benchmark</p>
-                      <p className="mt-1 truncate text-[10px] font-semibold text-text-secondary">{event.previousHolder}</p>
-                      <p className="mt-0.5 font-anton text-lg leading-none text-text-secondary">{event.previousValue}</p>
+                      <h2 className="text-[14px] font-semibold leading-5 text-text-primary">{record.title}</h2>
+                      {record.lastExtendedOn && event.on === record.lastBrokenOn && !record.breakHistory?.some((entry) => entry.extended && entry.on === record.lastExtendedOn) && (
+                        <p className="mt-2 font-space-mono text-[8px] font-bold uppercase text-warning">Extended by the holder on {formatDisplayDate(record.lastExtendedOn)}</p>
+                      )}
                     </div>
-                    <span className="font-anton text-xl text-accent">→</span>
-                    <div className="min-w-0 text-right">
-                      <p className="font-space-mono text-[7px] font-bold uppercase text-accent">New record</p>
-                      <p className="mt-1 truncate text-[10px] font-semibold text-text-primary">{event.holder}</p>
-                      <p className="mt-0.5 font-anton text-2xl leading-none text-accent [overflow-wrap:anywhere]">{event.value}</p>
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 rounded-lg border border-border/70 bg-surface/70 p-3">
+                      <div data-record-origin={previousOrigin} className="min-w-0 rounded px-2 py-1">
+                        <p className="font-space-mono text-[7px] font-bold uppercase text-text-secondary">Previous benchmark</p>
+                        <p className="mt-1 truncate text-[10px] font-semibold text-text-secondary">{event.previousHolder}</p>
+                        <p className="mt-0.5 font-anton text-lg leading-none text-text-secondary">{event.previousValue}</p>
+                      </div>
+                      <span className="font-anton text-xl text-accent">→</span>
+                      <div data-record-origin="simulated" className="min-w-0 rounded px-2 py-1 text-right">
+                        <p className="font-space-mono text-[7px] font-bold uppercase text-accent">{event.matched ? "Matched record" : "New record"}</p>
+                        <p className="mt-1 truncate text-[10px] font-semibold text-text-primary">{event.holder}</p>
+                        <p className="mt-0.5 font-anton text-2xl leading-none text-accent [overflow-wrap:anywhere]">{event.value}</p>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
       )}
 
@@ -407,7 +460,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                   const teamInfo = getHistoryTeam(record.holder);
                   const primaryColor = teamInfo?.primaryColor ?? "#ccc";
                   return (
-                    <div key={record.id} className="grid grid-cols-[25px_1fr_65px_50px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+                    <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[25px_1fr_65px_50px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                       <span className="font-anton text-[11px] text-accent">{index + 1}</span>
                       <div className="flex items-center gap-1.5 truncate">
                         <span className="size-2 rounded-full border border-border shrink-0" style={{ backgroundColor: primaryColor }} />
@@ -438,7 +491,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                   const teamInfo = getHistoryTeam(record.holder);
                   const primaryColor = teamInfo?.primaryColor ?? "#ccc";
                   return (
-                    <div key={record.id} className="grid grid-cols-[25px_1fr_65px_50px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+                    <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[25px_1fr_65px_50px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                       <span className="font-anton text-[11px] text-accent">{index + 1}</span>
                       <div className="flex items-center gap-1.5 truncate">
                         <span className="size-2 rounded-full border border-border shrink-0" style={{ backgroundColor: primaryColor }} />
@@ -472,7 +525,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                   const teamInfo = getHistoryTeam(record.holder);
                   const primaryColor = teamInfo?.primaryColor ?? "#ccc";
                   return (
-                    <div key={record.id} className="grid grid-cols-[25px_1fr_65px_50px_100px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+                    <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[25px_1fr_65px_50px_100px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                       <span className="font-anton text-[11px] text-accent">{index + 1}</span>
                       <div className="flex items-center gap-1.5 truncate">
                         <span className="size-2 rounded-full border border-border shrink-0" style={{ backgroundColor: primaryColor }} />
@@ -505,7 +558,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                   const teamInfo = getHistoryTeam(record.holder);
                   const primaryColor = teamInfo?.primaryColor ?? "#ccc";
                   return (
-                    <div key={record.id} className="grid grid-cols-[25px_1fr_65px_50px_100px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+                    <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[25px_1fr_65px_50px_100px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                       <span className="font-anton text-[11px] text-accent">{index + 1}</span>
                       <div className="flex items-center gap-1.5 truncate">
                         <span className="size-2 rounded-full border border-border shrink-0" style={{ backgroundColor: primaryColor }} />
@@ -540,7 +593,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                 const teamSnippet = record.notes ? record.notes.split('·')[0].trim() : undefined;
                 const teamInfo = teamSnippet ? getHistoryTeam(teamSnippet) : undefined;
                 return (
-                  <div key={record.id} className="grid grid-cols-[35px_minmax(0,1fr)_70px_65px_55px] items-center rounded px-1 py-1 hover:bg-surface/5 whitespace-nowrap">
+                  <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[35px_minmax(0,1fr)_70px_65px_55px] items-center rounded px-1 py-1 hover:bg-surface/5 whitespace-nowrap">
                     <span className="font-anton text-[11px] text-accent">{index + 1}</span>
                     <span className="truncate font-bold text-text-primary">{record.holder}</span>
                     <span className="text-right font-bold text-accent">{Number.parseInt(displayRecordValue(record), 10)}</span>
@@ -569,7 +622,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                 const teamSnippet = record.notes ? record.notes.split('·')[0].trim() : undefined;
                 const teamInfo = teamSnippet ? getHistoryTeam(teamSnippet) : undefined;
                 return (
-                  <div key={record.id} className="grid grid-cols-[35px_minmax(0,1fr)_70px_65px_55px] items-center rounded px-1 py-1 hover:bg-surface/5 whitespace-nowrap">
+                  <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[35px_minmax(0,1fr)_70px_65px_55px] items-center rounded px-1 py-1 hover:bg-surface/5 whitespace-nowrap">
                     <span className="font-anton text-[11px] text-accent">{index + 1}</span>
                     <span className="truncate font-bold text-text-primary">{record.holder}</span>
                     <span className="text-right font-bold text-accent">{Number.parseInt(displayRecordValue(record), 10)}</span>
@@ -600,7 +653,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                   const teamSnippet = record.notes ? record.notes.split('·')[0].trim() : undefined;
                   const teamInfo = teamSnippet ? getHistoryTeam(teamSnippet) : undefined;
                   return (
-                    <div key={record.id} className="grid grid-cols-[35px_minmax(0,1fr)_70px_65px_55px] items-center rounded px-1 py-1 hover:bg-surface/5 whitespace-nowrap">
+                    <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[35px_minmax(0,1fr)_70px_65px_55px] items-center rounded px-1 py-1 hover:bg-surface/5 whitespace-nowrap">
                       <span className="font-anton text-[11px] text-accent">{index + 1}</span>
                       <span className="truncate font-bold text-text-primary">{record.holder}</span>
                       <span className="text-right font-bold text-accent">{Number.parseInt(displayRecordValue(record), 10)}</span>
@@ -629,7 +682,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                   const teamSnippet = record.notes ? record.notes.split('·')[0].trim() : undefined;
                   const teamInfo = teamSnippet ? getHistoryTeam(teamSnippet) : undefined;
                   return (
-                    <div key={record.id} className="grid grid-cols-[35px_minmax(0,1fr)_70px_65px_55px] items-center rounded px-1 py-1 hover:bg-surface/5 whitespace-nowrap">
+                    <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[35px_minmax(0,1fr)_70px_65px_55px] items-center rounded px-1 py-1 hover:bg-surface/5 whitespace-nowrap">
                       <span className="font-anton text-[11px] text-accent">{index + 1}</span>
                       <span className="truncate font-bold text-text-primary">{record.holder}</span>
                       <span className="text-right font-bold text-accent">{Number.parseInt(displayRecordValue(record), 10)}</span>
@@ -663,7 +716,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
               <span className="text-right text-ellipsis overflow-hidden">Match Context</span>
             </div>
             {battingPosScores.map((record) => (
-              <div key={record.id} className="grid grid-cols-[35px_1fr_65px_50px_140px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+              <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[35px_1fr_65px_50px_140px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                 <span className="font-anton text-[11px] text-accent">#{record.id.split('-').pop()}</span>
                 <span className="truncate font-bold text-text-primary">{record.holder}</span>
                 <span className="text-right font-bold text-accent">{displayScore(record.value)}</span>
@@ -694,7 +747,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
               const pos = record.id.split('-').pop();
               const posLabel = pos === "1" || pos === "2" ? "Opener" : `#${pos}`;
               return (
-                <div key={record.id} className="grid grid-cols-[35px_1fr_65px_50px_140px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+                <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[35px_1fr_65px_50px_140px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                   <span className="font-anton text-[10px] text-accent">{posLabel}</span>
                   <span className="truncate font-bold text-text-primary">{record.holder}</span>
                   <span className="text-right font-bold text-accent">{record.value}</span>
@@ -723,7 +776,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
               <span className="text-right text-ellipsis overflow-hidden">Wicket & Opponent</span>
             </div>
             {partnershipPosScores.map((record) => (
-              <div key={record.id} className="grid grid-cols-[35px_1.5fr_65px_50px_180px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+              <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[35px_1.5fr_65px_50px_180px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                 <span className="font-anton text-[11px] text-accent">#{record.id.split('-').pop()}</span>
                 <span className="truncate font-bold text-text-primary">{record.holder}</span>
                 <span className="text-right font-bold text-accent">{record.value}</span>
@@ -754,7 +807,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
               const ageToken = record.id.split('-').pop();
               const ageLabel = ageToken === "20" ? "U21" : `${ageToken} y/o`;
               return (
-                <div key={record.id} className="grid grid-cols-[50px_1.5fr_80px_60px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+                <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[50px_1.5fr_80px_60px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                   <span className="font-anton text-[11px] text-accent">{ageLabel}</span>
                   <span className="truncate font-bold text-text-primary">{record.holder}</span>
                   <span className="text-right font-bold text-accent">{record.value}</span>
@@ -784,7 +837,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
               const ageToken = record.id.split('-').pop();
               const ageLabel = ageToken === "20" ? "U21" : `${ageToken} y/o`;
               return (
-                <div key={record.id} className="grid grid-cols-[50px_1.5fr_80px_60px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+                <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[50px_1.5fr_80px_60px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                   <span className="font-anton text-[11px] text-accent">{ageLabel}</span>
                   <span className="truncate font-bold text-text-primary">{record.holder}</span>
                   <span className="text-right font-bold text-accent">{record.value}</span>
@@ -815,7 +868,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                   <span className="text-right text-ellipsis overflow-hidden">Season</span>
                 </div>
                 {fastestWickets.map((record) => (
-                  <div key={record.id} className="grid grid-cols-[80px_1fr_60px_50px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+                  <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[80px_1fr_60px_50px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                     <span className="font-bold text-accent truncate">{record.id.split('-')[1]} Wkts</span>
                     <span className="truncate text-text-primary">{record.holder}</span>
                     <span className="text-right font-bold text-text-primary">{record.value}</span>
@@ -841,7 +894,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                   <span className="text-right">Season</span>
                 </div>
                 {fastestSeasonRunsBalls.map((record) => (
-                  <div key={record.id} className="grid grid-cols-[80px_1fr_60px_50px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+                  <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[80px_1fr_60px_50px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                     <span className="font-bold text-accent truncate">{record.id.split('-')[1]} Runs</span>
                     <span className="truncate text-text-primary">{record.holder}</span>
                     <span className="text-right font-bold text-text-primary">{record.value}</span>
@@ -865,7 +918,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
                   <span className="text-right">Season</span>
                 </div>
                 {fastestSeasonRunsInnings.map((record) => (
-                  <div key={record.id} className="grid grid-cols-[80px_1fr_60px_50px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
+                  <div key={record.id} data-record-origin={recordOrigin(record)} className="grid grid-cols-[80px_1fr_60px_50px] items-center py-1 px-1 rounded hover:bg-surface/5 whitespace-nowrap overflow-hidden text-ellipsis">
                     <span className="font-bold text-accent truncate">{record.id.split('-')[1]} Runs</span>
                     <span className="truncate text-text-primary">{record.holder}</span>
                     <span className="text-right font-bold text-text-primary">{record.value}</span>
@@ -904,7 +957,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
               </div>
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {teamGameRecords.map((record) => (
-                  <article key={record.id} className="flex min-h-[13rem] flex-col overflow-hidden rounded-xl border border-border bg-surface p-4 shadow-sm transition-colors hover:border-accent/60">
+                  <article key={record.id} data-record-origin={recordOrigin(record)} className="flex min-h-[13rem] flex-col overflow-hidden rounded-xl border border-border bg-surface p-4 shadow-sm transition-colors hover:border-accent/60">
                     <p className="order-1 font-space-mono text-[8px] font-bold uppercase tracking-[0.16em] text-text-secondary">
                       {labels[record.category]}
                     </p>
@@ -932,7 +985,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
               </div>
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {teamSeasonalRecords.map((record) => (
-                  <article key={record.id} className="flex min-h-[13rem] flex-col overflow-hidden rounded-xl border border-border bg-surface p-4 shadow-sm transition-colors hover:border-accent/60">
+                  <article key={record.id} data-record-origin={recordOrigin(record)} className="flex min-h-[13rem] flex-col overflow-hidden rounded-xl border border-border bg-surface p-4 shadow-sm transition-colors hover:border-accent/60">
                     <p className="order-1 font-space-mono text-[8px] font-bold uppercase tracking-[0.16em] text-text-secondary">
                       {labels[record.category]}
                     </p>
@@ -965,7 +1018,7 @@ export default function MinorRecords({ minorRecords = MINOR_RECORDS, currentSeas
           ) : <div className="mb-4 border-b border-border/40 pb-2"><h3 className="font-anton text-sm uppercase tracking-wider text-text-primary">{recordSections.find((section) => section.id === category)?.label} records</h3><p className="font-space-mono text-[9px] text-text-secondary">{recordSections.find((section) => section.id === category)?.description}</p></div>}
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {nonTeamRecords.map((record) => (
-              <article key={record.id} className="flex min-h-[13rem] flex-col overflow-hidden rounded-xl border border-border bg-surface p-4 shadow-sm transition-colors hover:border-accent/60">
+              <article key={record.id} data-record-origin={recordOrigin(record)} className="flex min-h-[13rem] flex-col overflow-hidden rounded-xl border border-border bg-surface p-4 shadow-sm transition-colors hover:border-accent/60">
                 <p className="order-1 font-space-mono text-[8px] font-bold uppercase tracking-[0.16em] text-text-secondary">
                   {labels[record.category]}
                 </p>

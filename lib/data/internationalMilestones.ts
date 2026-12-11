@@ -1,3 +1,5 @@
+import { worldCupHosts } from "./internationalVenues";
+
 export interface InternationalMilestone {
   name: string;
   startsOn: string;
@@ -27,6 +29,32 @@ const published: readonly InternationalMilestone[] = [
   { name: "World Test Championship final", startsOn: "2035-06-07", hosts: [], window: "7–11 June 2035", format: "Test" },
   { name: "ODI World Cup", startsOn: "2035-10-02", hosts: [], window: "October–November 2035", format: "ODI" },
 ];
+
+const T20_HOST_NAMES: Record<string, string> = {
+  IND: "India", SL: "Sri Lanka", AUS: "Australia", NZ: "New Zealand",
+  ENG: "England", SA: "South Africa", WI: "West Indies",
+  IRE: "Ireland", SCO: "Scotland", ZIM: "Zimbabwe", USA: "United States",
+  BAN: "Bangladesh", PAK: "Pakistan", UAE: "United Arab Emirates",
+};
+
+const TEST_FINAL_HOSTS = [["England"], ["Australia"], ["South Africa"], ["New Zealand"], ["India"]];
+const ODI_WORLD_CUP_HOSTS = [["Australia", "New Zealand"], ["England", "Ireland", "Scotland"], ["South Africa", "Zimbabwe", "Namibia"], ["India", "Bangladesh"]];
+const CHAMPIONS_TROPHY_HOSTS = [["Sri Lanka"], ["South Africa"], ["United Arab Emirates"], ["England"], ["Pakistan"], ["India"]];
+
+function plannedHosts(event: InternationalMilestone, year: number): readonly string[] {
+  switch (event.name) {
+    case "T20 World Cup":
+      return worldCupHosts(year).map(country => T20_HOST_NAMES[country] ?? country);
+    case "World Test Championship final":
+      return TEST_FINAL_HOSTS[((year - 2033) / 2) % TEST_FINAL_HOSTS.length];
+    case "ODI World Cup":
+      return ODI_WORLD_CUP_HOSTS[((year - 2035) / 4) % ODI_WORLD_CUP_HOSTS.length];
+    case "Champions Trophy":
+      return CHAMPIONS_TROPHY_HOSTS[((year - 2033) / 4) % CHAMPIONS_TROPHY_HOSTS.length];
+    default:
+      return event.hosts;
+  }
+}
 
 export function internationalMilestonesForSeason(season: number): InternationalMilestone[] {
   const events = published.filter(event => event.startsOn.startsWith(String(season)));
@@ -61,5 +89,7 @@ export function internationalMilestonesForSeason(season: number): InternationalM
       window: `${window} ${season}`, format: "T20", hosts: [], projected: true,
     });
   }
-  return events.sort((a, b) => a.startsOn.localeCompare(b.startsOn));
+  return events
+    .map(event => event.hosts.length ? event : { ...event, hosts: plannedHosts(event, season), projected: true })
+    .sort((a, b) => a.startsOn.localeCompare(b.startsOn));
 }

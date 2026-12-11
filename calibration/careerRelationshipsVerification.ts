@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import {
   applyCareerRelationshipEvent, describeCareerRelationship, documentedRelationships, emptyCareerRelationshipState,
   progressCareerRelationships, progressInternationalRelationships, relationshipId, relationshipSoftCap,
-  relationshipsForPerson, type RelationshipMatch,
+  relationshipsForPerson, restoreDomesticRelationshipRatings, restoreFranchiseRelationshipRatings, type RelationshipMatch,
 } from "../lib/logic/careerRelationships";
 import { emptyCareerStaffState } from "../lib/logic/staffContracts";
 import type { Player } from "../lib/types";
@@ -22,7 +22,15 @@ assert.match(describeCareerRelationship(first.records[openingId], players), /ope
 assert.deepEqual(progressCareerRelationships({ state: first, season: 2027, players, staff, matches: [match(99)] }), first, "archive replay must not progress relationships twice");
 assert.equal(Object.values(first.records).filter((record) => record.source === "career" && record.subject.id === "a").length, 1, "only one new bond per player per season");
 const second = progressCareerRelationships({ state: first, season: 2028, players, staff, matches: Array.from({ length: 12 }, (_, index) => match(index + 12)) });
-assert.ok(second.records[openingId].rating > first.records[openingId].rating);
+assert.ok(second.records[openingId].rating >= first.records[openingId].rating + 14, "regular partnerships grow faster from shared appearances alone");
+const productiveOpeners = progressCareerRelationships({
+  state: first, season: 2028, players, staff,
+  matches: Array.from({ length: 12 }, (_, index) => {
+    const fixture = match(index + 12);
+    return { ...fixture, teams: [{ ...fixture.teams[0], openingStand: { runs: 64, balls: 40 } }] };
+  }),
+});
+assert.ok(productiveOpeners.records[openingId].rating > second.records[openingId].rating, "strong opening stands add growth beyond appearances");
 assert.match(describeCareerRelationship(second.records[openingId], players), /for T 12 times in 2027 and another 12 in 2028\./);
 assert.equal(describeCareerRelationship({
   ...second.records[openingId],
@@ -96,14 +104,104 @@ assert.ok(startingPair && startingPair.rating >= 90 && startingPair.source === "
 assert.ok(describeCareerRelationship(startingPair, seededPlayers).endsWith(startingPair.reason));
 assert.ok(relationshipsForPerson(emptyCareerRelationshipState(), seededPlayers, staff, { kind: "player", id: "head", name: "Travis Head" }).some(({ record }) => record.id === startingPair.id));
 
+const gill = { ...player("gill"), name: "Shubman Gill" };
+const sudharsan = { ...player("sudharsan"), name: "Sai Sudharsan" };
+const titans = { gill, sudharsan };
+const existingPair = Object.values(documentedRelationships(titans, staff)).find(record => record.type === "opening_partners")!;
+const teammatesId = relationshipId("franchise_teammates", existingPair.subject, existingPair.partner);
+const legacyPair = {
+  ...emptyCareerRelationshipState(),
+  records: {
+    [existingPair.id]: { ...existingPair, rating: 100 },
+    [teammatesId]: { ...existingPair, id: teammatesId, type: "franchise_teammates", source: "career" as const, rating: 95 },
+  },
+};
+for (const person of [existingPair.subject, existingPair.partner]) {
+  const rows = relationshipsForPerson(legacyPair, titans, staff, person).filter(({ partner }) => partner.kind === "player");
+  assert.equal(rows.length, 1, "Each profile should display just one relationship for the pair");
+  assert.equal(rows[0].record.type, "opening_partners");
+  assert.equal(rows[0].record.rating, 100);
+  assert.match(rows[0].description, /opening partnership[\s\S]*Longtime Teammates/);
+}
+const idolRows = relationshipsForPerson(legacyPair, titans, staff, existingPair.subject,
+  { playerId: sudharsan.id, name: sudharsan.name, rating: 98, reason: "Models his batting on Sudharsan." }).filter(({ partner }) => partner.kind === "player");
+assert.equal(idolRows.length, 1, "A generated idol must share the existing relationship row");
+assert.match(idolRows[0].description, /Generated inspiration/);
+assert.equal(Object.keys(legacyPair.records).length, 2, "Grouping must preserve both records as evidence for simulation");
+
 const cohortPlayers = {
   youth1: { ...player("youth1"), age: 20, youthPathwayId: "Karnataka:669", careerState: { origin: "generated", generatedSeason: 2027 } },
   youth2: { ...player("youth2"), age: 21, youthPathwayId: "Karnataka:669", careerState: { origin: "generated", generatedSeason: 2027 } },
 } as unknown as Record<string, Player>;
 const cohort = progressCareerRelationships({ state: emptyCareerRelationshipState(), season: 2027, players: cohortPlayers, staff, matches: [] });
 assert.equal(Object.values(cohort.records).filter((record) => record.type === "domestic_roots").length, 1);
+const roots = Object.values(cohort.records).find((record) => record.type === "domestic_roots")!;
+assert.equal(roots.rating, 55, "a shared youth cohort starts above a newly formed teammate relationship");
 const cohortLater = progressCareerRelationships({ state: cohort, season: 2028, players: cohortPlayers, staff, matches: [] });
-assert.equal(Object.values(cohortLater.records).find((record) => record.type === "domestic_roots")?.rating, Object.values(cohort.records).find((record) => record.type === "domestic_roots")?.rating, "background roots do not progress");
+assert.equal(cohortLater.records[roots.id].rating, roots.rating, "the passage of time alone does not grow a domestic bond");
+const teammates = (ids: string[], count: number): RelationshipMatch[] => Array.from({ length: count }, (_, index) => ({
+  id: `teammates-${index}`,
+  teams: [{ teamId: "T", playerIds: ids, openingIds: [], bowlerIds: [], paceIds: [], spinIds: [] }],
+}));
+const cohortReunited = progressCareerRelationships({ state: cohortLater, season: 2029, players: cohortPlayers, staff, matches: teammates(Object.keys(cohortPlayers), 12) });
+assert.ok(cohortReunited.records[roots.id].rating > roots.rating, "a shared XI strengthens domestic roots");
+const cohortNational = progressInternationalRelationships({ state: cohortReunited, season: 2029, players: cohortPlayers, staff,
+  fixtures: Array.from({ length: 12 }, (_, index) => ({ id: `cohort-intl-${index}`, played: true, xiA: Object.keys(cohortPlayers) })),
+});
+assert.ok(cohortNational.records[roots.id].rating > cohortReunited.records[roots.id].rating, "international teammates can strengthen their domestic bond");
+assert.ok(cohortNational.records[roots.id].rating <= roots.rating + 10, "IPL and international contact share one domestic growth cap");
+const legacy = { ...cohort, records: { [roots.id]: { ...roots, rating: 35 } } };
+assert.equal(restoreDomesticRelationshipRatings(legacy, cohortPlayers).records[roots.id].rating, 55, "existing saves recover credit for the cohort");
+assert.equal(restoreDomesticRelationshipRatings(cohortReunited, cohortPlayers), cohortReunited, "the migration preserves subsequent growth");
+
+const franchiseId = relationshipId("franchise_teammates", subject, partner);
+for (const [type, role, style] of [["pace_tandem", "Pace Bowler", "paceIds"], ["spin_twins", "Spin Bowler", "spinIds"]] as const) {
+  const bowlers = { a: player("a", role), b: player("b", role) };
+  const tandemId = relationshipId(type, subject, partner);
+  const sharedSpells = (figures?: { balls: number; runsConceded: number; wickets: number }): RelationshipMatch[] =>
+    Array.from({ length: 10 }, (_, index) => ({
+      id: `tandem-${index}`,
+      teams: [{
+        teamId: "T", playerIds: ["a", "b"], bowlerIds: ["a", "b"], openingIds: [], paceIds: [], spinIds: [],
+        [style]: ["a", "b"], bowlingFigures: figures && { a: figures, b: figures },
+      }],
+    }));
+  const initial = progressCareerRelationships({ state: emptyCareerRelationshipState(), season: 2027, staff, players: bowlers, matches: sharedSpells() });
+  const afterSeason = (figures?: { balls: number; runsConceded: number; wickets: number }) =>
+    progressCareerRelationships({ state: initial, season: 2028, staff, players: bowlers, matches: sharedSpells(figures) }).records[tandemId];
+  const baseline = afterSeason();
+  const efficient = afterSeason({ balls: 24, runsConceded: 25, wickets: 2 });
+  assert.ok(efficient.rating > baseline.rating, `${type} grows faster after repeated efficient wicket-taking spells`);
+  assert.equal(efficient.exposure, baseline.exposure, "the performance bonus does not inflate shared appearances");
+  assert.equal(afterSeason({ balls: 24, runsConceded: 46, wickets: 2 }).rating, baseline.rating, "expensive wickets do not earn the bonus");
+  assert.equal(afterSeason({ balls: 24, runsConceded: 25, wickets: 0 }).rating, baseline.rating, "economy alone does not earn the tandem bonus");
+  assert.equal(afterSeason({ balls: 6, runsConceded: 1, wickets: 2 }).rating, baseline.rating, "short spells do not earn the tandem bonus");
+}
+const firstMeetings = teammates(["a", "b"], 16);
+const newTeammates = progressCareerRelationships({ state: emptyCareerRelationshipState(), season: 2030, players, staff, matches: firstMeetings });
+const sharedHistory = [2027, 2028, 2029, 2031].map(season => ({ teamId: "T", season: String(season), price: 10 }));
+const establishedTeammates = progressCareerRelationships({ state: emptyCareerRelationshipState(), season: 2030, staff, matches: firstMeetings,
+  players: { a: { ...players.a, iplHistory: sharedHistory }, b: { ...players.b, iplHistory: sharedHistory } },
+});
+assert.equal(establishedTeammates.records[franchiseId].rating - newTeammates.records[franchiseId].rating, 15, "each prior shared season contributes, with no credit for future contracts");
+
+let decadeTogether = newTeammates;
+for (let season = 2031; season <= 2039; season += 1) {
+  decadeTogether = progressCareerRelationships({ state: decadeTogether, season, players, staff, matches: teammates(["a", "b"], 5) });
+}
+const decadeBond = decadeTogether.records[franchiseId];
+assert.ok(decadeBond.rating >= 80, "ten shared club seasons strengthen the bond even with limited overlap in the XI");
+
+const savedDecade = {
+  ...decadeTogether,
+  records: { ...decadeTogether.records, [franchiseId]: { ...decadeBond, rating: 67 } },
+};
+const restoredDecade = restoreFranchiseRelationshipRatings(savedDecade, players);
+assert.ok(restoredDecade.records[franchiseId].rating >= 80, "existing saves recover credit for ten shared seasons");
+assert.equal(restoreFranchiseRelationshipRatings(restoredDecade, players), restoredDecade, "loading the same history again does not add points");
+const dormantDecade = progressCareerRelationships({ state: restoredDecade, season: 2040, players, staff, matches: [] });
+assert.equal(dormantDecade.records[franchiseId].rating, restoredDecade.records[franchiseId].rating - 2);
+assert.equal(restoreFranchiseRelationshipRatings(dormantDecade, players), dormantDecade, "loading a save preserves dormancy and its rating decay");
 
 const longCareerPlayers = Object.fromEntries(Array.from({ length: 11 }, (_, index) => [`long-${index}`, player(`long-${index}`)]));
 let longCareer = emptyCareerRelationshipState();

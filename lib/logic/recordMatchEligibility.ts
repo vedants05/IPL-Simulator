@@ -15,7 +15,7 @@ export function isUninterruptedTwentyOverMatch(match: RecordMatchWeatherSource):
 }
 
 export function requiresFullLengthMinorRecord(id: string): boolean {
-  return ["largest-victory-balls", "largest-victory-runs", "lowest-score-defended", "lowest-team-score-final"].includes(id)
+  return ["largest-victory-balls", "largest-victory-runs", "narrowest-victory-runs", "lowest-score-defended", "lowest-team-score-final"].includes(id)
     || id.startsWith("lowest-score-") || id.startsWith("lowest-defended-totals-")
     || id.startsWith("powerplay-") || id.startsWith("death-overs-");
 }

@@ -1,5 +1,16 @@
 import type { MatchSimulationRecord } from "./matchSimulation";
 
+import { countBowlingHatTricks } from "./bowlingHatTricks";
+
+export function countBowlingDotBalls(overs: readonly { deliveries: readonly { bowlerId: string; isLegal: boolean; totalRuns: number }[] }[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const over of overs) for (const delivery of over.deliveries) {
+    const dot = delivery.isLegal && delivery.totalRuns === 0 ? 1 : 0;
+    counts.set(delivery.bowlerId, (counts.get(delivery.bowlerId) ?? 0) + dot);
+  }
+  return counts;
+}
+
 const DATABASE_NAME = "ipl-simulator-match-archive";
 const DATABASE_VERSION = 1;
 const STORE_NAME = "simulations";
@@ -188,6 +199,16 @@ export async function deleteMatchSimulationsBeforeSeason(
   }).finally(() => database.close());
 }
 
+export function bowlingPhaseExpectedRuns(overs: MatchSimulationRecord["innings"][number]["oversDetail"]): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const over of overs) {
+    const legalBalls = over.deliveries.filter((ball) => ball.isLegal).length;
+    const benchmark = over.number <= 6 ? 8.5 : over.number >= 16 ? 9.8 : 7.6;
+    totals.set(over.bowlerId, (totals.get(over.bowlerId) ?? 0) + legalBalls * benchmark / 6);
+  }
+  return totals;
+}
+
 /**
  * Local storage retains everything required for standings, scorecards and
  * summaries. Delivery arrays live in IndexedDB because a full 70-match season
@@ -196,14 +217,29 @@ export async function deleteMatchSimulationsBeforeSeason(
 export function compactMatchSimulation(
   simulation: MatchSimulationRecord,
 ): MatchSimulationRecord {
-  const compactInnings = (innings: MatchSimulationRecord["innings"][number]) => ({
-    ...innings,
-    phaseRuns: innings.oversDetail?.length ? {
-      powerplay: innings.oversDetail.filter(over => over.number <= 6).reduce((total, over) => total + over.runs, 0),
-      death: innings.oversDetail.filter(over => over.number >= 16 && over.number <= 20).reduce((total, over) => total + over.runs, 0),
-    } : innings.phaseRuns,
-    oversDetail: [],
-  });
+  const compactInnings = (innings: MatchSimulationRecord["innings"][number]) => {
+    const overs = innings.oversDetail;
+    const completeOvers = overs?.length && overs.every((over) => Array.isArray(over?.deliveries))
+      ? overs : undefined;
+    const dots = completeOvers ? countBowlingDotBalls(completeOvers) : undefined;
+    const phaseExpectations = completeOvers ? bowlingPhaseExpectedRuns(completeOvers) : undefined;
+    return {
+      ...innings,
+      bowling: dots ? innings.bowling.map((entry) => ({
+        ...entry,
+        dotBalls: dots.get(entry.id) ?? 0,
+        phaseExpectedRuns: phaseExpectations?.get(entry.id),
+      })) : innings.bowling,
+      phaseRuns: completeOvers ? {
+        powerplay: completeOvers.filter(over => over.number <= 6).reduce((total, over) => total + over.runs, 0),
+        death: completeOvers.filter(over => over.number >= 16 && over.number <= 20).reduce((total, over) => total + over.runs, 0),
+      } : innings.phaseRuns,
+      bowlingHatTricks: completeOvers
+        ? countBowlingHatTricks(completeOvers.flatMap((over) => over.deliveries))
+        : innings.bowlingHatTricks,
+      oversDetail: [],
+    };
+  };
   return {
     ...simulation,
     innings: [

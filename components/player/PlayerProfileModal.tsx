@@ -13,7 +13,7 @@ import { formatDisplayDate, formatLongDisplayDate } from "@/lib/logic/displayDat
 import { formatStatValue } from "@/lib/logic/statFormatting";
 import { formatTopSevenBattingPositions } from "@/lib/logic/playerBattingPositions";
 import { classifyBowlingUsage } from "@/lib/logic/playerBowlingUsage";
-import { describeCareerRelationship, relationshipProfileLabel, relationshipsForPerson } from "@/lib/logic/careerRelationships";
+import { relationshipProfileLabel, relationshipsForPerson } from "@/lib/logic/careerRelationships";
 import { evaluateHallOfFameSource } from "@/lib/logic/hallOfFame";
 import { hallOfFameStanding, clubLegacyStanding } from "@/lib/logic/playerProfileLabels";
 import { buildInternationalSelectionPerformance } from "@/lib/logic/internationalSelectionPerformance";
@@ -26,6 +26,7 @@ import { ScoutNotesTile } from "@/components/player/ScoutNotesTile";
 import ExpandableProfileTile from "./ExpandableProfileTile";
 import ClubLegacySelector from "./ClubLegacySelector";
 import PlayerFormTile from "./PlayerFormTile";
+import { PlayerDevelopmentBreakdown } from "./PlayerDevelopmentBreakdown";
 import InternationalSelectionDetails from "./InternationalSelectionDetails";
 import { AuctionValueTile } from "@/components/player/AuctionValueTile";
 import { PlayerCompetitionTile } from "@/components/player/PlayerCompetitionTile";
@@ -36,6 +37,8 @@ import { HISTORICAL_LEAGUE_HISTORY } from "@/lib/data/leagueHistory";
 import { playerHonours } from "@/lib/logic/playerHonours";
 import type { InternationalCareerState } from "@/lib/logic/international";
 import {
+  buildPlayerTeamHistoryTimeline,
+  getInjuryReplacementHistoryNote,
   getPlayerSeasonHistory,
   mergePlayerIplHistory,
   protectCompletedSeasonTeamsFromTrades,
@@ -46,11 +49,9 @@ import {
   wasPlayerAcquiredViaRtm,
 } from "@/lib/logic/playerHistory";
 import { retiredSnapshotPlayer } from "@/lib/logic/retiredSnapshotPlayer";
+import { portraitAgeOnDate } from "@/lib/logic/faceAge";
+import { playerFaceRecipe } from "@/lib/logic/regenFace";
 import type { Player } from "@/lib/types";
-
-function formatDateOfBirth(dateStr?: string | null): string {
-  return dateStr?.trim() ? formatDisplayDate(dateStr.trim()) : "Not available";
-}
 
 const NATIONAL_CAP_COLORS: Record<string, string> = {
   india: "#1d4ed8", indian: "#1d4ed8", ind: "#1d4ed8",
@@ -82,6 +83,29 @@ const NATIONAL_CAP_COLORS: Record<string, string> = {
   jersey: "#b91c1c", jer: "#b91c1c",
 };
 
+export interface ProfileMatchInnings {
+  batting: Array<{
+    id: string;
+    runs?: number;
+    balls?: number;
+    fours?: number;
+    sixes?: number;
+    notOut?: boolean;
+    dismissal?: string;
+    didNotBat?: boolean;
+  }>;
+  bowling: Array<{
+    id: string;
+    overs?: number;
+    balls?: number;
+    runsConceded?: number;
+    wickets?: number;
+    maidens?: number;
+    dotBalls?: number;
+  }>;
+  oversDetail?: Array<{ deliveries: Array<{ bowlerId: string; isLegal: boolean; totalRuns: number }> }>;
+}
+
 export interface ProfileModalMatch {
   id: string;
   matchNumber?: number;
@@ -94,46 +118,11 @@ export interface ProfileModalMatch {
     playerOfTheMatchId?: string;
     lineups?: Record<string, { startingXI?: string[]; finalXI?: string[]; impactSubs?: string[] }>;
     impactDecisions?: Array<{ teamId: string; used: boolean; incomingPlayerId?: string }>;
-    innings?: Array<{
-      batting: Array<{ id: string; runs?: number; balls?: number; fours?: number; sixes?: number; notOut?: boolean; dismissal?: string }>;
-      bowling: Array<{ id: string; wickets?: number; overs?: number; runsConceded?: number }>;
-    }>;
+    innings?: ProfileMatchInnings[];
   };
   scorecard?: {
-    inningsA: {
-      batting: Array<{
-        id: string;
-        runs?: number;
-        balls?: number;
-        fours?: number;
-        sixes?: number;
-        notOut?: boolean;
-        dismissal?: string;
-      }>;
-      bowling: Array<{
-        id: string;
-        overs?: number;
-        runsConceded?: number;
-        wickets?: number;
-      }>;
-    };
-    inningsB: {
-      batting: Array<{
-        id: string;
-        runs?: number;
-        balls?: number;
-        fours?: number;
-        sixes?: number;
-        notOut?: boolean;
-        dismissal?: string;
-      }>;
-      bowling: Array<{
-        id: string;
-        overs?: number;
-        runsConceded?: number;
-        wickets?: number;
-      }>;
-    };
+    inningsA: ProfileMatchInnings;
+    inningsB: ProfileMatchInnings;
   };
 }
 
@@ -150,6 +139,8 @@ interface PlayerPersonnelRelationship {
 
 const PlayerEditorModal = dynamic(() => import("@/components/player/PlayerEditorModal").then(module => module.PlayerEditorModal));
 const LinkedStaffProfile = dynamic(() => import("@/components/club/StaffManagementPage").then((module) => module.LinkedStaffProfile), { ssr: false });
+const PlayerPortrait = dynamic(() => import("@/components/shared/RegenFacePortrait"), { ssr: false });
+const PlayerPortraitDialog = dynamic(() => import("./PlayerPortraitEditor"), { ssr: false });
 
 export interface PlayerProfileModalProps {
   playerId: string | null;
@@ -246,10 +237,13 @@ export function PlayerProfileModal({
   const currentDate = useGameStore((state) => state.currentDate);
   const auction = useGameStore((state) => state.auction);
   const retiredPlayerSnapshots = useGameStore((state) => state.retiredPlayerSnapshots);
+  const careerRetirementHistory = useGameStore((state) => state.careerRetirementHistory);
+  const retiredPlayerIds = useMemo(() => new Set(careerRetirementHistory.map((record) => record.playerId)), [careerRetirementHistory]);
   const simulatedLeagueHistory = useGameStore((state) => state.simulatedLeagueHistory);
   const clubFigureProgression = useGameStore((state) => state.clubFigureProgression);
   const clubFigureTierOverrides = useGameStore((state) => state.clubFigureTierOverrides);
   const tradeRecords = useGameStore((state) => state.tradeRecords);
+  const injuryReplacementRecords = useGameStore((state) => state.injuryReplacementRecords);
   const careerSeasonArchives = useGameStore((state) => state.careerSeasonArchives);
   const internalShortlist = useGameStore((state) => state.playerShortlist);
   const setInternalShortlist = useGameStore((state) => state.setPlayerShortlist);
@@ -257,6 +251,7 @@ export function PlayerProfileModal({
   const playerOverride = useGameStore((state) => (viewedPlayerId ? state.playerOverrides[viewedPlayerId] : undefined));
   const frozenAttributes = useGameStore((state) => (viewedPlayerId ? state.frozenPlayerAttributes[viewedPlayerId] : undefined));
   const [isEditing, setIsEditing] = useState(false);
+  const [portraitPlayerId, setPortraitPlayerId] = useState<string | null>(null);
   const { enabled: editorEnabled } = useEditorAccess();
   useEffect(() => { if (!editorEnabled) setIsEditing(false); }, [editorEnabled]);
   const activePlayer = preview?.player ?? (viewedPlayerId ? players[viewedPlayerId] ?? null : null);
@@ -321,7 +316,7 @@ export function PlayerProfileModal({
   }, [profileTab, retiredSnapshot, viewedPlayerId]);
 
   useEffect(() => {
-    if (!playerId || linkedStaffId || returnTo) return;
+    if (!playerId || linkedStaffId || returnTo || portraitPlayerId) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -329,11 +324,15 @@ export function PlayerProfileModal({
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [onClose, playerId, linkedStaffId, returnTo]);
+  }, [onClose, playerId, linkedStaffId, returnTo, portraitPlayerId]);
 
-  const profilePlayer: Player | null = viewedPlayerId
-    ? activePlayer ?? (retiredSnapshot ? retiredSnapshotPlayer(retiredSnapshot) : null)
-    : null;
+  const profilePlayer = useMemo(() => {
+    if (!viewedPlayerId) return null;
+    if (!retiredSnapshot) return activePlayer;
+
+    const player = retiredSnapshotPlayer(retiredSnapshot);
+    return { ...player, age: Math.floor(portraitAgeOnDate(player.dateOfBirth, currentDate, player.age)) };
+  }, [viewedPlayerId, activePlayer, retiredSnapshot, currentDate]);
   const detailedPlayer = useMemo(() => profilePlayer
     ? { ...profilePlayer, ...playerHonours(profilePlayer, retiredSnapshot ? [...HISTORICAL_LEAGUE_HISTORY, ...simulatedLeagueHistory] : simulatedLeagueHistory, Boolean(retiredSnapshot)) }
     : null, [profilePlayer, simulatedLeagueHistory, retiredSnapshot]);
@@ -362,7 +361,7 @@ export function PlayerProfileModal({
         subject_reason: "Sample staff relationship for the test profile.",
       }))]
     : detailedPlayer
-    ? relationshipsForPerson(careerRelationships, players, careerStaff, { kind: "player", id: detailedPlayer.id, name: detailedPlayer.name }).map(({ record, partner }, index) => ({
+    ? relationshipsForPerson(careerRelationships, players, careerStaff, { kind: "player", id: detailedPlayer.id, name: detailedPlayer.name }, detailedPlayer.idol).map(({ record, partner, description }, index) => ({
       dynamic_id: index,
       dynamic_type_name: relationshipProfileLabel(record),
       rating: record.rating,
@@ -370,20 +369,13 @@ export function PlayerProfileModal({
       partner_type: partner.kind,
       partner_id: partner.kind === "staff" ? Object.values(careerStaff.contracts).find((contract) => contract.staffSlug === partner.id)?.staffId ?? "" : partner.id,
       partner_role: partner.kind === "staff" ? "Staff" : "Player",
-      subject_reason: describeCareerRelationship(record, players),
+      subject_reason: description,
     })) : [];
-  const profileRelationships: PlayerPersonnelRelationship[] = detailedPlayer?.idol
-    ? [...savedRelationships, {
-      dynamic_id: -1,
-      dynamic_type_name: "Idol",
-      rating: detailedPlayer.idol.rating,
-      partner_name: detailedPlayer.idol.name,
-      partner_type: "player" as const,
-      partner_id: detailedPlayer.idol.playerId,
-      partner_role: "Player",
-      subject_reason: `Generated inspiration. ${detailedPlayer.idol.reason}`,
-    }].sort((a, b) => b.rating - a.rating)
-    : savedRelationships;
+  const profileRelationships = savedRelationships.map((relationship) => ({
+    ...relationship,
+    isRetiredWithoutProfile: relationship.partner_type === "player" && retiredPlayerIds.has(relationship.partner_id)
+      && !players[relationship.partner_id] && !retiredPlayerSnapshots[relationship.partner_id],
+  }));
   const careerT20Matches = (detailedPlayer?.careerStats?.batting.matches ?? 0) + (additionalCareerT20Stats?.matches ?? 0);
   const careerT20Innings = (detailedPlayer?.careerStats?.batting.innings ?? 0) + (additionalCareerT20Stats?.matches ?? 0);
   const careerT20Runs = (detailedPlayer?.careerStats?.batting.runs ?? 0) + (additionalCareerT20Stats?.runs ?? 0);
@@ -687,6 +679,9 @@ export function PlayerProfileModal({
 
     return protectCompletedSeasonTeamsFromTrades(history, detailedPlayer.id, tradeRecords);
   }, [currentSeasonHistory, currentIplHistoryStats, currentSeason, detailedPlayer, tradeRecords]);
+  const teamHistoryTimeline = useMemo(() => detailedPlayer
+    ? buildPlayerTeamHistoryTimeline(detailedPlayerHistory, detailedPlayer.id, tradeRecords)
+    : [], [detailedPlayer, detailedPlayerHistory, tradeRecords]);
 
   const teamHistoryIplStats = useMemo(() => {
     const bySeason = new Map<string, { matches: number; runs: number; wickets: number }>();
@@ -722,6 +717,9 @@ export function PlayerProfileModal({
 
   if (linkedStaffId) return <LinkedStaffProfile staffId={linkedStaffId} customFixtures={customFixtures} onClose={() => setLinkedStaffId(null)} />;
   if (!detailedPlayer) return null;
+  const portrait = playerFaceRecipe(detailedPlayer);
+  const canEditPortrait = Boolean(activePlayer && !preview);
+  const PortraitFrame = canEditPortrait ? "button" : "div";
 
   const currentTeam = teams[detailedPlayer.currentTeamId ?? ""];
   const isRetired = Boolean(retiredSnapshot);
@@ -904,13 +902,15 @@ export function PlayerProfileModal({
         <header className="max-h-[45vh] shrink-0 overflow-y-auto border-b-2 border-border bg-surface px-4 pt-3 pb-1">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-stretch lg:justify-between">
           <div className="flex min-w-0 flex-1 items-start gap-3">
-          <div
-            role="img"
-            aria-label={detailedPlayer.name + " portrait"}
-            className="grid h-24 w-20 shrink-0 place-items-center overflow-hidden rounded border border-border bg-bg/60 text-text-secondary"
+          <PortraitFrame
+            {...(canEditPortrait ? { type: "button" as const, onClick: () => setPortraitPlayerId(detailedPlayer.id) } : { role: "img" })}
+            aria-label={canEditPortrait ? `Edit portrait for ${detailedPlayer.name}` : `${detailedPlayer.name} portrait`}
+            className="relative grid h-24 w-20 shrink-0 place-items-center overflow-hidden rounded border border-border bg-bg/60 text-text-secondary enabled:hover:border-accent"
           >
-            <UserRound size={40} strokeWidth={1.25} aria-hidden="true" />
-          </div>
+            {portrait ? <PlayerPortrait recipe={portrait} age={detailedPlayer.age} playerId={detailedPlayer.id} />
+              : <UserRound size={40} strokeWidth={1.25} aria-hidden="true" />}
+            {canEditPortrait && <span className="absolute bottom-0 right-0 rounded-tl border-l border-t border-border bg-surface p-1" aria-hidden="true"><Pencil size={10} /></span>}
+          </PortraitFrame>
           <div className="min-w-0 flex-1">
             <div className="mb-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
               <p className="inline-flex items-center font-space-mono text-[12px] font-bold uppercase text-text-secondary sm:text-[13px]">
@@ -985,16 +985,13 @@ export function PlayerProfileModal({
                 );
               })()}
             </div>
-            <div className="flex min-w-0 items-center gap-x-3 overflow-x-auto py-1">
-              <h3 className="min-w-0 shrink truncate font-anton text-[32px] uppercase leading-none text-text-primary sm:text-[38px]" title={developerToolsEnabled ? undefined : detailedPlayer.name} data-developer-tooltip={developerToolsEnabled ? developerPlayerRatings(detailedPlayer) : undefined} tabIndex={developerToolsEnabled ? 0 : undefined}>{detailedPlayer.name}</h3>
-              <div className="grid min-h-10 shrink-0 grid-rows-2 self-center font-space-mono text-[12px] font-bold uppercase leading-none tracking-wider text-text-secondary sm:text-[13px]">
-                <span className="flex items-center gap-2 whitespace-nowrap">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-1">
+              <h3 className="min-w-0 max-w-full break-words font-anton text-[32px] uppercase leading-none text-text-primary sm:text-[38px]" title={developerToolsEnabled ? undefined : detailedPlayer.name} data-developer-tooltip={developerToolsEnabled ? developerPlayerRatings(detailedPlayer) : undefined} tabIndex={developerToolsEnabled ? 0 : undefined}>{detailedPlayer.name}</h3>
+              <div className="grid min-h-10 min-w-0 max-w-full self-center font-space-mono text-[12px] font-bold uppercase leading-none tracking-wider text-text-secondary sm:text-[13px]">
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   {nationalityLabel}{detailedPlayer.state?.trim() ? ` (${detailedPlayer.state.trim()})` : ""}
                   {detailedPlayer.nationality === "Overseas" && (
                     <span className="rounded-[2px] px-1.5 py-0.5 text-[8px] font-bold text-white" style={{ backgroundColor: currentTeam?.primaryColor ?? "var(--accent)" }}>OS</span>
-                  )}
-                  {isT20IRetiredOn(detailedPlayer, currentDate) && (
-                    <span className="inline-flex h-4 items-center rounded-[2px] border border-slate-400/40 bg-slate-500/15 px-1.5 text-[8px] font-bold leading-none text-text-secondary" title={t20iRetirementDescription(detailedPlayer)}>T20I Retired{detailedPlayer.t20iRetirement?.effectiveOn ? ` · ${formatDisplayDate(detailedPlayer.t20iRetirement.effectiveOn)}` : ""}</span>
                   )}
                   <span
                     className="rounded-[2px] border px-1.5 py-0.5 text-[8px] font-bold"
@@ -1005,12 +1002,17 @@ export function PlayerProfileModal({
                     {detailedPlayer.isCapped ? "Capped" : "Uncapped"}
                   </span>
                 </span>
-                <span className="flex h-[17px] items-baseline self-end gap-2 whitespace-nowrap pb-1">
-                  <span>Age {detailedPlayer.age} · {formatDateOfBirth(detailedPlayer.dateOfBirth)}</span>
+                <span className="flex min-h-[17px] flex-wrap items-baseline self-end gap-1 whitespace-nowrap pb-1">
+                  <span>Age {detailedPlayer.age} · {formatDisplayDate(detailedPlayer.dateOfBirth) || "Not available"}</span>
                   {detailedPlayer.isCapped && detailedPlayer.internationalDebutDate
                     && detailedPlayer.internationalDebutDate <= currentDate && (
-                    <span className="inline-flex h-4 items-center rounded-[2px] border border-border bg-bg px-1.5 text-[8px] font-bold leading-none text-text-secondary">
-                      Intl debut · {formatDateOfBirth(detailedPlayer.internationalDebutDate)}
+                    <span className="inline-flex h-4 items-center gap-1 rounded-[2px] border border-border bg-bg px-1 text-[8px] font-bold leading-none tracking-normal text-text-secondary">
+                      Intl debut <time dateTime={detailedPlayer.internationalDebutDate}>{formatDisplayDate(detailedPlayer.internationalDebutDate) || "Not available"}</time>
+                    </span>
+                  )}
+                  {isT20IRetiredOn(detailedPlayer, currentDate) && (
+                    <span className="inline-flex h-4 items-center gap-1 rounded-[2px] border border-text-primary bg-slate-500/15 px-1 text-[8px] font-bold leading-none tracking-normal text-text-secondary" title={t20iRetirementDescription(detailedPlayer)}>
+                      T20I Retired {detailedPlayer.t20iRetirement?.effectiveOn && <time dateTime={detailedPlayer.t20iRetirement.effectiveOn}>{formatDisplayDate(detailedPlayer.t20iRetirement.effectiveOn)}</time>}
                     </span>
                   )}
                 </span>
@@ -1311,31 +1313,33 @@ export function PlayerProfileModal({
 
             {!isRetired && profileTab === "info" && (
               <div className="col-start-1 row-start-3 flex h-full min-h-0 items-start overflow-hidden" style={{ width: `calc(100% + ${bottomRowOverlap}px)` }}>
-              <ExpandableProfileTile key={viewedPlayerId} label="personnel relationships" expandedWidthMultiplier={1.5 + 100 / (260 + relationshipsExtraWidth)} expansionScale={1.9} className="h-full min-h-0 shrink-0" style={{ width: 260 + relationshipsExtraWidth }}>
+              <ExpandableProfileTile key={viewedPlayerId} label="personnel relationships" expandedWidthMultiplier={2.25 + 150 / (260 + relationshipsExtraWidth)} expansionScale={1.9} className="h-full min-h-0 shrink-0" style={{ width: 260 + relationshipsExtraWidth }}>
               {(expanded) => <section className="flex h-full min-h-0 w-full flex-col overflow-hidden rounded border border-border bg-bg p-2.5">
                 <h4 className="mb-2 shrink-0 border-b border-border pb-1 pr-5 font-space-mono text-[10px] font-bold uppercase text-text-primary">Personnel Relationships</h4>
-                <div className={expanded ? "grid min-h-0 flex-1 grid-cols-2 gap-3" : "flex min-h-0 flex-1 flex-col"}>
-                {(expanded ? ["player", "staff"] as const : ["all"] as const).map((kind) => {
-                  const relationships = profileRelationships.filter((relationship) => kind === "all" || relationship.partner_type === kind);
+                <div className={expanded ? "grid min-h-0 flex-1 grid-cols-3 gap-3" : "flex min-h-0 flex-1 flex-col"}>
+                {(expanded ? ["player", "staff", "retired"] as const : ["all"] as const).map((kind) => {
+                  const relationships = profileRelationships.filter((relationship) => kind === "all"
+                    || kind === (relationship.isRetiredWithoutProfile ? "retired" : relationship.partner_type));
                   return <div key={kind} className="flex min-h-0 min-w-0 flex-1 flex-col">
-                  {expanded && <h5 className="mb-1 shrink-0 border-b border-border pb-1 font-space-mono text-[9px] font-bold uppercase text-text-secondary">{kind === "player" ? "Player relationships" : "Staff relationships"}</h5>}
+                  {expanded && <h5 className="mb-1 shrink-0 border-b border-border pb-1 font-space-mono text-[9px] font-bold uppercase text-text-secondary">{kind} relationships</h5>}
                   {relationships.length === 0 && <p className="font-space-mono text-[9px] text-text-secondary">{expanded ? `No ${kind} relationships recorded.` : "No personnel relationships recorded."}</p>}
                   <div className="grid min-h-0 flex-1 content-start gap-1 overflow-y-auto pr-1" style={{ gridAutoRows: expanded ? "34px" : "minmax(40px, calc((100% - 16px) / 5))" }}>
                     {relationships.map((relationship) => {
-                      const targetPlayerId = relationship.partner_type === "player"
+                      const targetPlayerId = relationship.partner_type === "player" && !relationship.isRetiredWithoutProfile
                         ? players[relationship.partner_id]?.id
+                          ?? retiredPlayerSnapshots[relationship.partner_id]?.id
                           ?? Object.values(players).find((player) => player.name === relationship.partner_name)?.id
                           ?? Object.values(retiredPlayerSnapshots).find((snapshot) => snapshot.name === relationship.partner_name)?.id
                         : null;
                       const canOpen = relationship.partner_type === "staff" ? Boolean(relationship.partner_id) : Boolean(targetPlayerId);
+                      const Row = relationship.isRetiredWithoutProfile ? "div" : "button";
                       return (
-                      <button
+                      <Row
                         key={relationship.dynamic_id}
-                        type="button"
-                        disabled={!canOpen}
+                        {...(Row === "div" ? {} : { type: "button" as const, disabled: !canOpen })}
                         className="flex h-full min-h-0 w-full items-center gap-2 overflow-hidden rounded border border-border/70 bg-surface px-2 py-0.5 text-left leading-tight enabled:cursor-pointer enabled:hover:border-accent/60 enabled:hover:bg-accent/5 enabled:focus-visible:outline enabled:focus-visible:outline-2 enabled:focus-visible:outline-accent"
                         aria-label={`${relationship.partner_name}, ${relationship.dynamic_type_name}. ${relationship.subject_reason || "No reason recorded."}`}
-                        onClick={() => {
+                        onClick={Row === "div" ? undefined : () => {
                           setRelationshipTooltip(null);
                           if (relationship.partner_type === "staff") setLinkedStaffId(relationship.partner_id);
                           else if (targetPlayerId) {
@@ -1347,19 +1351,19 @@ export function PlayerProfileModal({
                         onBlur={() => setRelationshipTooltip(null)}
                       >
                         <div
-                          className="flex w-fit items-center gap-2"
+                          className="flex min-w-0 items-center gap-2"
                           onMouseEnter={(event) => showRelationshipTooltip(event.currentTarget, relationship.subject_reason || "No reason recorded.")}
                           onMouseLeave={() => setRelationshipTooltip(null)}
                         >
                         <span className={`flex shrink-0 items-center justify-center font-anton leading-none text-accent ${expanded ? "h-7 w-8 text-[24px]" : "h-6 w-6 rounded-full border border-accent/70 bg-accent/10 text-[16px]"}`} aria-label={`Relationship strength ${relationship.rating}`}>
                           {relationship.rating}
                         </span>
-                        <div className="flex flex-col leading-tight">
-                          <span className={`whitespace-nowrap font-space-mono font-bold text-text-primary ${expanded ? "text-[11px]" : "text-[10px]"}`}>{relationship.partner_name}</span>
-                          <span className="whitespace-nowrap font-space-mono text-[8px] uppercase text-accent">{relationship.dynamic_type_name}</span>
+                        <div className="flex min-w-0 flex-col leading-tight">
+                          <span className={`truncate font-space-mono font-bold text-text-primary ${expanded ? "text-[11px]" : "text-[10px]"}`}>{relationship.partner_name}</span>
+                          <span className="truncate font-space-mono text-[8px] uppercase text-accent">{relationship.dynamic_type_name}</span>
                         </div>
                         </div>
-                      </button>
+                      </Row>
                     );})}
                   </div>
                   </div>;
@@ -1403,7 +1407,7 @@ export function PlayerProfileModal({
                         onOpenPlayer={(id) => onOpenPlayer ? onOpenPlayer(id) : setLinkedPlayerId(id)} />}
                     </> : <FittedStatus text={internationalCareerStatus ?? "Selection Untracked"} />}
                   </section>}</ExpandableProfileTile>
-                  <ExpandableProfileTile key={`career stage-${viewedPlayerId}`} label="career stage" fitExpandedContent expandedHeight={220} expansionScale={1.4}>{(expanded) => <section
+                  <ExpandableProfileTile key={`career stage-${viewedPlayerId}`} label="career stage" fitExpandedContent fitExpandedHeight expandedHeight={420} expansionScale={1.4}>{(expanded) => <section data-expanded-height
                     className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded border border-border bg-bg px-2 py-1.5">
                     <h4 className="border-b border-border pb-0.5 pr-5 font-space-mono text-[9px] font-bold uppercase text-text-primary">Career Stage</h4>
                     {expanded ? <>
@@ -1416,6 +1420,7 @@ export function PlayerProfileModal({
                           </div>)}
                         </dl>
                         <p className="mt-2 font-space-mono text-[10px] leading-snug text-text-secondary">{careerAbilityComment(detailedPlayer)}</p>
+                        <PlayerDevelopmentBreakdown player={detailedPlayer} />
                       </div>
                     </> : <FittedStatus text={careerStage ?? "Stage Untracked"} />}
                   </section>}</ExpandableProfileTile>
@@ -1699,20 +1704,17 @@ export function PlayerProfileModal({
                 <span className="text-right">Method</span>
               </div>
               <div className="min-h-0">
-                {[...detailedPlayerHistory]
-                  .filter((entry) => entry.teamId && entry.teamId !== "UNSOLD")
-                  .sort((a, b) => Number(b.season) - Number(a.season))
-                  .map((entry) => {
+                {teamHistoryTimeline.map((item) => {
+                    if (item.kind === "trade") {
+                      return <div key={item.id} className="my-1 border-y border-accent/40 bg-accent/10 px-2 py-1 font-space-mono text-[7px] font-bold uppercase leading-tight text-text-primary">{detailedPlayer.name} was traded from {teams[item.fromTeamId]?.shortName ?? item.fromTeamId} to {teams[item.toTeamId]?.shortName ?? item.toTeamId}{item.exchangeIds.length > 0 && ` in exchange for ${item.exchangeIds.map((id) => players[id]?.name ?? id).join(" + ")}`}</div>;
+                    }
+                    const { entry } = item;
                     const iplStats = teamHistoryIplStats.get(entry.season);
-                    const trade = tradeRecords.find((record) => record.season === Number(entry.season) && [...record.outgoingPlayerIds, ...record.incomingPlayerIds].includes(detailedPlayer.id));
-                    const movedFromId = trade?.outgoingPlayerIds.includes(detailedPlayer.id) ? trade.fromTeamId : trade?.toTeamId;
-                    const movedToId = trade?.outgoingPlayerIds.includes(detailedPlayer.id) ? trade.toTeamId : trade?.fromTeamId;
-                    const exchangeIds = trade?.outgoingPlayerIds.includes(detailedPlayer.id) ? trade.incomingPlayerIds : trade?.outgoingPlayerIds;
+                    const replacementNote = getInjuryReplacementHistoryNote(entry, detailedPlayer.id, injuryReplacementRecords, players, retiredPlayerSnapshots);
                     return (
-                    <React.Fragment key={`${entry.season}-${entry.teamId}`}>
-                    {trade && <div className="my-1 border-y border-accent/40 bg-accent/10 px-2 py-1 font-space-mono text-[7px] font-bold uppercase leading-tight text-text-primary">{detailedPlayer.name} was traded from {teams[movedFromId ?? ""]?.shortName ?? movedFromId} to {teams[movedToId ?? ""]?.shortName ?? movedToId} in exchange for {(exchangeIds ?? []).map((id) => players[id]?.name ?? id).join(" + ")}</div>}
                     <div
-                      className="grid min-h-7 grid-cols-[3rem_minmax(0,1fr)_auto_auto] items-center gap-2 border-b border-border/60 py-0.5 text-[9px]"
+                      key={`${entry.season}-${entry.teamId}`}
+                      className="grid min-h-7 grid-cols-[3rem_minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-0.5 border-b border-border/60 py-0.5 text-[9px]"
                     >
                       <span className="font-space-mono text-text-secondary">{entry.season}</span>
                       <span className="min-w-0 font-semibold text-text-primary">
@@ -1725,13 +1727,13 @@ export function PlayerProfileModal({
                       </span>
                       <span className="text-right font-space-mono text-text-primary">{entry.price > 0 ? formatPrice(entry.price) : "—"}</span>
                       <span className="text-right font-space-mono text-[8px] font-bold uppercase text-text-secondary">
-                        {entry.isInjuryReplacement ? "Injury replacement" : entry.isRtm ? "RTM" : "Signed"}
+                        {entry.isRtm && !replacementNote ? "RTM" : "Signed"}
                       </span>
+                      {replacementNote && <p className="col-span-full pb-0.5 font-space-mono text-[7px] font-bold uppercase leading-tight text-text-primary">{replacementNote}</p>}
                     </div>
-                    </React.Fragment>
                     );
                   })}
-                {detailedPlayerHistory.every((entry) => !entry.teamId || entry.teamId === "UNSOLD") && (
+                {teamHistoryTimeline.length === 0 && (
                   <p className="py-5 text-center text-xs text-text-secondary">No team history recorded.</p>
                 )}
               </div>
@@ -1742,11 +1744,14 @@ export function PlayerProfileModal({
         {isEditing && editorEnabled && activePlayer && (
           <PlayerEditorModal player={activePlayer} onClose={() => setIsEditing(false)} />
         )}
+        {portraitPlayerId && activePlayer?.id === portraitPlayerId && !preview && (
+          <PlayerPortraitDialog player={activePlayer} onClose={() => setPortraitPlayerId(null)} />
+        )}
       </div>
       {relationshipTooltip && createPortal(
         <div
           role="tooltip"
-          className="pointer-events-none fixed z-[200] max-w-[320px] rounded border border-accent/50 bg-surface px-3 py-2 font-space-mono text-[10px] leading-snug text-text-primary shadow-xl"
+          className="pointer-events-none fixed z-[200] max-w-[320px] whitespace-pre-line rounded border border-accent/50 bg-surface px-3 py-2 font-space-mono text-[10px] leading-snug text-text-primary shadow-xl"
           style={{ left: relationshipTooltip.left, top: relationshipTooltip.top, transform: relationshipTooltip.below ? undefined : "translateY(-100%)" }}
         >
           {relationshipTooltip.text}

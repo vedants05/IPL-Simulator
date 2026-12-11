@@ -70,6 +70,18 @@ function AwardPlayerCard({ children, onClick, className, label }: { children: Re
   </div>;
 }
 
+function AwardRowPlayer({ name, detail, preview }: { name: string; detail: string; preview: ReactNode }) {
+  return (
+    <span className="flex min-w-0 items-center gap-1 text-[11px]">
+      {preview}
+      <span className="flex min-w-0 flex-col leading-[0.75rem]">
+        <span className="truncate font-bold text-text-primary">{name}</span>
+        <span className="truncate font-space-mono text-[7px] uppercase text-text-secondary">{detail}</span>
+      </span>
+    </span>
+  );
+}
+
 function AwardColumn({
   board,
   teams,
@@ -152,13 +164,14 @@ function AwardColumn({
                 key={row.id}
                 label={`Open ${row.name}'s player profile`}
                 onClick={() => onOpenPlayer(row.id)}
-                className="grid min-h-0 w-full grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-2 overflow-hidden px-3 py-1 text-left transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.035]"
+                className="grid min-h-0 w-full grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-2 overflow-hidden px-3 py-0.5 text-left transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.035]"
               >
                 <span className="font-space-mono text-[8px] font-bold text-text-secondary">{index + 2}</span>
-                <span className="min-w-0">
-                  <span className="flex min-w-0 items-center gap-1 text-[11px] font-bold leading-tight text-text-primary">{renderMinipreviewIcon(row.id)}<span className="truncate">{row.name}</span></span>
-                  <span className="block truncate font-space-mono text-[7px] uppercase leading-tight text-text-secondary">{teamShortName(teams, row.teamId)} · {row.detail}</span>
-                </span>
+                <AwardRowPlayer
+                  name={row.name}
+                  detail={`${teamShortName(teams, row.teamId)} · ${row.detail}`}
+                  preview={renderMinipreviewIcon(row.id)}
+                />
                 <span className="font-space-mono text-[9px] font-bold" style={{ color: board.color }}>{row.value}</span>
               </AwardPlayerCard>
             ))}
@@ -218,12 +231,11 @@ function PerformanceList({
                   className="grid min-h-0 w-full grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-3 overflow-hidden px-4 py-2 text-left transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.035]"
                 >
                   <span className="font-space-mono text-[8px] font-bold text-text-secondary">{rank}</span>
-                  <span className="min-w-0">
-                    <span className="flex min-w-0 items-center gap-1 text-[11px] font-bold leading-tight text-text-primary">{renderMinipreviewIcon(performance.id)}<span className="truncate">{performance.name}</span></span>
-                    <span className="block truncate font-space-mono text-[7px] uppercase leading-tight text-text-secondary">
-                      {teamShortName(teams, performance.teamId)} vs {teamShortName(teams, performance.opponentId)} · Match {performance.matchNumber}
-                    </span>
-                  </span>
+                  <AwardRowPlayer
+                    name={performance.name}
+                    detail={`${teamShortName(teams, performance.teamId)} vs ${teamShortName(teams, performance.opponentId)} · Match ${performance.matchNumber}`}
+                    preview={renderMinipreviewIcon(performance.id)}
+                  />
                   <span className="shrink-0 text-right font-space-mono">
                     <span className="block text-[11px] font-bold" style={{ color }}>
                       {bowling
@@ -336,7 +348,7 @@ export default function TournamentStatsDashboard({
   ];
 
   return (
-    <div className="h-full min-h-0 overflow-y-auto pr-1 xl:overflow-hidden">
+    <div className="h-full min-h-0 overflow-y-auto p-4 xl:overflow-hidden">
       <div className="grid min-h-full grid-cols-1 gap-4 xl:h-full xl:grid-rows-2">
         <div className="grid min-h-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <AwardColumn

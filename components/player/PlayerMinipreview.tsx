@@ -37,7 +37,7 @@ export function PlayerMinipreviewIcon({ player, onPreview, onLeave, onOpenPlayer
   );
 }
 
-export function usePlayerMinipreview({ players, teams, fixtures, internationalCareer, season, leadershipByTeam, onOpenPlayer }: {
+export function usePlayerMinipreview({ players, teams, fixtures, internationalCareer, season, leadershipByTeam, onOpenPlayer, zIndex }: {
   players: Record<string, Player>;
   teams: Record<string, Team>;
   fixtures: MinipreviewFixture[];
@@ -45,6 +45,7 @@ export function usePlayerMinipreview({ players, teams, fixtures, internationalCa
   season: number;
   leadershipByTeam: Record<string, TeamLeadershipContinuity>;
   onOpenPlayer: (id: string) => void;
+  zIndex?: number;
 }) {
   const [selected, setSelected] = useState<{ player: Player; anchor: DOMRect } | null>(null);
   const closePreview = useCallback(() => setSelected(null), []);
@@ -59,7 +60,7 @@ export function usePlayerMinipreview({ players, teams, fixtures, internationalCa
       player={selected.player} players={players} team={teams[teamId]} teams={teams}
       leadership={leadershipByTeam[teamId]} season={season} fixtures={fixtures}
       internationalCareer={internationalCareer} anchor={selected.anchor}
-      onClose={closePreview}
+      onClose={closePreview} zIndex={zIndex}
     /> : null,
   };
 }

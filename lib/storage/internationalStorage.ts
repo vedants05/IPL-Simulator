@@ -1,4 +1,4 @@
-import type { InternationalCareerState } from "@/lib/logic/international";
+import { restoreInternationalCareerNames, type InternationalCareerState } from "@/lib/logic/international";
 
 const DB_NAME = "ipl-simulator-international";
 const STORE_NAME = "careers";
@@ -27,10 +27,17 @@ export async function loadInternationalCareer(key: string): Promise<Internationa
   const database = await openDatabase();
   try {
     return await new Promise<InternationalCareerState | null>((resolve, reject) => {
-      const transaction = database.transaction(STORE_NAME, "readonly");
-      const request = transaction.objectStore(STORE_NAME).get(key);
-      request.onsuccess = () => resolve(request.result ?? null);
-      request.onerror = () => reject(request.error);
+      const transaction = database.transaction(STORE_NAME, "readwrite");
+      const store = transaction.objectStore(STORE_NAME);
+      const request = store.get(key);
+      let state: InternationalCareerState | null = null;
+      request.onsuccess = () => {
+        if (!request.result) return;
+        state = restoreInternationalCareerNames(request.result);
+        if (state !== request.result) store.put(state, key);
+      };
+      transaction.oncomplete = () => resolve(state);
+      transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error);
     });
   } finally {

@@ -7,7 +7,7 @@ import type { CareerRetirementRecord } from "./careerLifecycle";
 import type { InternationalCareerState } from "./international";
 import { getLastInternationalSelection } from "./internationalCareerStatus";
 import { formatLongDisplayDate } from "./displayDate";
-import { INTERNATIONAL_TEAMS } from "./international";
+import { INTERNATIONAL_TEAMS, restoreInternationalPlayerName } from "./international";
 
 export type DeveloperActivityCategory = "staff" | "international" | "captaincy" | "player" | "auction" | "trade" | "development" | "injuries" | "relationships" | "availability";
 export interface DeveloperActivity {
@@ -18,6 +18,15 @@ export interface DeveloperActivity {
   title: string;
   detail: string;
   dateLabel?: string;
+}
+
+export function restoreInternationalActivityName(event: DeveloperActivity): DeveloperActivity {
+  if (event.category !== "international") return event;
+  const id = event.id.match(/(intl:[A-Z]+:\d+:\d+)$/)?.[1];
+  if (!id) return event;
+  const title = event.title.replace(/^(.+?)(?= (?:selected for|rested by|omitted from|close to|retired from)\b)/,
+    name => restoreInternationalPlayerName(id, name));
+  return title === event.title ? event : { ...event, title };
 }
 
 export function mergeDeveloperActivity(existing: DeveloperActivity[], entries: DeveloperActivity[]): DeveloperActivity[] {
@@ -208,7 +217,7 @@ export function describeStaffEmployment(event: StaffEmploymentEvent, staff: Care
     detail = `${person} is now ${roleText} with ${workplace}.${event.previousRoles?.length ? ` Their previous role was ${event.previousRoles.map(role => role.replace(/_/g, " ")).join(" and ")}.` : ""}`;
   } else {
     title = `${person} left${employer ? ` ${employer}` : " their position"}`;
-    const reason = event.reason === "staff_resigned" ? "They resigned from the position." : event.reason === "club_sacked" ? "They were dismissed by the employer." : event.reason === "mutual_termination" ? "Their contract was ended by mutual agreement." : "The event did not record a reason for their departure.";
+    const reason = event.reason === "staff_resigned" ? "They resigned from the position." : event.reason === "club_sacked" ? "They were dismissed by the employer." : event.reason === "mutual_termination" ? "Their contract was ended by mutual agreement." : event.reason === "national_ineligible" ? "They were ineligible for the national team's coaching staff." : "The event did not record a reason for their departure.";
     detail = `${person} left their position as ${roleText} with ${workplace}. ${reason}`;
   }
   return { id: `staff-employment:${event.id}`, date: event.effectiveOn, season: event.season, category: "staff", title, detail };

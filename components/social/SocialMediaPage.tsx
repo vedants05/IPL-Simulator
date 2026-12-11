@@ -18,7 +18,7 @@ import { SOCIAL_COMMENTS, matchesEligibility, type SocialPlatform } from "@/lib/
 import type { MatchSimulationRecord } from "@/lib/logic/matchSimulation";
 import { hasArchivedDeliveries, loadMatchSimulations } from "@/lib/logic/matchSimulationStorage";
 import { addDaysToDateKey, getSeasonScheduleAnnouncementDate } from "@/lib/logic/careerCalendar";
-import { formatLongDisplayDate } from "@/lib/logic/displayDate";
+import { formatLongDisplayDate, formatDisplayDate, formatDateKeysInText } from "@/lib/logic/displayDate";
 import { createSocialReplies, extendSocialReplies, legacySelectedSocialReplies, readableSocialReplyCount, reconcileSocialMatchAudience, repairDetachedSocialReplies, socialEngagement, socialReplyLikes } from "@/lib/logic/socialEngagement";
 import { formatSocialTimestamp } from "@/lib/logic/socialTimestamp";
 import {
@@ -1795,7 +1795,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
       ...searchableMatches.map(({ fixture, season }) => {
         const a = teams[fixture.teamA]?.shortName ?? fixture.teamA;
         const b = teams[fixture.teamB]?.shortName ?? fixture.teamB;
-        return { kind: "match" as const, id: `${season}:${fixture.id}`, label: `${a}vs${b} · ${fixture.date}`, terms: `${a}vs${b} ${b}vs${a} ${a}v${b} ${b}v${a}`, fixture, season };
+        return { kind: "match" as const, id: `${season}:${fixture.id}`, label: `${a}vs${b} · ${formatDisplayDate(fixture.date)}`, terms: `${a}vs${b} ${b}vs${a} ${a}v${b} ${b}v${a}`, fixture, season };
       }),
     ];
     return found.map(option => ({ ...option, terms: normalizeSearchTerms(option.terms) }));
@@ -2299,7 +2299,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
 
   async function sharePost(post: PublishedSocialPost) {
     try {
-      await navigator.clipboard.writeText(`${post.username}\n\n${post.comment}`);
+      await navigator.clipboard.writeText(`${post.username}\n\n${formatDateKeysInText(post.comment)}`);
       if (activePlatform !== "x") updateReaction(post.id, current => ({ ...current, shared: true }));
       setShareFeedback({ id: post.id, copied: true });
     } catch {
@@ -2381,8 +2381,8 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
   function instagramMedia(post: PublishedSocialPost, large = false) {
     return <div className={`flex min-h-48 flex-col items-center justify-center gap-3 bg-gradient-to-br from-[#241329] via-[#321328] to-[#19152d] px-8 py-8 text-center ${large ? "h-full min-h-0" : ""}`}>
       {post.graphic && <Image size={large ? 40 : 28} aria-hidden="true" />}
-      <p className={`font-semibold text-white/90 ${large ? "text-xl" : "text-sm"}`}>{post.graphic?.title ?? post.comment}</p>
-      {post.graphic?.detail && <p className="text-xs text-white/60">{post.graphic.detail}</p>}
+      <p className={`font-semibold text-white/90 ${large ? "text-xl" : "text-sm"}`}>{formatDateKeysInText(post.graphic?.title ?? post.comment)}</p>
+      {post.graphic?.detail && <p className="text-xs text-white/60">{formatDateKeysInText(post.graphic.detail)}</p>}
     </div>;
   }
 
@@ -2449,7 +2449,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
                     <span className="break-all font-semibold text-white/90">{username}<PersonBadge tag={reply.tag} /></span>
                     <time className="text-white/50">· {formatSocialTimestamp(reply.publishedAt, currentDate, platform)}</time>
                   </div>
-                  <p className="mt-0.5 whitespace-pre-wrap break-words text-sm leading-5 text-white/90">{reply.comment}</p>
+                  <p className="mt-0.5 whitespace-pre-wrap break-words text-sm leading-5 text-white/90">{formatDateKeysInText(reply.comment)}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/60">
                     {votes(reply.id, socialReplyLikes(reply))}
                     <button type="button" disabled={sending} onClick={() => { setReplyTarget(reply); setReplyError(false); setDraft(""); }} className="inline-flex items-center gap-1 rounded-full px-2 py-1 hover:bg-white/10 hover:text-white">
@@ -2487,7 +2487,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
               <span className="font-semibold">{username}<PersonBadge tag={reply.tag} /></span>
               {!isInstagram && <time className="text-xs text-white/50">· {date}</time>}
             </div>
-            <p className="mt-1 whitespace-pre-wrap break-words text-sm text-white/90">{reply.comment}</p>
+            <p className="mt-1 whitespace-pre-wrap break-words text-sm text-white/90">{formatDateKeysInText(reply.comment)}</p>
             <div className="mt-2 text-xs text-white/55">
               {isInstagram ? <div className="flex flex-wrap items-center gap-3"><time>{date}</time>
                 {likes > 0 && <span>{likes} {likes === 1 ? "like" : "likes"}</span>}
@@ -2548,7 +2548,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <div className="border-b border-white/10 px-4 py-3">
-            <p className="whitespace-pre-wrap break-words text-sm"><strong>{post.username}</strong> {post.comment}</p>
+            <p className="whitespace-pre-wrap break-words text-sm"><strong>{post.username}</strong> {formatDateKeysInText(post.comment)}</p>
             <time className="mt-2 block text-xs text-white/55">{date}</time>
           </div>
           {threadReplies("instagram")}
@@ -2566,7 +2566,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
       </header>
       <div className="space-y-4 px-4 py-4 sm:px-6">
         {author}
-        <p className="whitespace-pre-wrap break-words text-base leading-relaxed">{post.comment}</p>
+        <p className="whitespace-pre-wrap break-words text-base leading-relaxed">{formatDateKeysInText(post.comment)}</p>
         {postActions(post, true)}
         {replyComposer("reddit")}
       </div>
@@ -2580,7 +2580,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
       </header>
       <div className="px-4 pb-3 pt-4">
         {author}
-        <p className="mt-3 whitespace-pre-wrap break-words text-[17px] leading-relaxed">{post.comment} <span className="text-sky-400">#{post.tag}</span></p>
+        <p className="mt-3 whitespace-pre-wrap break-words text-[17px] leading-relaxed">{formatDateKeysInText(post.comment)} <span className="text-sky-400">#{post.tag}</span></p>
         <time className="mt-2 block text-xs text-white/55">{date}</time>
         <div className="mt-3 border-t border-white/10">{postActions(post, true)}</div>
       </div>
@@ -2604,7 +2604,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
         {instagramMedia(post)}
         <div className="px-4 pb-3">
           {postActions(post, false, metrics)}
-          {post.graphic && <p className="mt-2 text-sm text-white"><strong>{post.username}</strong> {post.comment} <span className="text-pink-300">#{post.tag}</span></p>}
+          {post.graphic && <p className="mt-2 text-sm text-white"><strong>{post.username}</strong> {formatDateKeysInText(post.comment)} <span className="text-pink-300">#{post.tag}</span></p>}
           <button type="button" onClick={() => openThread(post.id)} className="mt-1 block text-left text-sm text-white/60 hover:text-white">
             {metrics.replies > 0
               ? `View ${metrics.replies.toLocaleString("en-GB")} ${metrics.replies === 1 ? "comment" : "comments"}`
@@ -2622,7 +2622,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
           <span className="font-bold text-white">{post.username}<PersonBadge tag={post.tag} /></span>
           <span className="text-xs text-white/60">· {time}</span>
         </div>
-        <p className="mt-1 whitespace-pre-line text-[15px] text-white/90">{post.comment} {activePlatform === "x" && <span className="text-sky-400">#{post.tag}</span>}</p>
+        <p className="mt-1 whitespace-pre-line text-[15px] text-white/90">{formatDateKeysInText(post.comment)} {activePlatform === "x" && <span className="text-sky-400">#{post.tag}</span>}</p>
         {postActions(post, false, metrics)}
       </div>
     </article>;
@@ -2661,7 +2661,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
               <span className="mt-0.5 shrink-0"><PlatformLogo platform={post.platform} /></span>
               <span className="min-w-0 flex-1">
                 <span className="block text-xs font-bold">{notifications ? `${socialAuthorName(post)} replied to you` : post.tag} {unread && <span className="ml-1 text-sky-300">New</span>}</span>
-                <span className="mt-1 line-clamp-2 break-words text-sm text-white/75">{post.comment}</span>
+                <span className="mt-1 line-clamp-2 break-words text-sm text-white/75">{formatDateKeysInText(post.comment)}</span>
               </span>
               <time className="shrink-0 whitespace-nowrap text-xs text-white/55">{formatSocialTimestamp(post.publishedAt, currentDate, post.platform)}</time>
             </button>
@@ -2766,7 +2766,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
           {managerName}<time dateTime={reply.publishedAt} className="text-xs font-normal text-white/55">{formatSocialTimestamp(reply.publishedAt, currentDate, activePlatform)}</time>
         </span>
         <span className="mt-1 block text-xs text-white/60">In a conversation started by {socialAuthorName(original)}</span>
-        <span className="mt-2 block whitespace-pre-wrap break-words text-sm text-white/90">{reply.comment}</span>
+        <span className="mt-2 block whitespace-pre-wrap break-words text-sm text-white/90">{formatDateKeysInText(reply.comment)}</span>
         <span className="mt-2 line-clamp-2 break-words border-l-2 border-white/20 pl-2 text-xs text-white/55">{original.comment}</span>
       </button>
     </article>;
@@ -2812,7 +2812,7 @@ function SocialMediaFeed(props: SocialMediaPageProps) {
         <p className="px-4 py-9 text-sm text-white/60">{storageFailed ? "Profile activity could not be loaded." : saveId && !loadedHistory ? "Loading profile…" : profileTab === "overview" ? "Your posts and comments will appear here." : profileTab === "posts" ? "Your posts will appear here." : `Your ${repliesLabel.toLowerCase()} will appear here.`}</p>
       ) : instagram && profileTab === "posts" ? (
         <div className="grid grid-cols-3 gap-1 p-1">
-          {activity.map(post => <button type="button" key={post.id} onClick={() => openThread(post.id)} className="aspect-square overflow-hidden rounded-sm bg-gradient-to-br from-[#2d1a31] to-[#19162a] p-2 text-center text-xs font-semibold hover:brightness-125 sm:p-4 sm:text-sm"><span className="line-clamp-4 break-words">{post.graphic?.title ?? post.comment}</span></button>)}
+          {activity.map(post => <button type="button" key={post.id} onClick={() => openThread(post.id)} className="aspect-square overflow-hidden rounded-sm bg-gradient-to-br from-[#2d1a31] to-[#19162a] p-2 text-center text-xs font-semibold hover:brightness-125 sm:p-4 sm:text-sm"><span className="line-clamp-4 break-words">{formatDateKeysInText(post.graphic?.title ?? post.comment)}</span></button>)}
         </div>
       ) : activity.map(post => post.parentId ? renderProfileReply(post) : renderPost(post))}
     </section>;

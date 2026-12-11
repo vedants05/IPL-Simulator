@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { Info } from "lucide-react";
 import { floaterRuleError, MAX_BATTING_FLOATERS, type FloaterRule } from "@/lib/logic/tacticalMatchPlan";
 import type { Player } from "@/lib/types";
 import { describeFloaterRule } from "@/lib/logic/floaterTactics";
 
-const selectStyle = "h-5 w-full min-w-0 rounded border border-border bg-surface px-1.5 text-[11px] text-text-primary";
+const selectStyle = "h-[18px] w-full min-w-0 rounded border border-border bg-surface px-1.5 text-[11px] text-text-primary";
 const labelStyle = "grid min-w-0 gap-px font-space-mono text-[9px] leading-none text-text-secondary";
+const inlineLabelStyle = `${labelStyle} grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1`;
 const numbers = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
 
 export default function BattingFloaterCard({ players, order, rules, chasing, onChange }: {
@@ -19,6 +21,8 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
   const [active, setActive] = useState(0);
   const [draft, setDraft] = useState<FloaterRule | null>(null);
   const [error, setError] = useState("");
+  const [showDetails, setShowDetails] = useState(false);
+  const detailsId = useId();
   useEffect(() => { setDraft(null); setError(""); }, [rules]);
   const rule = draft ?? rules[active] ?? null;
   const candidates = players.flatMap(player => {
@@ -26,7 +30,6 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
     return slot > 3 && (player.canFloat === true || rules.some(rule => rule.playerId === player.id)) ? [{ player, slot }] : [];
   }).sort((a, b) => Number(b.player.canFloat === true) - Number(a.player.canFloat === true) || a.slot - b.slot);
   const selected = candidates.find(({ player }) => player.id === rule?.playerId);
-  const hasThreshold = rule?.trigger === "wickets" || rule?.trigger === "required-rate";
   const maxSlot = selected ? selected.slot - 1 : 3;
   const minSlot = rule?.trigger === "wickets" ? (rule.wickets ?? 3) + 2 : 3;
   const earliest = Math.max(minSlot, Math.min(rule?.earliestPosition ?? 4, maxSlot));
@@ -55,11 +58,21 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
   };
 
   return (
-    <section aria-label="Batting floater" className="flex w-full max-w-[270px] flex-col rounded-lg border border-border bg-surface px-2.5 py-2"
+    <section aria-label="Batting floater" className="relative flex w-full max-w-[270px] flex-col rounded-lg border border-border bg-surface px-2.5 py-1.5"
       style={{ backgroundImage: "linear-gradient(145deg, rgb(244 63 94 / 0.12), transparent 75%)", boxShadow: "inset 0 2px 0 rgb(251 113 133 / 0.7)" }}>
-      <div className="mb-1.5 flex items-center justify-between gap-1">
+      <div className="mb-1 flex items-center justify-between gap-1">
         <h3 className="flex items-center gap-1 font-anton text-sm uppercase leading-tight" title="Up to three non-conflicting floaters. Moves up at the next eligible wicket."><span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-400" />Batting floaters</h3>
         <div className="flex items-center gap-0.5">
+          {rule && selected && (
+            <button type="button" aria-label="Floater details" aria-expanded={showDetails} aria-controls={detailsId}
+              onClick={() => setShowDetails(open => !open)}
+              onKeyDown={event => {
+                if (event.key === "Escape") setShowDetails(false);
+              }}
+              className="flex h-4 w-4 items-center justify-center rounded-sm border border-border hover:border-accent">
+              <Info size={12} aria-hidden="true" />
+            </button>
+          )}
           {rules.map((value, index) => <button key={value.playerId} type="button" aria-label={`Edit floater ${index + 1}`} aria-pressed={active === index}
             title={players.find(player => player.id === value.playerId)?.name}
             onClick={() => { setActive(index); setDraft(null); setError(""); }}
@@ -71,14 +84,14 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
       </div>
       {error && <p role="alert" className="mb-1 text-[9px] leading-tight text-red-600 dark:text-red-400">{error} Draft not applied.</p>}
         {rule && selected && (rule.earliestPosition > maxSlot || rule.protectCollapse) && (
-          <p className="mt-0.5 text-[10px] leading-tight text-text-secondary">
+          <p className="text-[9px] leading-tight text-text-secondary">
             {rule.earliestPosition > maxSlot
               ? "This player has moved up. Set a new slot range to enable promotion."
               : "Early collapse protection applies."}
           </p>
         )}
-      <div className="grid flex-1 grid-cols-2 content-between gap-x-2 gap-y-1">
-        <label className={`${labelStyle} col-span-2`}>
+      <div className="grid grid-cols-2 content-start gap-x-2 gap-y-0.5">
+        <label className={`${inlineLabelStyle} col-span-2`}>
           Player
           <select className={selectStyle} value={rule?.playerId ?? ""} onChange={event => {
             const candidate = candidates.find(({ player }) => player.id === event.target.value);
@@ -96,13 +109,23 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
           </select>
         </label>
         {rule && selected && <>
-          <label className={`${labelStyle} col-span-2`}>Purpose
+          <label className={`${inlineLabelStyle} col-span-2`}>Purpose
             <select className={selectStyle} value={rule.kind ?? "custom"} onChange={event => {
               const kind = event.target.value;
               update(kind === "custom" ? { kind: undefined } : { kind: kind as "finisher" | "stabiliser", trigger: "over",
                 fromOver: kind === "finisher" ? 14 : 4, untilOver: kind === "finisher" ? 20 : 13,
                 protectCollapse: kind === "finisher" });
             }}><option value="custom">Custom promotion</option><option value="finisher">Finish aggressively</option><option value="stabiliser">Stabilise the innings</option></select>
+          </label>
+          <label className={`${inlineLabelStyle} col-span-2`}>
+            Trigger
+            <select disabled={Boolean(rule.kind)} className={selectStyle} value={rule.trigger} onChange={event => update({ trigger: event.target.value as FloaterRule["trigger"] })}>
+              <option value="over">Any bowling</option>
+              <option value="spin">Spin</option>
+              <option value="pace">Pace</option>
+              <option value="wickets">Wickets down</option>
+              {(chasing || rule.trigger === "required-rate") && <option value="required-rate">Chase pressure</option>}
+            </select>
           </label>
           <label className={labelStyle}>
             From over
@@ -134,23 +157,13 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
               {numbers(earliest, maxSlot).map(slot => <option key={slot} value={slot}>No. {slot}</option>)}
             </select>
           </label>
-          <label className={`${labelStyle} ${hasThreshold ? "" : "col-span-2"}`}>
-            Trigger
-            <select disabled={Boolean(rule.kind)} className={selectStyle} value={rule.trigger} onChange={event => update({ trigger: event.target.value as FloaterRule["trigger"] })}>
-              <option value="over">Any bowling</option>
-              <option value="spin">Spin</option>
-              <option value="pace">Pace</option>
-              <option value="wickets">Wickets down</option>
-              {(chasing || rule.trigger === "required-rate") && <option value="required-rate">Chase pressure</option>}
-            </select>
-          </label>
-          {rule.trigger === "wickets" && <label className={labelStyle}>
+          {rule.trigger === "wickets" && <label className={inlineLabelStyle}>
             Wickets down
             <select className={selectStyle} value={rule.wickets ?? 3} onChange={event => update({ wickets: Number(event.target.value) })}>
               {numbers(1, Math.max(1, maxSlot - 2)).map(wickets => <option key={wickets} value={wickets}>{wickets}+</option>)}
             </select>
           </label>}
-          {rule.trigger === "required-rate" && <label className={labelStyle}>
+          {rule.trigger === "required-rate" && <label className={inlineLabelStyle}>
             Required RPO
             <select className={selectStyle} value={rule.requiredRate} onChange={event => update({ requiredRate: Number(event.target.value) })}>
               {numbers(1, 30).map(rate => <option key={rate} value={rate}>{rate}+</option>)}
@@ -158,7 +171,12 @@ export default function BattingFloaterCard({ players, order, rules, chasing, onC
           </label>}
         </>}
       </div>
-      {rule && selected && <p className="mt-1 text-[9px] leading-tight text-text-secondary">{selected.player.canFloat !== true ? "Inactive: this player is no longer eligible to float." : describeFloaterRule(rule, selected.player.name)}</p>}
+      {rule && selected && (
+        <p id={detailsId} hidden={!showDetails}
+          className="absolute inset-x-0 bottom-full z-20 mb-1 rounded border border-border bg-surface p-2 text-xs leading-snug text-text-primary shadow-lg">
+          {selected.player.canFloat !== true ? "Inactive: this player is no longer eligible to float." : describeFloaterRule(rule, selected.player.name)}
+        </p>
+      )}
     </section>
   );
 }

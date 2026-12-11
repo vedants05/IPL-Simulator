@@ -5,7 +5,7 @@ import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 export const money = (n: number) => `₹${cr(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Cr`;
 export const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
-export const date = (d: string) => formatDisplayDate(d).replace(/-/g, "/");
+export const date = (d: string) => formatDisplayDate(d);
 export const names: Record<string, string> = { overview: "Commercial office", matchday: "Matchday revenue", partnerships: "Partnerships", retail: "Retail & marketing", operations: "Club operations", finance: "Finance & rights" };
 export const drafts = new Map<string, unknown>();
 export { default as Modal } from "./CommercialModal";

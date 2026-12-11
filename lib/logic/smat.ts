@@ -1,5 +1,8 @@
 import type { Player } from "@/lib/types";
-import { generateIndianStateRegenName, selectIndianRegenState } from "@/lib/data/indianStateRegenNames";
+import { createIndianRegenNameRegistry, selectIndianRegenState } from "@/lib/data/indianStateRegenNames";
+import { smatFixtureVenue, smatMatchVenues } from "@/lib/data/smatVenues";
+import type { MatchVenueAssignment } from "@/lib/data/matchVenues";
+import { simulateSmatInnings, smatMatchRandom } from "./smatInnings";
 
 export type SmatDivision = "elite" | "plate";
 export type SmatRole = Player["role"];
@@ -37,7 +40,7 @@ export interface SmatPlayerStats {
   runsConceded?: number;
 }
 
-export interface SmatFixture {
+export interface SmatFixture extends MatchVenueAssignment {
   id: string;
   date: string;
   stage: "elite-group" | "plate-group" | "super-league" | "plate-final" | "final";
@@ -46,6 +49,8 @@ export interface SmatFixture {
   teamB: string;
   played: boolean;
   winner?: string;
+  wonInSuperOver?: boolean;
+  battingFirst?: string;
   scoreA?: { runs: number; wickets: number };
   scoreB?: { runs: number; wickets: number };
   playerStats?: Record<string, SmatPlayerStats>;
@@ -56,8 +61,11 @@ export interface SmatFixture {
 }
 
 export interface SmatInningsScorecard {
-  batting: Array<{ playerId: string; name: string; runs: number; balls: number; dismissed: boolean }>;
-  bowling: Array<{ playerId: string; name: string; balls: number; runs: number; wickets: number }>;
+  balls?: number;
+  extras?: number;
+  battersUsed?: number;
+  batting: Array<{ playerId: string; name: string; runs: number; balls: number; dismissed: boolean; fours?: number; sixes?: number }>;
+  bowling: Array<{ playerId: string; name: string; balls: number; runs: number; wickets: number; maidens?: number }>;
 }
 
 export interface SmatStanding {
@@ -80,7 +88,7 @@ export interface SmatSeasonArchive {
   relegated: string[];
   eliteTables: Record<string, SmatStanding[]>;
   plateTable: SmatStanding[];
-  knockoutResults: Array<Pick<SmatFixture, "stage" | "teamA" | "teamB" | "winner" | "scoreA" | "scoreB">>;
+  knockoutResults: Array<Pick<SmatFixture, "stage" | "teamA" | "teamB" | "winner" | "scoreA" | "scoreB" | "venueId" | "pitchId">>;
   leadingRunScorer?: { playerId: string; name: string; teamId: string; value: number };
   leadingWicketTaker?: { playerId: string; name: string; teamId: string; value: number };
 }
@@ -221,16 +229,26 @@ const SMAT_TEAM_NAME_STATE: Record<string, string> = {
   UTTAR_PRADESH: "uttar-pradesh", UTTARAKHAND: "uttarakhand", VIDARBHA: "maharashtra",
 };
 
-function generatedPlayerName(season: number, teamId: string, index: number, existingNames: Iterable<string>): string {
+function generatedPlayerName(season: number, teamId: string, index: number, pickName: ReturnType<typeof createIndianRegenNameRegistry>): string {
   let call = 0;
   const seeded = () => random(`${season}:${teamId}:${index}:state-name:${call++}`);
   const stateId = SMAT_TEAM_NAME_STATE[teamId] ?? selectIndianRegenState(seeded).id;
-  return generateIndianStateRegenName(stateId, seeded, existingNames);
+  return pickName(stateId, seeded);
+}
+
+function generatedSquadRatings(team: SmatTeamDefinition, season: number, index: number, role: SmatRole) {
+  const seed = `${season}:${team.id}:${index}`;
+  const centre = team.strength - 4 + random(`${seed}:rating`, -7, 7);
+  return {
+    batting: Math.round(role === "Batsman" || role === "WK-Batsman" ? centre + 4 : role === "All-Rounder" ? centre : centre - 14),
+    bowling: Math.round(role === "Pace Bowler" || role === "Spin Bowler" ? centre + 4 : role === "All-Rounder" ? centre : centre - 15),
+    potential: Math.min(92, Math.round(centre + random(`${seed}:potential`, 2, 12))),
+  };
 }
 
 function createSquads(players: Record<string, Player>, season: number): Record<string, SmatSquadPlayer[]> {
   const squads = Object.fromEntries(SMAT_TEAMS.map((team) => [team.id, [] as SmatSquadPlayer[]]));
-  const usedNames = new Set(Object.values(players).map((player) => player.name));
+  const pickName = createIndianRegenNameRegistry(Object.values(players).map(player => player.name));
   Object.values(players).filter((player) => player.nationality === "Indian").forEach((player) => {
     const teamId = domesticTeamId(player.state);
     if (!teamId || !squads[teamId]) return;
@@ -249,28 +267,25 @@ function createSquads(players: Record<string, Player>, season: number): Record<s
       const counts = squads[team.id].reduce((result, player) => ({ ...result, [player.role]: result[player.role] + 1 }), { "WK-Batsman":0, Batsman:0, "All-Rounder":0, "Pace Bowler":0, "Spin Bowler":0 } as Record<SmatRole,number>);
       const role = (Object.keys(targets) as SmatRole[]).sort((a,b) => (targets[b]-counts[b]) - (targets[a]-counts[a]))[0] ?? roleFor(index);
       const roleIndex = counts[role];
-      const centre = team.strength - 4 + random(`${season}:${team.id}:${index}:rating`, -7, 7);
       squads[team.id].push({
         id: `smat:${season}:${team.id}:${index}`,
-        name: generatedPlayerName(season, team.id, index, usedNames),
+        name: generatedPlayerName(season, team.id, index, pickName),
         teamId: team.id,
         age: Math.round(random(`${season}:${team.id}:${index}:age`, 18, 34)),
         role,
-        batting: Math.round(role === "Batsman" || role === "WK-Batsman" ? centre + 4 : role === "All-Rounder" ? centre : centre - 14),
-        bowling: Math.round(role === "Pace Bowler" || role === "Spin Bowler" ? centre + 4 : role === "All-Rounder" ? centre : centre - 15),
-        potential: Math.min(92, Math.round(centre + random(`${season}:${team.id}:${index}:potential`, 2, 12))),
+        ...generatedSquadRatings(team, season, index, role),
         battingPositions: generatedBattingPositions(role, roleIndex),
       });
-      usedNames.add(squads[team.id].at(-1)!.name);
     }
   });
   return squads;
 }
 
 function repairPlaceholderNames(season: SmatSeason, players:Record<string,Player>): SmatSeason {
-  const usedNames = new Set(Object.values(season.squads).flat().filter((player) => !player.id.startsWith("smat:")).map((player) => player.name));
+  const pickName = createIndianRegenNameRegistry(Object.values(season.squads).flat().filter(player => !player.id.startsWith("smat:")).map(player => player.name));
   const targets:Record<SmatRole,number> = { "WK-Batsman":1, Batsman:5, "All-Rounder":3, "Pace Bowler":3, "Spin Bowler":3 };
   const squads = Object.fromEntries(Object.entries(season.squads).map(([teamId, squad]) => {
+    const team = SMAT_TEAMS.find(candidate => candidate.id === teamId);
     const counts = squad.filter((player) => player.fullPlayerId).reduce((result, player) => ({ ...result, [player.role]: result[player.role] + 1 }), { "WK-Batsman":0, Batsman:0, "All-Rounder":0, "Pace Bowler":0, "Spin Bowler":0 } as Record<SmatRole,number>);
     return [teamId, squad.map((player) => {
     if (!player.id.startsWith("smat:")) {
@@ -278,12 +293,12 @@ function repairPlaceholderNames(season: SmatSeason, players:Record<string,Player
       return full ? { ...player, role:full.role, battingPositions:fullPlayerBattingPositions(full) } : player;
     }
     const index = Number(player.id.split(":").at(-1));
-    const name = generatedPlayerName(season.season, teamId, Number.isFinite(index) ? index : 0, usedNames);
-    usedNames.add(name);
+    const name = generatedPlayerName(season.season, teamId, Number.isFinite(index) ? index : 0, pickName);
     const role = (Object.keys(targets) as SmatRole[]).sort((a,b) => (targets[b]-counts[b]) - (targets[a]-counts[a]))[0];
     const roleIndex = counts[role]; counts[role] += 1;
-    const centre = Math.max(player.batting,player.bowling)-4;
-    return { ...player, name, role, battingPositions:generatedBattingPositions(role,roleIndex), batting:Math.round(role === "Batsman" || role === "WK-Batsman" ? centre+4 : role === "All-Rounder" ? centre : centre-14), bowling:Math.round(role === "Pace Bowler" || role === "Spin Bowler" ? centre+4 : role === "All-Rounder" ? centre : centre-15) };
+    // Rebuild from the original seed so repeated reconciliation cannot erode ability.
+    const ratings = team ? generatedSquadRatings(team, season.season, Number.isFinite(index) ? index : 0, role) : {};
+    return { ...player, ...ratings, name, role, battingPositions: generatedBattingPositions(role, roleIndex) };
   })]; }));
   return { ...season, squads };
 }
@@ -298,6 +313,13 @@ function roundRobin(teamIds: string[]): Array<Array<[string, string]>> {
     rotating.splice(1, 0, rotating.pop()!);
   }
   return rounds;
+}
+
+function assignSmatVenue(match: SmatFixture, season: number): SmatFixture {
+  const assignment = smatFixtureVenue(season, match.id);
+  if (!assignment) return match;
+  const { dayOffset, ...venue } = assignment;
+  return { ...match, ...venue, date: dayOffset ? dateOffset(match.date, dayOffset) : match.date };
 }
 
 function fixture(id: string, date: string, stage: SmatFixture["stage"], group: string, teams: [string, string]): SmatFixture {
@@ -335,13 +357,25 @@ function calculateTables(fixtures: SmatFixture[]): Record<string, SmatStanding[]
     const ids = Array.from(new Set(fixtures.filter((match) => match.group === group).flatMap((match) => [match.teamA, match.teamB])));
     const table = emptyTable(ids);
     const byId = new Map(table.map((row) => [row.teamId, row]));
+    const ballsFaced = new Map<string, number>();
+    const ballsBowled = new Map<string, number>();
     fixtures.filter((match) => match.group === group && match.played && match.scoreA && match.scoreB).forEach((match) => {
       const a = byId.get(match.teamA)!; const b = byId.get(match.teamB)!;
       a.played += 1; b.played += 1; a.runsFor += match.scoreA!.runs; a.runsAgainst += match.scoreB!.runs;
       b.runsFor += match.scoreB!.runs; b.runsAgainst += match.scoreA!.runs;
+      const ballsA = match.scoreA!.wickets === 10 ? 120 : match.scorecard?.inningsA.balls ?? 120;
+      const ballsB = match.scoreB!.wickets === 10 ? 120 : match.scorecard?.inningsB.balls ?? 120;
+      ballsFaced.set(a.teamId, (ballsFaced.get(a.teamId) ?? 0) + ballsA);
+      ballsFaced.set(b.teamId, (ballsFaced.get(b.teamId) ?? 0) + ballsB);
+      ballsBowled.set(a.teamId, (ballsBowled.get(a.teamId) ?? 0) + ballsB);
+      ballsBowled.set(b.teamId, (ballsBowled.get(b.teamId) ?? 0) + ballsA);
       if (match.winner === match.teamA) { a.won += 1; b.lost += 1; a.points += 4; } else { b.won += 1; a.lost += 1; b.points += 4; }
     });
-    table.forEach((row) => { row.nrr = row.played ? Number(((row.runsFor - row.runsAgainst) / row.played / 20).toFixed(3)) : 0; });
+    table.forEach((row) => {
+      if (!row.played) return;
+      row.nrr = Number((6 * (row.runsFor / Math.max(1, ballsFaced.get(row.teamId)!)
+        - row.runsAgainst / Math.max(1, ballsBowled.get(row.teamId)!))).toFixed(3));
+    });
     result[group] = table.sort((a, b) => b.points - a.points || b.nrr - a.nrr || b.won - a.won || a.teamId.localeCompare(b.teamId));
   });
   return result;
@@ -370,7 +404,7 @@ function selectedXI(squad: SmatSquadPlayer[]): SmatSquadPlayer[] {
   return ordered.filter((player):player is SmatSquadPlayer => Boolean(player));
 }
 
-function simulateFixture(match: SmatFixture, squads: Record<string, SmatSquadPlayer[]>, season: number): SmatFixture {
+function rebuildLegacyFixture(match: SmatFixture, squads: Record<string, SmatSquadPlayer[]>, season: number): SmatFixture {
   const xiA = selectedXI(squads[match.teamA]); const xiB = selectedXI(squads[match.teamB]);
   const battingStrength = (xi: SmatSquadPlayer[]) => xi.slice(0, 7).reduce((sum, player) => sum + player.batting, 0) / 7;
   const bowlingStrength = (xi: SmatSquadPlayer[]) => [...xi].sort((a, b) => b.bowling - a.bowling).slice(0, 5).reduce((sum, player) => sum + player.bowling, 0) / 5;
@@ -440,34 +474,104 @@ function simulateFixture(match: SmatFixture, squads: Record<string, SmatSquadPla
   };
 }
 
-/** Rebuild scorecards for saves created before aggregate scorecards were stored. */
+function simulateFixture(match: SmatFixture, squads: Record<string, SmatSquadPlayer[]>, season: number, players: Record<string, Player>): SmatFixture {
+  const roll = smatMatchRandom(hash(`smat:${season}:${match.id}`));
+  const xiA = selectedXI(squads[match.teamA]);
+  const xiB = selectedXI(squads[match.teamB]);
+  const bowlingOptions = (xi: SmatSquadPlayer[]) => [...xi].sort((a, b) => b.bowling - a.bowling).slice(0, 6);
+  const bowlA = bowlingOptions(xiA);
+  const bowlB = bowlingOptions(xiB);
+  const aFirst = roll() < 0.5;
+  const profile = smatMatchVenues.pitch(match.pitchId)?.profile;
+  const pitch = (roll() + roll() - 1) * 0.13 + (profile?.runs ?? 0) * 0.0023;
+  const firstBatters = aFirst ? xiA : xiB;
+  const secondBatters = aFirst ? xiB : xiA;
+  const firstBowlers = aFirst ? bowlB : bowlA;
+  const secondBowlers = aFirst ? bowlA : bowlB;
+  const options = { players, profile, final: match.stage === "final" || match.stage === "plate-final" };
+  const first = simulateSmatInnings(firstBatters, firstBowlers, roll, pitch, options);
+  const second = simulateSmatInnings(secondBatters, secondBowlers, roll, pitch, { ...options, target: first.runs + 1 });
+  const tied = first.runs === second.runs;
+  let firstWon = first.runs > second.runs;
+  if (tied) {
+    // The chasing team bats first in the first Super Over.
+    let secondTeamStarts = true;
+    for (;;) {
+      const opening = simulateSmatInnings(secondTeamStarts ? secondBatters : firstBatters,
+        secondTeamStarts ? secondBowlers : firstBowlers, roll, pitch, { ...options, superOver: true });
+      const reply = simulateSmatInnings(secondTeamStarts ? firstBatters : secondBatters,
+        secondTeamStarts ? firstBowlers : secondBowlers, roll, pitch, { ...options, target: opening.runs + 1, superOver: true });
+      if (opening.runs !== reply.runs) {
+        firstWon = secondTeamStarts ? reply.runs > opening.runs : opening.runs > reply.runs;
+        break;
+      }
+      secondTeamStarts = !secondTeamStarts;
+    }
+  }
+  const a = aFirst ? first : second;
+  const b = aFirst ? second : first;
+  return {
+    ...match, played: true, winner: firstWon === aFirst ? match.teamA : match.teamB,
+    battingFirst: aFirst ? match.teamA : match.teamB,
+    wonInSuperOver: tied || undefined,
+    scoreA: { runs: a.runs, wickets: a.wickets }, scoreB: { runs: b.runs, wickets: b.wickets },
+    scorecard: { inningsA: a.card, inningsB: b.card },
+  };
+}
+
+function statsFromScorecard(scorecard: SmatFixture["scorecard"]): Record<string, SmatPlayerStats> {
+  const playerStats: Record<string, SmatPlayerStats> = {};
+  if (!scorecard?.inningsA.battersUsed || !scorecard.inningsB.battersUsed) return playerStats;
+  for (const card of [scorecard.inningsA, scorecard.inningsB]) {
+    for (const batter of card.batting) {
+      const row = playerStats[batter.playerId] ??= { matches: 1, runs: 0, wickets: 0 };
+      row.runs = batter.runs;
+      row.balls = batter.balls;
+      row.dismissals = Number(batter.dismissed);
+    }
+    for (const bowler of card.bowling) {
+      const row = playerStats[bowler.playerId] ??= { matches: 1, runs: 0, wickets: 0 };
+      row.bowlingInnings = 1;
+      row.bowlingBalls = bowler.balls;
+      row.runsConceded = bowler.runs;
+      row.wickets = bowler.wickets;
+    }
+  }
+  return playerStats;
+}
+
+/** Recover legacy scorecards only when their totals agree with the saved result. */
 export function ensureSmatFixtureScorecard(match: SmatFixture, squads: Record<string, SmatSquadPlayer[]>, season: number): SmatFixture {
-  return match.scorecard ? match : simulateFixture({ ...match, played: false }, squads, season);
+  if (match.scorecard || !match.played) return match;
+  const rebuilt = rebuildLegacyFixture(match, squads, season);
+  if (rebuilt.scoreA?.runs !== match.scoreA?.runs || rebuilt.scoreA?.wickets !== match.scoreA?.wickets
+    || rebuilt.scoreB?.runs !== match.scoreB?.runs || rebuilt.scoreB?.wickets !== match.scoreB?.wickets) return match;
+  return { ...match, playerStats: match.playerStats ?? rebuilt.playerStats, scorecard: rebuilt.scorecard };
 }
 
 function addQualificationFixtures(season: SmatSeason): SmatSeason {
   let fixtures = season.fixtures;
   const tables = calculateTables(fixtures);
-  if (!fixtures.some((match) => match.stage === "super-league") && ["A", "B", "C", "D"].every((group) => (tables[group]?.[0]?.played ?? 0) === 7)) {
+  if (!fixtures.some((match) => match.stage === "super-league") && ["A", "B", "C", "D"].every((group) => tables[group]?.length === 8 && tables[group].every(row => row.played === 7))) {
     const qualifiers = ["A", "B", "C", "D"].flatMap((group) => tables[group].slice(0, 2).map((row) => row.teamId));
     const groups = [qualifiers.filter((_, index) => index % 2 === 0), qualifiers.filter((_, index) => index % 2 === 1)];
     groups.forEach((ids, groupIndex) => roundRobin(ids).forEach((games, round) => games.forEach((teams, index) => {
-      fixtures = [...fixtures, fixture(`super-${groupIndex}-${round}-${index}`, dateOffset(season.retentionDate, -9 + round * 2), "super-league", `S${groupIndex + 1}`, teams)];
+      fixtures = [...fixtures, assignSmatVenue(fixture(`super-${groupIndex}-${round}-${index}`, dateOffset(season.retentionDate, -9 + round * 2), "super-league", `S${groupIndex + 1}`, teams), season.season)];
     })));
   }
-  const refreshed = calculateTables(fixtures);
-  if (!fixtures.some((match) => match.stage === "plate-final") && (refreshed.Plate?.[0]?.played ?? 0) === 5) {
-    fixtures = [...fixtures, fixture("plate-final", dateOffset(season.retentionDate, -15), "plate-final", "Plate Final", [refreshed.Plate[0].teamId, refreshed.Plate[1].teamId])];
+  const refreshed = fixtures === season.fixtures ? tables : calculateTables(fixtures);
+  if (!fixtures.some((match) => match.stage === "plate-final") && (tables.Plate?.[0]?.played ?? 0) === 5) {
+    fixtures = [...fixtures, assignSmatVenue(fixture("plate-final", dateOffset(season.retentionDate, -15), "plate-final", "Plate Final", [tables.Plate[0].teamId, tables.Plate[1].teamId]), season.season)];
   }
   if (!fixtures.some((match) => match.stage === "final") && ["S1", "S2"].every((group) => (refreshed[group]?.[0]?.played ?? 0) === 3)) {
-    fixtures = [...fixtures, fixture("elite-final", dateOffset(season.retentionDate, -3), "final", "Final", [refreshed.S1[0].teamId, refreshed.S2[0].teamId])];
+    fixtures = [...fixtures, assignSmatVenue(fixture("elite-final", dateOffset(season.retentionDate, -3), "final", "Final", [refreshed.S1[0].teamId, refreshed.S2[0].teamId]), season.season)];
   }
-  return { ...season, fixtures, tables: calculateTables(fixtures) };
+  return { ...season, fixtures, tables: refreshed };
 }
 
 function aggregatePlayerStats(fixtures: SmatFixture[]): Record<string, SmatPlayerStats> {
   const totals: Record<string, SmatPlayerStats> = {};
-  fixtures.forEach((match) => Object.entries(match.playerStats ?? {}).forEach(([id, stats]) => {
+  fixtures.forEach((match) => Object.entries(match.playerStats ?? statsFromScorecard(match.scorecard)).forEach(([id, stats]) => {
     const current = totals[id] ?? { matches: 0, runs: 0, wickets: 0 };
     current.matches += stats.matches; current.runs += stats.runs; current.wickets += stats.wickets;
     current.balls = (current.balls ?? 0) + (stats.balls ?? 0); current.dismissals = (current.dismissals ?? 0) + (stats.dismissals ?? 0);
@@ -478,7 +582,7 @@ function aggregatePlayerStats(fixtures: SmatFixture[]): Record<string, SmatPlaye
 }
 
 export function createSmatSeason(season: number, retentionDate: string, players: Record<string, Player>, previousArchive?: SmatSeasonArchive): SmatSeason {
-  const fixtures = createInitialFixtures(retentionDate, previousArchive);
+  const fixtures = createInitialFixtures(retentionDate, previousArchive).map(match => assignSmatVenue(match, season));
   return { season, retentionDate, startsOn: dateOffset(retentionDate, -25), endsOn: dateOffset(retentionDate, -3), squads: createSquads(players, season), fixtures, tables: calculateTables(fixtures), playerStats: {}, completed: false };
 }
 
@@ -487,12 +591,17 @@ function archiveSeason(season: SmatSeason): SmatSeasonArchive {
   const plateFinal = season.fixtures.find((match) => match.stage === "plate-final")!;
   const playerById = new Map(Object.values(season.squads).flat().map((player) => [player.id, player]));
   const leaders = Object.entries(season.playerStats);
-  const runs = [...leaders].sort((a, b) => b[1].runs - a[1].runs)[0]; const wickets = [...leaders].sort((a, b) => b[1].wickets - a[1].wickets)[0];
+  const runs = [...leaders].sort((a, b) => b[1].runs - a[1].runs || a[0].localeCompare(b[0]))[0];
+  const wickets = [...leaders].sort((a, b) => b[1].wickets - a[1].wickets || a[0].localeCompare(b[0]))[0];
   const eliteTables = Object.fromEntries(["A", "B", "C", "D"].map((group) => [group, season.tables[group] ?? []]));
   const relegated = Object.values(eliteTables).map((table) => table.at(-1)?.teamId).filter((id): id is string => Boolean(id)).sort().slice(0, 2);
   const promoted = (season.tables.Plate ?? []).slice(0, 2).map((row) => row.teamId);
   const leader = (row: [string, SmatPlayerStats] | undefined, value: "runs" | "wickets") => row ? { playerId: row[0], name: playerById.get(row[0])?.name ?? row[0], teamId: playerById.get(row[0])?.teamId ?? "", value: row[1][value] } : undefined;
-  return { season: season.season, champion: final.winner!, runnerUp: final.winner === final.teamA ? final.teamB : final.teamA, plateChampion: plateFinal.winner!, promoted, relegated, eliteTables, plateTable: season.tables.Plate ?? [], knockoutResults: season.fixtures.filter((match) => match.stage !== "elite-group" && match.stage !== "plate-group").map(({ stage, teamA, teamB, winner, scoreA, scoreB }) => ({ stage, teamA, teamB, winner, scoreA, scoreB })), leadingRunScorer: leader(runs, "runs"), leadingWicketTaker: leader(wickets, "wickets") };
+  const knockoutResults = season.fixtures
+    .filter((match) => match.stage !== "elite-group" && match.stage !== "plate-group")
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
+    .map(({ stage, teamA, teamB, winner, scoreA, scoreB, venueId, pitchId }) => ({ stage, teamA, teamB, winner, scoreA, scoreB, venueId, pitchId }));
+  return { season: season.season, champion: final.winner!, runnerUp: final.winner === final.teamA ? final.teamB : final.teamA, plateChampion: plateFinal.winner!, promoted, relegated, eliteTables, plateTable: season.tables.Plate ?? [], knockoutResults, leadingRunScorer: leader(runs, "runs"), leadingWicketTaker: leader(wickets, "wickets") };
 }
 
 export function reconcileSmatCareer(state: SmatCareerState | null, season: number, retentionDate: string, currentDate: string, players: Record<string, Player>): SmatCareerState {
@@ -513,25 +622,26 @@ export function reconcileSmatCareer(state: SmatCareerState | null, season: numbe
     ...currentActiveSeason,
     fixtures: currentActiveSeason.fixtures.map((match) => (
       match.played && !match.scorecard
-        ? simulateFixture({ ...match, played: false }, currentActiveSeason.squads, currentActiveSeason.season)
-        : match
+        ? ensureSmatFixtureScorecard(match, currentActiveSeason.squads, currentActiveSeason.season)
+        : !match.played && !match.venueId ? assignSmatVenue(match, currentActiveSeason.season) : match
     )),
   };
   let active = addQualificationFixtures(seasonWithScorecards);
   let changed = false;
   active = { ...active, fixtures: active.fixtures.map((match) => {
     if (match.played || match.date > currentDate) return match;
-    changed = true; return simulateFixture(match, active.squads, active.season);
+    changed = true; return simulateFixture(match, active.squads, active.season, players);
   }) };
-  if (changed) active = addQualificationFixtures({ ...active, playerStats: aggregatePlayerStats(active.fixtures) });
+  if (changed) active = addQualificationFixtures(active);
   // Newly-created qualification fixtures may also fall before a skipped-to date.
   while (active.fixtures.some((match) => !match.played && match.date <= currentDate)) {
-    active = { ...active, fixtures: active.fixtures.map((match) => match.played || match.date > currentDate ? match : simulateFixture(match, active.squads, active.season)) };
-    active = addQualificationFixtures({ ...active, playerStats: aggregatePlayerStats(active.fixtures) });
+    active = { ...active, fixtures: active.fixtures.map((match) => match.played || match.date > currentDate ? match : simulateFixture(match, active.squads, active.season, players)) };
+    active = addQualificationFixtures(active);
   }
+  active = { ...active, playerStats: aggregatePlayerStats(active.fixtures) };
   const finalPlayed = active.fixtures.some((match) => match.stage === "final" && match.played);
   if (finalPlayed) {
-    active = { ...active, completed: true, playerStats: aggregatePlayerStats(active.fixtures), tables: calculateTables(active.fixtures) };
+    active = { ...active, completed: true };
     const archive = archiveSeason(active);
     const isNewArchive = !career.history.some((item) => item.season === archive.season);
     const playerCareerStats = isNewArchive ? { ...career.playerCareerStats } : career.playerCareerStats;
@@ -546,7 +656,7 @@ export function reconcileSmatCareer(state: SmatCareerState | null, season: numbe
     });
     return { version: 1, activeSeason: active, playerCareerStats, history: [...career.history.filter((item) => item.season !== archive.season), archive].sort((a, b) => b.season - a.season) };
   }
-  return { ...career, activeSeason: { ...active, playerStats: aggregatePlayerStats(active.fixtures), tables: calculateTables(active.fixtures) } };
+  return { ...career, activeSeason: active };
 }
 
 export function smatStorageKey(careerId: string): string { return `ipl_smat_${careerId}_v1`; }

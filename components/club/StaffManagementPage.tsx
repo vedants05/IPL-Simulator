@@ -16,7 +16,8 @@ import { calculateInitialStaffNegotiationPatience, calculateStaffMoveInterest, c
 import { getStaffClubAffinity, type StaffAffinityProfile, type StaffClubAffinity } from "@/lib/data/staffAffinities";
 import { addDaysToDateKey } from "@/lib/logic/careerCalendar";
 import { getCachedStaffDirectory, loadStaffDirectory, loadStaffMember } from "@/lib/logic/staffDirectoryClient";
-import { describeCareerRelationship, relationshipProfileLabel, relationshipsForPerson } from "@/lib/logic/careerRelationships";
+import { staffAgeOnDate } from "@/lib/logic/staffRatings";
+import { relationshipProfileLabel, relationshipsForPerson } from "@/lib/logic/careerRelationships";
 import { getStaffPreferenceColor, getStaffRatingColor } from "@/lib/theme/staffRatingColors";
 import { NationalTeamFlag } from "@/components/shared/NationalTeamFlag";
 import { internationalTeamName } from "@/lib/logic/international";
@@ -135,18 +136,6 @@ const formatCompactSalary = (value: unknown): string => {
   return `\u20B9${conciseValue}${unit.suffix}`;
 };
 
-const ageFromDateOfBirth = (dateOfBirth: string | null) => {
-  if (!dateOfBirth) return null;
-  const birthDate = new Date(`${dateOfBirth}T00:00:00Z`);
-  if (Number.isNaN(birthDate.getTime())) return null;
-  const today = new Date();
-  let age = today.getUTCFullYear() - birthDate.getUTCFullYear();
-  const birthdayPassed = today.getUTCMonth() > birthDate.getUTCMonth()
-    || (today.getUTCMonth() === birthDate.getUTCMonth() && today.getUTCDate() >= birthDate.getUTCDate());
-  if (!birthdayPassed) age -= 1;
-  return age;
-};
-
 const initials = (name: string) => name
   .split(/\s+/)
   .filter(Boolean)
@@ -245,7 +234,7 @@ function StaffProfileContent({
   const relationships = useMemo<PersonnelRelationship[]>(() => relationshipsForPerson(
     careerRelationships, players, careerStaff,
     { kind: "staff", id: relationshipSlug, name: String(member.full_name ?? relationshipSlug) },
-  ).map(({ record, partner }, index) => ({
+  ).map(({ record, partner, description }, index) => ({
     dynamic_id: index,
     dynamic_type_name: relationshipProfileLabel(record),
     rating: record.rating,
@@ -253,7 +242,7 @@ function StaffProfileContent({
     partner_type: partner.kind,
     partner_id: partner.kind === "staff" ? Object.values(careerStaff.contracts).find((contract) => contract.staffSlug === partner.id)?.staffId ?? "" : partner.id,
     partner_role: partner.kind === "staff" ? "Staff" : "Player",
-    subject_reason: describeCareerRelationship(record, players),
+    subject_reason: description,
     story: null,
   })), [careerRelationships, players, careerStaff, relationshipSlug, member.full_name]);
   const negotiationCooldownUntil = careerStaff.negotiationCooldowns[member.id];
@@ -362,7 +351,7 @@ function StaffProfileContent({
     .sort((left, right) => right[1] - left[1]);
   const topRoleRatings = roleRatings.slice(0, 3);
   const otherRoleRatings = roleRatings.slice(3);
-  const profileAge = ageFromDateOfBirth(member.date_of_birth);
+  const profileAge = staffAgeOnDate(member.date_of_birth, currentDate);
   const profileCountry = member.country
     ? (member.affinity_profile?.homeRegion ? `${member.country} (${member.affinity_profile.homeRegion})` : String(member.country))
     : null;
@@ -424,7 +413,7 @@ function StaffProfileContent({
   const submitContractOffer = () => {
     if (!contractAction) return;
     if (negotiationCoolingDown) {
-      setContractMessage(`Negotiations are unavailable until ${negotiationCooldownUntil}.`);
+      setContractMessage(`Negotiations are unavailable until ${formatDisplayDate(negotiationCooldownUntil)}.`);
       return;
     }
     const proposedPackage = { annualSalary: offeredSalaryRupees, primaryRole: offerPrimaryRole, roles: normalizedOfferRoles, endSeason: offerEndSeason === "rolling" ? null : Number(offerEndSeason) };
@@ -642,7 +631,7 @@ function StaffProfileContent({
                 )}
               </div>
               <p className="mt-1 font-space-mono text-[9px] font-bold uppercase tracking-wider text-text-secondary">
-                {roleLabel(assignment.role)}{" \u00B7 "}{team?.name ?? assignment.team_id}
+                {roleLabel(assignment.role)}{" \u00B7 "}{nationalEmployer(careerContract) ?? team?.name ?? assignment.team_id}
               </p>
             </div>
           </div>
@@ -664,7 +653,7 @@ function StaffProfileContent({
                       setNegotiationEnded(false);
                       setNegotiationHasStarted(false);
                     }} disabled={negotiationCoolingDown} className="flex items-center gap-1.5 rounded bg-accent px-2 py-1 font-space-mono text-[8.5px] font-bold uppercase text-white hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
-                      <UserPlus size={13} /> {negotiationCoolingDown ? `Available ${negotiationCooldownUntil}` : "Offer contract"}
+                      <UserPlus size={13} /> {negotiationCoolingDown ? `Available ${formatDisplayDate(negotiationCooldownUntil)}` : "Offer contract"}
                     </button>
                   )}
                   {isUserStaff && (
@@ -681,7 +670,7 @@ function StaffProfileContent({
                         setNegotiationEnded(false);
                         setNegotiationHasStarted(false);
                       }} disabled={negotiationCoolingDown} className="rounded bg-accent px-2 py-1 font-space-mono text-[8.5px] font-bold uppercase text-white hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
-                        {negotiationCoolingDown ? `Available ${negotiationCooldownUntil}` : "Renew contract"}
+                        {negotiationCoolingDown ? `Available ${formatDisplayDate(negotiationCooldownUntil)}` : "Renew contract"}
                       </button>
                       <button type="button" onClick={() => {
                         setContractAction(null);
@@ -704,7 +693,7 @@ function StaffProfileContent({
                       setNegotiationEnded(false);
                       setNegotiationHasStarted(false);
                     }} disabled={negotiationCoolingDown} className="flex items-center gap-1.5 rounded bg-accent px-2 py-1 font-space-mono text-[8.5px] font-bold uppercase text-white hover:bg-accent/85 disabled:cursor-not-allowed disabled:opacity-40">
-                      <UserPlus size={13} /> {negotiationCoolingDown ? `Available ${negotiationCooldownUntil}` : "Approach staff"}
+                      <UserPlus size={13} /> {negotiationCoolingDown ? `Available ${formatDisplayDate(negotiationCooldownUntil)}` : "Approach staff"}
                     </button>
                   )}
                 </div>
@@ -1166,7 +1155,7 @@ function StaffProfileContent({
       {relationshipTooltip && createPortal(
         <div
           role="tooltip"
-          className="pointer-events-none fixed z-[200] max-w-[320px] rounded border border-accent/50 bg-surface px-3 py-2 font-space-mono text-[10px] leading-snug text-text-primary shadow-xl"
+          className="pointer-events-none fixed z-[200] max-w-[320px] whitespace-pre-line rounded border border-accent/50 bg-surface px-3 py-2 font-space-mono text-[10px] leading-snug text-text-primary shadow-xl"
           style={{ left: relationshipTooltip.left, top: relationshipTooltip.top, transform: relationshipTooltip.below ? undefined : "translateY(-100%)" }}
         >
           {relationshipTooltip.text}
@@ -1701,9 +1690,9 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
         </header>
         </div>
 
-        <div className="grid min-h-0 flex-[0.88] basis-[24px] grid-cols-[minmax(0,2fr)_minmax(17rem,0.72fr)] gap-3">
+        <div className="grid min-h-0 flex-[0_1_auto] grid-cols-[minmax(0,2fr)_minmax(17rem,0.72fr)] gap-3">
           <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border-2 border-border bg-surface">
-            <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-2.5">
+            <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-1">
               <div><p className="font-space-mono text-[7px] font-bold uppercase tracking-[0.18em] text-accent">Current contracts</p><h3 className="font-anton text-base uppercase text-text-primary">Your Staff</h3></div>
               <span className="font-space-mono text-[8px] font-bold uppercase text-text-secondary">{delegateStaffToCeo ? "CEO-managed · profiles are view only" : "Select a profile to renew, change roles or terminate"}</span>
             </div>
@@ -1711,10 +1700,10 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
               {userStaffEntries.map(({ member, primaryAssignment, secondaryAssignments }) => {
                 const contract = careerStaff.contracts[member.id];
                 return (
-                  <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-h-[68px] items-center gap-3 border-b border-r border-hairline px-4 py-2.5 text-left hover:bg-black/[0.025] dark:hover:bg-white/[0.025]">
-                    <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent/10 font-space-mono text-[9px] font-bold text-text-primary">{initials(member.full_name)}</div>
+                  <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-h-[42px] items-center gap-3 border-b border-r border-hairline px-4 py-0.5 text-left hover:bg-black/[0.025] dark:hover:bg-white/[0.025]">
+                    <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent/10 font-space-mono text-[9px] font-bold text-text-primary">{initials(member.full_name)}</div>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-bold text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</p>
+                      <p className="truncate text-sm font-bold leading-tight text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</p>
                       <p className="mt-0.5 truncate font-space-mono text-[7px] font-bold uppercase text-text-secondary">Primary · {roleLabel(primaryAssignment.role)} {ratingForRole(member, primaryAssignment.role) ?? "–"}</p>
                       {secondaryAssignments[0] && <p className="truncate font-space-mono text-[7px] font-bold uppercase text-accent">Secondary · {roleLabel(secondaryAssignments[0].role)} {ratingForRole(member, secondaryAssignments[0].role) ?? "–"}</p>}
                     </div>
@@ -1726,15 +1715,15 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
           </section>
 
           <aside className="grid min-h-0 grid-rows-2 gap-3">
-            <section className="flex min-h-0 flex-col rounded-lg border-2 border-border bg-surface p-4">
+            <section className="flex min-h-0 flex-col rounded-lg border-2 border-border bg-surface px-4 py-2">
               <div className="flex items-center justify-between"><p className="font-space-mono text-[7px] font-bold uppercase tracking-wider text-text-secondary">Annual staff budget</p><span className="font-anton text-lg text-text-primary">{budgetUsedPct.toFixed(0)}%</span></div>
-              <p className="mt-2 font-anton text-xl text-text-primary">{formatSalary(userFinance?.committedSalary ?? 0)} <span className="text-sm text-text-secondary">/ {formatSalary(userFinance?.annualBudget ?? 0)}</span></p>
+              <p className="font-anton text-xl text-text-primary">{formatSalary(userFinance?.committedSalary ?? 0)} <span className="text-sm text-text-secondary">/ {formatSalary(userFinance?.annualBudget ?? 0)}</span></p>
               <div className="mt-auto h-2 overflow-hidden rounded bg-border"><div className={`h-full ${budgetUsedPct >= 95 ? "bg-danger" : budgetUsedPct >= 80 ? "bg-gold" : "bg-accent"}`} style={{ width: `${budgetUsedPct}%` }} /></div>
-              <p className="mt-2 font-space-mono text-[7px] uppercase text-text-secondary">Available {formatSalary(Math.max(0, (userFinance?.annualBudget ?? 0) - (userFinance?.committedSalary ?? 0)))}</p>
+              <p className="mt-1 font-space-mono text-[7px] uppercase text-text-secondary">Available {formatSalary(Math.max(0, (userFinance?.annualBudget ?? 0) - (userFinance?.committedSalary ?? 0)))}</p>
             </section>
-            <section className="min-h-0 rounded-lg border-2 border-border bg-surface p-4">
+            <section className="min-h-0 rounded-lg border-2 border-border bg-surface px-4 py-2">
               <div className="flex items-center justify-between"><p className="font-space-mono text-[7px] font-bold uppercase tracking-wider text-text-secondary">Core role coverage</p><span className={`font-anton text-lg ${vacantUserRoles.length ? "text-danger" : "text-success"}`}>{5 - vacantUserRoles.length}/5</span></div>
-              <div className="mt-3 flex flex-wrap gap-1.5">{coreStaffRoles.map((role) => <span key={role} className={`rounded border px-2 py-1 font-space-mono text-[6px] font-bold uppercase ${occupiedUserRoles.has(role) ? "border-success/30 bg-success/10 text-success" : "border-danger/30 bg-danger/10 text-danger"}`}>{roleLabel(role)}</span>)}</div>
+              <div className="mt-1 flex flex-wrap gap-1">{coreStaffRoles.map((role) => <span key={role} className={`rounded border px-2 py-0.5 font-space-mono text-[6px] font-bold uppercase ${occupiedUserRoles.has(role) ? "border-success/30 bg-success/10 text-success" : "border-danger/30 bg-danger/10 text-danger"}`}>{roleLabel(role)}</span>)}</div>
             </section>
           </aside>
         </div>
@@ -1851,7 +1840,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
               return (
                 <button type="button" key={member.id} style={recruitmentGridStyle} onClick={() => setSelectedStaffId(member.id)} className={`grid w-full min-w-0 ${recruitmentMarketColumns} items-center gap-1.5 border-b border-hairline px-3 py-2 text-left hover:bg-accent/[0.04]`}>
                   <StaffMarketCells order={visibleStaffColumns}>
-                  <span className="min-w-0"><span className="block truncate text-xs font-bold text-text-primary">{member.known_as?.trim() || member.full_name}</span><span className="block truncate font-space-mono text-[6px] uppercase text-text-secondary">{String(member.country ?? "Unknown")} · Age {ageFromDateOfBirth(member.date_of_birth) ?? "–"}</span></span>
+                  <span className="min-w-0"><span className="block truncate text-xs font-bold text-text-primary">{member.known_as?.trim() || member.full_name}</span><span className="block truncate font-space-mono text-[6px] uppercase text-text-secondary">{String(member.country ?? "Unknown")} · Age {staffAgeOnDate(member.date_of_birth, currentDate) ?? "–"}</span></span>
                   <span className="min-w-0 truncate font-space-mono text-[7px] font-bold uppercase text-text-primary">{roleLabel(displayRole)} <strong className="text-accent">{ratingForRole(member, displayRole) ?? "–"}</strong></span>
                   <span className="text-center font-anton text-sm text-text-primary">{member.current_ability ?? "–"}</span><span className="text-center font-anton text-sm text-text-primary">{member.potential_ability ?? "–"}</span>
                   <span className="flex min-w-0 flex-wrap gap-1 overflow-hidden font-space-mono text-[7px] font-bold uppercase text-text-secondary">
@@ -1938,8 +1927,8 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
     };
     return (
       <div className="flex h-full min-h-0 flex-col overflow-hidden p-4">
-        <header className="flex shrink-0 items-center justify-between border-2 border-border bg-surface px-5 py-3">
-          <div className="flex items-center gap-3"><div className="flex size-10 items-center justify-center bg-[var(--ink)] text-bg"><UsersRound className="size-5" /></div><div><p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.2em] text-text-secondary">League staff intelligence · {currentSeason}</p><h2 className="font-anton text-2xl uppercase leading-none text-text-primary">Coaching Directory</h2></div></div>
+        <header className="flex shrink-0 items-center justify-between border-2 border-border bg-surface px-5 py-1">
+          <div className="flex items-center gap-3"><div className="flex size-6 items-center justify-center bg-[var(--ink)] text-bg"><UsersRound className="size-4" /></div><div><p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.2em] text-text-secondary">League staff intelligence · {currentSeason}</p><h2 className="font-anton text-xl uppercase leading-none text-text-primary">Coaching Directory</h2></div></div>
           <div className="flex divide-x divide-border font-space-mono text-[8px] font-bold uppercase text-text-secondary"><span className="px-4"><b className="mr-1 font-anton text-base text-text-primary">{contractedRecruitmentTargets.length}</b> employed</span><span className="px-4"><b className="mr-1 font-anton text-base text-text-primary">{freeAgents.length}</b> available</span><span className="pl-4"><b className="mr-1 font-anton text-base text-text-primary">{expiringContractCount}</b> expiring</span></div>
         </header>
 
@@ -1947,14 +1936,14 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
           {visibleTeams.map((team) => {
             const selected = team.id === activeTeam?.id;
             const count = new Set((assignmentsByTeam.get(team.id) ?? []).map((assignment) => assignment.staff_id)).size;
-            return <button key={team.id} type="button" onClick={() => setSelectedLeagueTeamId(team.id)} className={`relative flex items-center justify-center gap-2 border-r border-border px-2 py-2.5 last:border-r-0 ${selected ? "bg-accent/10" : "hover:bg-black/[0.025] dark:hover:bg-white/[0.025]"}`}><span className="flex size-8 items-center justify-center rounded font-anton text-[11px]" style={{ backgroundColor: team.primaryColor, color: team.textColor ?? "#fff" }}>{team.shortName}</span><span className="hidden text-left xl:block"><span className="block font-anton text-sm uppercase leading-none text-text-primary">{team.shortName}</span><span className="mt-1 block font-space-mono text-[6px] font-bold uppercase text-text-secondary">{count} staff</span></span>{selected && <span className="absolute inset-x-0 bottom-0 h-1 bg-accent" />}</button>;
+            return <button key={team.id} type="button" onClick={() => setSelectedLeagueTeamId(team.id)} className={`relative flex items-center justify-center gap-2 border-r border-border px-2 py-1 last:border-r-0 ${selected ? "bg-accent/10" : "hover:bg-black/[0.025] dark:hover:bg-white/[0.025]"}`}><span className="flex size-6 items-center justify-center rounded font-anton text-[11px]" style={{ backgroundColor: team.primaryColor, color: team.textColor ?? "#fff" }}>{team.shortName}</span><span className="hidden text-left xl:block"><span className="block font-anton text-sm uppercase leading-none text-text-primary">{team.shortName}</span><span className="block font-space-mono text-[6px] font-bold uppercase text-text-secondary">{count} staff</span></span>{selected && <span className="absolute inset-x-0 bottom-0 h-1 bg-accent" />}</button>;
           })}
         </nav>
 
-        <main className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_minmax(13rem,0.6fr)] gap-3 pt-3">
+        <main className="grid min-h-0 flex-1 grid-rows-[18rem_minmax(0,1fr)] gap-3 pt-3">
           <div className="grid min-h-0 grid-cols-[minmax(0,1fr)_19rem] gap-3">
             <section className="flex min-h-0 flex-col overflow-hidden border-2 border-border bg-surface">
-              <div className="flex shrink-0 items-center justify-between border-b-2 border-border px-5 py-3" style={{ borderTop: `5px solid ${activeTeam?.primaryColor ?? "var(--accent)"}` }}>
+              <div className="flex shrink-0 items-center justify-between border-b-2 border-border px-5 py-2" style={{ borderTop: `5px solid ${activeTeam?.primaryColor ?? "var(--accent)"}` }}>
                 <div><p className="font-space-mono text-[7px] font-bold uppercase tracking-[0.18em] text-text-secondary">{activeTeam?.name} · Coaching department</p><h3 className="mt-1 font-anton text-xl uppercase leading-none text-text-primary">Current Staff</h3></div>
                 <div className="flex divide-x divide-border text-right">
                   <div className="px-4"><p className="font-space-mono text-[6px] font-bold uppercase text-text-secondary">Personnel</p><p className="mt-1 font-anton text-base leading-none text-text-primary">{activeStaff.length} <span className="font-space-mono text-[6px] uppercase text-text-secondary">· {activeAssignments.length} roles</span></p></div>
@@ -1962,14 +1951,14 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
                   <div className="pl-4"><p className="font-space-mono text-[6px] font-bold uppercase text-text-secondary">Expiring {currentSeason}</p><p className="mt-1 font-anton text-base leading-none text-text-primary">{activeTeam ? Object.values(careerStaff.contracts).filter((contract) => contract.teamId === activeTeam.id && contract.endSeason === currentSeason).length : 0}</p></div>
                 </div>
               </div>
-              <div className="grid min-h-0 flex-1 grid-cols-2 content-start overflow-y-auto">
+              <div className="grid min-h-0 flex-1 auto-rows-[minmax(50px,25%)] grid-cols-2 content-start overflow-y-auto">
                 {activeStaff.map(({ member, primary, secondary }) => {
                   const contract = careerStaff.contracts[member.id];
-                  return <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-h-[66px] items-center gap-3 border-b border-r border-hairline px-4 py-2.5 text-left hover:bg-accent/5"><span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-black/[0.055] font-space-mono text-[8px] font-bold text-text-primary dark:bg-white/[0.08]">{initials(member.full_name)}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</span><span className="mt-1 block truncate font-space-mono text-[7px] font-bold uppercase text-text-secondary">{roleLabel(primary.role)}{secondary ? ` · ${roleLabel(secondary.role)}` : ""}</span></span><span className="text-right"><span className="block font-anton text-lg leading-none text-text-primary">{ratingForRole(member, primary.role) ?? "–"}</span><span className="mt-1 block font-space-mono text-[6px] uppercase text-text-secondary">{contract?.endSeason ?? "Rolling"}</span></span></button>;
+                  return <button key={member.id} type="button" onClick={() => setSelectedStaffId(member.id)} className="group flex min-h-[50px] items-center gap-3 border-b border-r border-hairline px-4 py-1 text-left hover:bg-accent/5"><span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-black/[0.055] font-space-mono text-[8px] font-bold text-text-primary dark:bg-white/[0.08]">{initials(member.full_name)}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-text-primary group-hover:underline">{member.known_as?.trim() || member.full_name}</span><span className="mt-1 block truncate font-space-mono text-[7px] font-bold uppercase text-text-secondary">{roleLabel(primary.role)}{secondary ? ` · ${roleLabel(secondary.role)}` : ""}</span></span><span className="text-right"><span className="block font-anton text-lg leading-none text-text-primary">{ratingForRole(member, primary.role) ?? "–"}</span><span className="mt-1 block font-space-mono text-[6px] uppercase text-text-secondary">{contract?.endSeason ?? "Rolling"}</span></span></button>;
                 })}
                 {activeVacancySearches.map((search) => {
                   const interim = search.interimStaffId ? memberById.get(search.interimStaffId) : null;
-                  return <div key={search.id} className="flex min-h-[66px] items-center gap-3 border-b border-r border-gold/30 bg-gold/5 px-4 py-2.5"><span className="flex size-9 shrink-0 items-center justify-center rounded-full border border-dashed border-gold font-anton text-lg text-gold">+</span><span className="min-w-0 flex-1"><span className="block text-sm font-bold text-text-primary">Vacant · {roleLabel(search.role)}</span><span className="mt-1 block truncate font-space-mono text-[7px] font-bold uppercase text-gold">Replacement search active{interim ? ` · ${interim.full_name} interim` : ""}</span></span><span className="shrink-0 text-right"><span className="block font-space-mono text-[6px] font-bold uppercase text-text-secondary">Decision</span><span className="mt-1 block font-space-mono text-[7px] text-text-primary">{search.decisionOn}</span></span></div>;
+                  return <div key={search.id} className="flex min-h-[50px] items-center gap-3 border-b border-r border-gold/30 bg-gold/5 px-4 py-1"><span className="flex size-9 shrink-0 items-center justify-center rounded-full border border-dashed border-gold font-anton text-lg text-gold">+</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-text-primary">Vacant · {roleLabel(search.role)}</span><span className="mt-1 block truncate font-space-mono text-[7px] font-bold uppercase text-gold">Replacement search active{interim ? ` · ${interim.full_name} interim` : ""}</span></span><span className="shrink-0 text-right"><span className="block font-space-mono text-[6px] font-bold uppercase text-text-secondary">Decision</span><span className="mt-1 block font-space-mono text-[7px] text-text-primary">{formatDisplayDate(search.decisionOn)}</span></span></div>;
                 })}
               </div>
             </section>
@@ -2175,7 +2164,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
               const eventTeam = teams.find((team) => team.id === event.teamId);
               return (
                 <div key={event.id} className="grid grid-cols-[7rem_minmax(0,1fr)_9rem_8rem] items-center gap-3 px-4 py-2.5 text-xs">
-                  <span className="font-space-mono text-[8px] font-bold text-text-secondary">{event.effectiveOn}</span>
+                  <span className="font-space-mono text-[8px] font-bold text-text-secondary">{formatDisplayDate(event.effectiveOn)}</span>
                   <span className="truncate font-bold text-text-primary">{memberById.get(event.staffId)?.full_name ?? event.staffId}</span>
                   <span className="truncate font-space-mono text-[8px] font-bold uppercase text-text-secondary">{eventTeam?.shortName ?? event.teamId ?? "Free agent"}</span>
                   <span className={`text-right font-space-mono text-[8px] font-bold uppercase ${event.kind === "appointed" || event.kind === "contract_renewed" ? "text-success" : "text-danger"}`}>{humanizeValue(event.kind)}</span>
@@ -2313,7 +2302,7 @@ export default function StaffManagementPage({ teams, mode = "club", initialStaff
                       </div>
                       <div className="shrink-0 text-right">
                         <p className="font-space-mono text-[7px] font-bold uppercase text-gold">Recruiting</p>
-                        <p className="mt-1 font-space-mono text-[7px] text-text-secondary">Decision {search.decisionOn}</p>
+                        <p className="mt-1 font-space-mono text-[7px] text-text-secondary">Decision {formatDisplayDate(search.decisionOn)}</p>
                       </div>
                     </div>
                   );

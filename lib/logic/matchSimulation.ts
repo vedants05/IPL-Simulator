@@ -348,6 +348,8 @@ export interface BowlingScorecardEntry {
   wickets: number;
   wides: number;
   noBalls: number;
+  dotBalls?: number;
+  phaseExpectedRuns?: number;
 }
 
 export interface FallOfWicket {
@@ -391,6 +393,7 @@ export interface MatchInnings {
   extras: InningsExtras;
   oversDetail: MatchOver[];
   phaseRuns?: { powerplay: number; death: number };
+  bowlingHatTricks?: Record<string, number>;
   fallOfWickets: FallOfWicket[];
   partnerships: MatchPartnership[];
 }

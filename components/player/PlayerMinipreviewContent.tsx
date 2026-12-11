@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { createPortal } from "react-dom";
 import PlayerFormTile, { type FormMatch } from "@/components/player/PlayerFormTile";
 import type { TeamLeadershipContinuity } from "@/lib/logic/captaincy";
@@ -18,10 +19,13 @@ import { getClubFigures } from "@/lib/data/clubFigures";
 import { hallOfFameStanding, clubLegacyStanding } from "@/lib/logic/playerProfileLabels";
 import { useGameStore } from "@/lib/store/gameStore";
 import { formatPrice } from "@/lib/logic/auctionRules";
+import { playerFaceRecipe } from "@/lib/logic/regenFace";
+
+const PlayerPortrait = dynamic(() => import("@/components/shared/RegenFacePortrait"), { ssr: false });
 
 export type MinipreviewFixture = PlayerAnalysisFixture & { matchNumber?: number };
 
-export default function PlayerMinipreviewContent({ player, players, team, teams, leadership, season, fixtures, internationalCareer, anchor, onClose }: {
+export default function PlayerMinipreviewContent({ player, players, team, teams, leadership, season, fixtures, internationalCareer, anchor, onClose, zIndex }: {
   player: Player;
   players: Record<string, Player>;
   internationalCareer: InternationalCareerState | null;
@@ -32,6 +36,7 @@ export default function PlayerMinipreviewContent({ player, players, team, teams,
   fixtures: MinipreviewFixture[];
   anchor: DOMRect;
   onClose: () => void;
+  zIndex?: number;
 }) {
   const dialogRef = useRef<HTMLElement>(null);
   const retiredPlayers = useGameStore((state) => state.retiredPlayerSnapshots);
@@ -165,16 +170,20 @@ export default function PlayerMinipreviewContent({ player, players, team, teams,
     ["Best bowling", player.iplStats?.bestBowlingFigures ?? "—"],
     ["50s / 100s", `${player.iplStats?.fifties ?? 0} / ${player.iplStats?.hundreds ?? 0}`],
   ];
+  const portrait = playerFaceRecipe(player);
   return createPortal(
     <section
       ref={dialogRef}
       role="dialog"
       aria-label={`Player preview for ${player.name}`}
-      style={{ left: position.left, top: position.top, transform: `scale(${position.scale})`, visibility: position.ready ? "visible" : "hidden" }}
+      style={{ left: position.left, top: position.top, transform: `scale(${position.scale})`, visibility: position.ready ? "visible" : "hidden", zIndex }}
       className="pointer-events-none fixed z-[130] flex w-[720px] origin-top-left flex-col rounded-lg border-2 border-border bg-surface text-text-primary shadow-2xl"
     >
         <header className="relative shrink-0 rounded-t-lg border-b-2 border-border bg-surface px-3 py-2">
           <div className="flex items-stretch gap-3">
+            {portrait && <div className="size-16 shrink-0 self-center overflow-hidden rounded border border-border">
+              <PlayerPortrait recipe={portrait} age={player.age} playerId={player.id} />
+            </div>}
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-space-mono text-[9px] font-bold uppercase text-text-secondary">
                 <span>{player.role} ·</span>

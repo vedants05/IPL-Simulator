@@ -8,7 +8,7 @@ export default function ExpandableProfileTile({ label, className = "h-full min-h
   label: string;
   className?: string;
   style?: React.CSSProperties;
-  children: ReactNode | ((expanded: boolean) => ReactNode);
+  children: ReactNode | ((expanded: boolean, collapse: () => void) => ReactNode);
   expandedWidthMultiplier?: number;
   expandedHeightMultiplier?: number;
   expandedHeight?: number;
@@ -25,8 +25,8 @@ export default function ExpandableProfileTile({ label, className = "h-full min-h
   const [expanded, setExpanded] = useState(false);
   const hasOverlay = Boolean(overlay);
   useLayoutEffect(() => {
-    if (!hasOverlay || !fitExpandedContent || !overlayRef.current) return;
-    const rows = overlayRef.current.querySelectorAll<HTMLElement>("[data-expanded-width]");
+    if (!hasOverlay || (!fitExpandedContent && !fitExpandedHeight) || !overlayRef.current) return;
+    const rows = fitExpandedContent ? overlayRef.current.querySelectorAll<HTMLElement>("[data-expanded-width]") : [];
     let width = 0;
     rows.forEach((row) => {
       const previousWidth = row.style.width;
@@ -34,8 +34,8 @@ export default function ExpandableProfileTile({ label, className = "h-full min-h
       width = Math.max(width, row.scrollWidth);
       row.style.width = previousWidth;
     });
-    if (!width) return;
-    const panelWidth = Math.ceil(width + 28);
+    if (!width && !fitExpandedHeight) return;
+    const panelWidth = width ? Math.ceil(width + 28) : overlayRef.current.offsetWidth;
     let measuredHeight: number | undefined;
     if (fitExpandedHeight) {
       const panel = overlayRef.current.querySelector<HTMLElement>("[data-expanded-height]");
@@ -106,7 +106,7 @@ export default function ExpandableProfileTile({ label, className = "h-full min-h
   };
   const content = (isOverlay: boolean) => (
     <div className="relative h-full min-h-0 w-full">
-      {typeof children === "function" ? children(isOverlay) : children}
+      {typeof children === "function" ? children(isOverlay, closeOverlay) : children}
       <button
         ref={isOverlay ? undefined : expandButtonRef}
         type="button"
@@ -130,7 +130,7 @@ export default function ExpandableProfileTile({ label, className = "h-full min-h
           width: fillViewport ? "calc(100vw - 24px)" : overlay.width,
           height: fillViewport ? "calc(100dvh - 24px)" : overlay.height,
           transform: expanded ? `translate(${overlay.x}px, ${overlay.y}px) scale(${overlay.scale})` : `translate(0, 0) scale(${overlay.baseScale})`,
-          opacity: expanded || (!fillViewport && !fitExpandedContent && expandedWidthMultiplier === 1 && expandedHeightMultiplier === 1 && expandedHeight === undefined) ? 1 : 0,
+          opacity: expanded || (!fillViewport && !fitExpandedContent && !fitExpandedHeight && expandedWidthMultiplier === 1 && expandedHeightMultiplier === 1 && expandedHeight === undefined) ? 1 : 0,
           pointerEvents: expanded ? "auto" : "none",
         }}
         onTransitionEnd={(event) => {

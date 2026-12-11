@@ -20,27 +20,35 @@ const EXTRA_NAMES: Record<string, { first: string[]; last: string[]; base?: stri
   Jersey: { base: "England", first: ["Asa", "Ben", "Charlie", "Corey", "Dominic", "Elliot", "Harrison", "Jonty", "Luke", "Patrick", "Rhys", "Zak"], last: ["Britton", "Carlyon", "Dunford", "Gough", "Greenwood", "Hawkins", "Higgins", "Morris", "Perchard", "Rhodes", "Tribe", "Wyatt"] },
 };
 
-function unique(values: readonly string[]): string[] { return Array.from(new Set(values.filter(Boolean))); }
-function expand(values: string[], fallbacks: readonly string[]): string[] {
-  const result = unique([...values, ...fallbacks]);
-  let index = 0;
-  while (result.length < 60) {
-    const root = fallbacks[index % fallbacks.length] ?? `Name${index + 1}`;
-    const candidate = index % 2 === 0 ? `${root}${String.fromCharCode(65 + Math.floor(index / fallbacks.length) % 26)}` : `${root}-${Math.floor(index / fallbacks.length) + 2}`;
-    if (!result.includes(candidate)) result.push(candidate);
-    index += 1;
-  }
-  return result.slice(0, 60);
-}
+const ADDITIONAL_NAMES: Record<string, RegenNamePool> = {
+  Australia: { firstNames: ["Cooper", "Harvey", "Jackson", "Joel", "Julian", "Lawson", "Lewis", "Reuben", "Spencer", "Toby"], lastNames: ["Abbott", "Bancroft", "Burns", "Dawson", "Finch", "Fraser", "Gilbert", "Lawson", "Reynolds", "Turnbull"] },
+  England: { firstNames: ["Alexander", "Archie", "Arthur", "Freddie", "Gabriel", "Hugo", "Louis", "Reuben", "Toby", "Walter"], lastNames: ["Archer", "Barlow", "Burns", "Chambers", "Fowler", "Hammond", "Hunt", "Newton", "Sutton", "Wood"] },
+  "South Africa": { firstNames: ["Anrich", "Bongani", "Dewald", "Duan", "Fanie", "Gerald", "Lloyd", "Lwandile", "Ruanne", "Wiaan"], lastNames: ["Amla", "Bavuma", "Booysen", "Duminy", "Gibbs", "Kallis", "Khumalo", "Maphaka", "Ntini", "Vermeulen"] },
+  "West Indies": { firstNames: ["Devon", "Desmond", "Clive", "Gordon", "Lance", "Malcolm", "Courtney", "Curtly", "Fidel", "Keon"], lastNames: ["Ambrose", "Bishop", "Dujon", "Garner", "Greenidge", "Lara", "Marshall", "Murray", "Roach", "Weekes"] },
+  "New Zealand": { firstNames: ["Bevan", "Brodie", "Cole", "Conrad", "Devon", "Fergus", "Glenn", "Heath", "Mark", "Todd"], lastNames: ["Astle", "Bond", "Bracewell", "Crowe", "Cumming", "Hadlee", "Oram", "Rutherford", "Southee", "Vettori"] },
+  "Sri Lanka": { firstNames: ["Aravinda", "Arjuna", "Ashan", "Buddhika", "Dunith", "Kaushal", "Nishan", "Roshan", "Sanath", "Suranga", "Thilan"], lastNames: ["Arnolda", "Atapattu", "Chandana", "Dharmasena", "Dissanayake", "Kalpage", "Kandamby", "Mahanama", "Malinga", "Vaas"] },
+  Afghanistan: { firstNames: ["Abdul", "Abdullah", "Azmatullah", "Darwish", "Gulbadin", "Hazratullah", "Ikram", "Naveen", "Rahmat", "Sediq"], lastNames: ["Andar", "Durrani", "Ghani", "Gurbaz", "Hotak", "Ishaq", "Nangyal", "Nawabi", "Popal", "Taraki"] },
+  Bangladesh: { firstNames: ["Alok", "Enamul", "Hannan", "Hasibul", "Javed", "Manjural", "Mashrafe", "Nafees", "Shahriar", "Tamim"], lastNames: ["Bashar", "Bhowmik", "Datta", "Ghosh", "Halim", "Hoque", "Imam", "Mortaza", "Nafis", "Rahim"] },
+  Zimbabwe: { firstNames: ["Alistair", "Andy", "Chamu", "Douglas", "Heath", "Tatenda", "Tawanda", "Vusi", "Walker", "Wellington"], lastNames: ["Blignaut", "Campbell", "Coventry", "Flower", "Friend", "Hondo", "Key", "Olonga", "Streak", "Taibu"] },
+  Ireland: { firstNames: ["Brendan", "Cormac", "Damien", "Fionn", "Liam", "Oran", "Ronan", "Ruairi", "Tadhg", "Tiernan"], lastNames: ["Boyle", "Casey", "Costello", "Delany", "Doran", "Joyce", "Keane", "McBride", "Porterfield", "Stirling"] },
+  Associate: { firstNames: ["Amir", "Arman", "Danish", "Farid", "Imtiaz", "Ishan", "Kabir", "Mahir", "Nikhil", "Zahid"], lastNames: ["Abbas", "Ansari", "Aziz", "Chandra", "Ghosh", "Kapoor", "Mirza", "Nadeem", "Seth", "Zafar"] },
+};
+
+const pools = new Map<string, RegenNamePool>();
 
 export function internationalNamePool(country: string): RegenNamePool {
+  const cached = pools.get(country);
+  if (cached) return cached;
   const extra = EXTRA_NAMES[country];
-  const existing = REGEN_NAME_DATABASE[country];
-  const base = existing ?? REGEN_NAME_DATABASE[extra?.base ?? "Associate"] ?? REGEN_NAME_DATABASE.Associate;
-  return {
-    firstNames: expand(extra?.first ?? [], base.firstNames),
-    lastNames: expand(extra?.last ?? [], base.lastNames),
+  const baseCountry = REGEN_NAME_DATABASE[country] ? country : extra?.base ?? "Associate";
+  const base = REGEN_NAME_DATABASE[baseCountry];
+  const additions = ADDITIONAL_NAMES[baseCountry];
+  const pool = {
+    firstNames: Array.from(new Set([...(extra?.first ?? []), ...base.firstNames, ...additions.firstNames])).slice(0, 60),
+    lastNames: Array.from(new Set([...(extra?.last ?? []), ...base.lastNames, ...additions.lastNames])).slice(0, 60),
   };
+  pools.set(country, pool);
+  return pool;
 }
 
 export function generateInternationalName(country: string, random: () => number): string {

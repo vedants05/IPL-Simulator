@@ -303,9 +303,22 @@ export function generateIndianStateRegenName(
   random: () => number,
   existingNames: Iterable<string> = [],
 ): string {
+  return pickIndianStateRegenName(stateId, random, new Set(Array.from(existingNames, normalizedName)));
+}
+
+/** Share the normalized name lookup while filling multiple squads. */
+export function createIndianRegenNameRegistry(existingNames: Iterable<string>) {
+  const used = new Set(Array.from(existingNames, normalizedName));
+  return (stateId: string, random: () => number): string => {
+    const name = pickIndianStateRegenName(stateId, random, used);
+    used.add(normalizedName(name));
+    return name;
+  };
+}
+
+function pickIndianStateRegenName(stateId: string, random: () => number, used: ReadonlySet<string>): string {
   const pool = INDIAN_STATE_REGEN_NAME_POOLS[stateId];
   if (!pool) throw new Error(`Missing Indian regen name pool for state: ${stateId}`);
-  const used = new Set(Array.from(existingNames, normalizedName));
   const firstStart = Math.floor(random() * pool.firstNames.length);
   const lastStart = Math.floor(random() * pool.lastNames.length);
   const combinations = pool.firstNames.length * pool.lastNames.length;

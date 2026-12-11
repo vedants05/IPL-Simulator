@@ -4,7 +4,7 @@ import { correctIplCareerStats } from "../data/iplCareerCorrections";
 import { sourceT20IRetirement } from '../data/t20iRetirementStatus';
 import { Player, Nationality, Role, Potential, BowlingType, IPLStats, T20IStats } from "../types";
 import { calculateBasePrice } from "../logic/playerBasePrice";
-import { correctNarineBattingPosition, correctWillJacksOpeningRole, enforceBattingPositionEligibility } from "../logic/playerBattingPositions";
+import { correctNamanDhirBattingPosition, correctNarineBattingPosition, correctWillJacksOpeningRole, enforceBattingPositionEligibility } from "../logic/playerBattingPositions";
 
 export { calculateBasePrice } from "../logic/playerBasePrice";
 
@@ -331,7 +331,7 @@ export function mapRowsToPlayers(data: any[]): Player[] {
         t20iStats,
       }));
     });
-  return players.map(correctNarineBattingPosition);
+  return players.map(correctNarineBattingPosition).map(correctNamanDhirBattingPosition);
 }
 
 export function withOpeningRoster(players: Player[]): Player[] {
@@ -341,7 +341,8 @@ export function withOpeningRoster(players: Player[]): Player[] {
     [...players, ...mapRowsToPlayers(missing)]
       .filter(player => !isRemovedPlayingProfile(player.id, player.name))
       .map(correctIplCareerStats)
-      .map(correctNarineBattingPosition),
+      .map(correctNarineBattingPosition)
+      .map(correctNamanDhirBattingPosition),
   );
 }
 let serverCachedPlayers: Player[] | null = null;

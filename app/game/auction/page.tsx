@@ -261,7 +261,7 @@ export default function AuctionPage() {
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden relative">
           <SoldAnimation />
           <UnsoldAnimation />
-          <RTMModal />
+          <RTMModal key={auction.currentLotIndex} />
 
           <div className="flex-1 flex flex-col overflow-hidden">
             {/* Active Set Banner */}

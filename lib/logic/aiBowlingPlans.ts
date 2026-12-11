@@ -6,6 +6,8 @@ import { suggestBowlingOvers } from "./suggestBowlingOvers";
 import { suggestLineupBattingCoverage } from "./battingRoleFit";
 import { generateAiBattingTargets, generateAiBattingTeamRules, generateAiFloaterRules } from "./aiBattingRules";
 import { assessBowlerMatchup } from "./oppositionBowlerMatchup";
+import type { TeamTactics } from "./teamTactics";
+import { reconcileBowlingFirstImpactPlan } from "./aiLineupSelector";
 
 const mindsets: BattingCoverageIntent[] = ["survive", "protect", "steady", "attack", "all-out"];
 const phases = ["powerplay", "earlyMiddle", "lateMiddle", "death"] as const;
@@ -80,4 +82,38 @@ export function addAiBowlingPlans(plans: MatchTeamPlans, players: Record<string,
     if (best && best.score >= 55) oppositionTargetBowlers[batter.id] = best.bowler.id;
   }
   return { ...plans, tactics: { ...plans.tactics, matchPlans, oppositionTargetBowlers } };
+}
+
+export function autoSelectMatchTactics(
+  plans: MatchTeamPlans,
+  players: Record<string, Player>,
+  approach: TeamTactics,
+  opposition: readonly Player[] = [],
+): TeamTactics {
+  const chase = plans.bowlingFirst;
+  let bowlingFirst = chase;
+  if (chase.impactSubs.length && (!chase.plannedImpactPlayerId || !chase.plannedOutgoingPlayerId)) {
+    const available = [...chase.startingXI, ...chase.impactSubs].flatMap(id => players[id] ? [players[id]] : []);
+    const protectedIds = new Set([chase.captainId, chase.viceCaptainId].filter((id): id is string => Boolean(id)));
+    const impact = reconcileBowlingFirstImpactPlan(available, chase.startingXI, chase.impactSubs, protectedIds, {
+      impactPlayerId: chase.plannedImpactPlayerId,
+      outgoingPlayerId: chase.plannedOutgoingPlayerId,
+      battingPosition: chase.plannedImpactBattingPosition,
+    });
+    bowlingFirst = {
+      ...chase,
+      plannedImpactPlayerId: impact.impactPlayerId,
+      plannedOutgoingPlayerId: impact.outgoingPlayerId,
+      plannedImpactBattingPosition: impact.battingPosition,
+    };
+  }
+  return addAiBowlingPlans({
+    ...plans,
+    bowlingFirst,
+    tactics: {
+      ...plans.tactics,
+      ...approach,
+      matchPlans: undefined,
+    },
+  }, players, opposition).tactics;
 }

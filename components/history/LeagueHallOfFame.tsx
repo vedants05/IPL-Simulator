@@ -347,24 +347,24 @@ export default function LeagueHallOfFame({ players, teams, onOpenPlayer }: Leagu
   };
 
   return (
-    <section className="flex h-[calc(100vh-200px)] min-h-[500px] flex-col overflow-hidden border-2 border-border bg-surface">
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-2 border-border bg-surface">
       <header
-        className="relative shrink-0 overflow-hidden border-b-2 border-[#c9a95f]/55 px-6 py-5 text-text-primary dark:border-[#d6ad55]/45"
+        className="relative shrink-0 overflow-hidden border-b-2 border-[#c9a95f]/55 px-6 py-2.5 text-text-primary dark:border-[#d6ad55]/45"
         style={{ background: "linear-gradient(135deg, color-mix(in srgb, var(--surface2) 92%, #d6ad55 8%), var(--surface))" }}
       >
         <div className="pointer-events-none absolute -left-20 -top-24 h-64 w-64 rounded-full bg-[#8d68c7]/10 blur-3xl dark:bg-[#6f3db5]/30" />
         <div className="pointer-events-none absolute right-0 top-0 h-full w-2/5 bg-[radial-gradient(circle_at_center,rgba(184,137,46,0.16),transparent_68%)] dark:bg-[radial-gradient(circle_at_center,rgba(214,173,85,0.22),transparent_68%)]" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-[#d6ad55] to-transparent" />
 
-        <div className="relative flex items-end justify-between gap-8">
-          <div className="flex items-center gap-4">
-            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-[#b8892e]/50 bg-white/45 shadow-[0_0_35px_rgba(184,137,46,0.13)] dark:border-[#d6ad55]/60 dark:bg-[#d6ad55]/10 dark:shadow-[0_0_35px_rgba(214,173,85,0.18)]">
-              <Crown size={27} className="text-[#946514] dark:text-[#e7c576]" />
+        <div className="relative flex items-center justify-between gap-8">
+          <div className="flex items-center gap-3">
+            <div className="flex size-11 shrink-0 items-center justify-center rounded-full border border-[#b8892e]/50 bg-white/45 shadow-[0_0_35px_rgba(184,137,46,0.13)] dark:border-[#d6ad55]/60 dark:bg-[#d6ad55]/10 dark:shadow-[0_0_35px_rgba(214,173,85,0.18)]">
+              <Crown size={22} className="text-[#946514] dark:text-[#e7c576]" />
             </div>
             <div>
               <p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.32em] text-[#8d6218] dark:text-[#d6ad55]">Immortals of the Indian Premier League</p>
-              <h3 className="mt-1 font-anton text-[32px] uppercase leading-none tracking-wide">League Hall of Fame</h3>
-              <p className="mt-2 max-w-2xl text-[11px] leading-relaxed text-text-secondary">
+              <h3 className="mt-0.5 font-anton text-[28px] uppercase leading-none tracking-wide">League Hall of Fame</h3>
+              <p className="mt-1 max-w-2xl text-[11px] leading-tight text-text-secondary">
                 The pantheon of cricket greats: founding icons and legends inducted through extraordinary careers in the league.
               </p>
             </div>
@@ -388,14 +388,14 @@ export default function LeagueHallOfFame({ players, teams, onOpenPlayer }: Leagu
         </div>
       </header>
 
-      <div className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-black/[0.025] px-6 py-3 dark:bg-white/[0.025]">
+      <div className="flex h-[50px] shrink-0 items-center justify-between gap-4 border-b border-border bg-black/[0.025] px-6 dark:bg-white/[0.025]">
         <div className="flex items-center gap-2 overflow-x-auto">
           {HALL_FILTERS.map((filter) => (
             <button
               key={filter}
               type="button"
               onClick={() => setActiveFilter(filter)}
-              className={`shrink-0 border px-3 py-1.5 font-space-mono text-[8px] font-bold uppercase tracking-wider transition-colors ${activeFilter === filter ? "border-[#8b631e] bg-[#8b631e] text-white dark:border-[#b68a32] dark:bg-[#b68a32]" : "border-border bg-surface text-text-secondary hover:border-[#b68a32]/60 hover:text-text-primary"}`}
+              className={`h-8 shrink-0 border px-4 font-space-mono text-[10px] font-bold uppercase tracking-wider transition-colors ${activeFilter === filter ? "border-[#8b631e] bg-[#8b631e] text-white dark:border-[#b68a32] dark:bg-[#b68a32]" : "border-border bg-surface text-text-secondary hover:border-[#b68a32]/60 hover:text-text-primary"}`}
             >
               {filter === "All" ? "All inductees" : filter}
             </button>

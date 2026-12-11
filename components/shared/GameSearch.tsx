@@ -2,9 +2,10 @@
 
 import { useTeamProfileNavigation } from "@/components/team/TeamProfileNavigationShell";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useMemo, useState } from "react";
-import { ArrowRight, Briefcase, FileText, History, Search, Shield, UserRound } from "lucide-react";
+import { ArrowRight, Briefcase, FileText, Globe, History, Shield, UserRound } from "lucide-react";
 import { GAME_OVERVIEW_TABS, gameProfileHref, getGameSubTabs, getSubTabLabel, PLAYER_PROFILE_PARAM, STAFF_PROFILE_PARAM, type GameOverviewTab } from "@/lib/logic/gameNavigation";
 import { loadStaffDirectory, type StaffDirectoryPayload } from "@/lib/logic/staffDirectoryClient";
 import { getCachedTeamProfileCareer } from "@/lib/logic/teamProfileCareerCache";
@@ -212,7 +213,16 @@ export default function GameSearch({ seasonAvailable }: { seasonAvailable: boole
   return (
     <>
       <div className="app-game-search relative w-[176px] shrink-0">
-        <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-text-secondary" />
+        <Link
+          href="/game/world-search"
+          aria-label="World Search"
+          aria-current={pathname === "/game/world-search" ? "page" : undefined}
+          title="World Search"
+          className="absolute inset-y-0.5 left-0.5 flex w-6 items-center justify-center rounded text-text-secondary hover:bg-accent/15 hover:text-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent aria-[current=page]:text-accent"
+          onClick={() => setFocused(false)}
+        >
+          <Globe size={14} aria-hidden="true" />
+        </Link>
         <input
           aria-label="Search the game"
           role="combobox"

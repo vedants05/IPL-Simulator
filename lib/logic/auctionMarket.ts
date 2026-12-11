@@ -25,6 +25,36 @@ export function setAuctionCalibrationMode(mode: "adaptive" | "legacy"): void {
   calibrationMode = mode;
 }
 
+export function isIndianSpecialistBatter(player: Player): boolean {
+  return player.nationality === "Indian" && (player.role === "Batsman" || player.role === "WK-Batsman");
+}
+
+export function isFullTimeKeeper(player: Player): boolean {
+  return !player.isPartTimeWk && (player.role === "WK-Batsman" || !!player.isWicketkeeper);
+}
+
+/** Use playing ability here. Market-relative ratings still determine the price. */
+export function domesticBattingNeeds(squad: readonly Player[]) {
+  const specialists = squad.filter(isIndianSpecialistBatter);
+  return {
+    specialists: Math.max(0, 5 - specialists.length),
+    starters: Math.max(0, 5 - specialists.filter(p => p.currentBatting >= 75).length),
+    core: Math.max(0, 3 - specialists.filter(p => p.currentBatting >= 78).length),
+    leadingBat: !specialists.some(p => p.currentBatting >= 80),
+    domesticKeeper: !squad.some(p => p.nationality === "Indian" && isFullTimeKeeper(p)),
+  };
+}
+
+export function domesticBattingPriority(player: Player, needs: ReturnType<typeof domesticBattingNeeds>): number {
+  if (!isIndianSpecialistBatter(player)) return 0;
+  let priority = 0;
+  if (needs.starters && player.currentBatting >= 75) priority++;
+  if (needs.core && player.currentBatting >= 78) priority++;
+  if (needs.leadingBat && player.currentBatting >= 80) priority++;
+  if (needs.domesticKeeper && isFullTimeKeeper(player) && player.currentBatting >= 70) priority++;
+  return priority;
+}
+
 export function getAuctionRoleGroup(player: Pick<Player, "role" | "isWicketkeeper" | "isPartTimeWk">): AuctionRoleGroup {
   if (player.role === "WK-Batsman" || (player.isWicketkeeper && !player.isPartTimeWk)) return "WK";
   if (player.role === "All-Rounder") return "AR";
@@ -77,6 +107,7 @@ export function getAuctionPotentialRating(player: Player): number {
 }
 
 export function isPlayerAuctionEligible(player: Player): boolean {
+  if (player.isIplRetired) return false;
   if (calibrationMode === "legacy") return true;
   if (
     player.age >= 40

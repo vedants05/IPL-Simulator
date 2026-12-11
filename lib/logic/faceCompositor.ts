@@ -3,6 +3,7 @@ import { skinToneRgb, type SkinTone } from "./faceSkinTone";
 import { faceAgeProfile, silverHair, PORTRAIT_REFERENCE_AGE, type FaceAgeProfile } from "./faceAge";
 import { paintFaceAccessory } from "./faceAccessories";
 import { HEAD_SHAPES, type HeadShape } from "./faceHeadShapes";
+import { EYE_DESIGNS } from "./faceEyeDesigns";
 import { BEARD_BASE_COLOUR, BEARD_DONORS, LOWER_FACE, extractBeard, fitBeard } from "./faceBeardLayer";
 
 export const FACE_ATLASES = { joora: "illustrated-joora.png", dastaar: "illustrated-sikh-dastaar.png", heads: "illustrated-heads-v4.png", hair: "illustrated-hair-v4.png", hairExtraA: "illustrated-hair-extra-a-v4.png", hairExtraB: "illustrated-hair-extra-b-v4.png", beard: "illustrated-beards-v4.png",
@@ -169,6 +170,19 @@ const LANDMARKS = [
   { eye: .389, brow: .338, nose: .539, mouth: .631, width: 1.02 },
 ];
 
+// The painted heads have slightly different gaze centres and uneven eye lines.
+// Register each iris independently so a donor's gaze does not drift on a swap.
+const PUPILS = [
+  [[.399, .382], [.603, .380]],
+  [[.394, .402], [.603, .393]],
+  [[.399, .379], [.608, .378]],
+  [[.409, .368], [.607, .363]],
+  [[.399, .390], [.606, .388]],
+  [[.404, .390], [.600, .390]],
+  [[.390, .390], [.612, .391]],
+  [[.403, .396], [.606, .385]],
+] as const;
+
 // Lower brow edges at the inner end, arch and tail of each artwork cell.
 // The eyelid can be as dark as the brow, so pixel darkness alone cannot
 // distinguish them. Coordinates are measured before fitting the features.
@@ -236,17 +250,10 @@ export function tintSkin(data: Uint8ClampedArray, tone: number, skinTone?: SkinT
     data[i + 2] += weight * (shaded + blueChroma * gamut - b);
   }
 }
-// Relative lid opening and rise of the outer corner for the eight painted eye styles.
-const EYE_FIT = [
-  { opening: 1, rise: 0 }, { opening: 1.16, rise: 0 },
-  { opening: .94, rise: .025 }, { opening: .86, rise: 0 },
-  { opening: 1, rise: .095 }, { opening: .83, rise: .025 },
-  { opening: 1.12, rise: -.015 }, { opening: 1.03, rise: .045 },
-] as const;
-
-async function paintFeature(canvas: HTMLCanvasElement, head: number, donor: number, feature: "eye" | "nose" | "mouth") {
-  const eyeFit = feature === "eye" ? EYE_FIT[donor] : undefined;
-  if (head === donor && (!eyeFit || (eyeFit.opening === 1 && eyeFit.rise === 0))) return;
+async function paintFeature(canvas: HTMLCanvasElement, head: number, option: number, feature: "eye" | "nose" | "mouth") {
+  const eyeFit = feature === "eye" ? EYE_DESIGNS[option] : undefined;
+  const donor = eyeFit?.donor ?? option;
+  if (head === donor && (!eyeFit || (eyeFit.opening === 1 && eyeFit.width === 1 && eyeFit.rise === 0))) return;
   const source = feature === "eye" ? (await browCell(donor)).skin : await cell("heads", donor);
   const aligned = surface();
   const from = LANDMARKS[donor], to = LANDMARKS[head];
@@ -263,12 +270,15 @@ async function paintFeature(canvas: HTMLCanvasElement, head: number, donor: numb
   if (eyeFit) {
     // Pivot each eye at its own pupil. The feathered eye patch below confines
     // the adjustment to the lids and corners, before brows are painted.
-    for (const side of [-1, 1]) {
-      const halfStart = side < 0 ? 0 : SIZE / 2;
+    for (const eyeIndex of [0, 1] as const) {
+      const side = eyeIndex === 0 ? -1 : 1;
+      const halfStart = eyeIndex * SIZE / 2;
+      const [sourceX, sourceY] = PUPILS[donor][eyeIndex];
+      const [targetX, targetY] = PUPILS[head][eyeIndex];
       alignedContext.save();
-      alignedContext.translate(SIZE * (.5 + side * .105 * to.width), SIZE * to.eye);
-      alignedContext.transform(scaleX, -side * eyeFit.rise * scaleX, 0, scaleY * eyeFit.opening, 0, 0);
-      alignedContext.translate(-SIZE * (.5 + side * .105 * from.width), -SIZE * from.eye);
+      alignedContext.translate(SIZE * targetX, SIZE * targetY);
+      alignedContext.transform(scaleX * eyeFit.width, -side * eyeFit.rise * scaleX, 0, scaleY * eyeFit.opening, 0, 0);
+      alignedContext.translate(-SIZE * sourceX, -SIZE * sourceY);
       alignedContext.drawImage(source, halfStart, 0, SIZE / 2, SIZE, halfStart, 0, SIZE / 2, SIZE);
       alignedContext.restore();
     }
@@ -277,7 +287,7 @@ async function paintFeature(canvas: HTMLCanvasElement, head: number, donor: numb
   }
   const dst = context(canvas).getImageData(0, 0, SIZE, SIZE), src = context(aligned).getImageData(0, 0, SIZE, SIZE);
   const regions: Region[] = feature === "eye"
-    ? [.395, .605].map(x => ({ x: .5 + (x - .5) * to.width, y: to.eye, rx: .107 * to.width, ry: .055 }))
+    ? PUPILS[head].map(([x, y]) => ({ x, y: y + .006, rx: .107 * to.width, ry: .055 }))
     : [{ x: .5, y: to[feature], rx: .093, ry: .087 }];
   const featureWeight = (x: number, y: number) => {
     if (isMouth) {
@@ -315,7 +325,8 @@ async function paintFeature(canvas: HTMLCanvasElement, head: number, donor: numb
     }
   }
   for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
-    const i = (y * SIZE + x) * 4, weight = featureWeight(x / SIZE, y / SIZE);
+    const i = (y * SIZE + x) * 4;
+    const weight = featureWeight(x / SIZE, y / SIZE) * src.data[i + 3] / 255;
     // Opaque centres replace the old feature; only the outer skin seam feathers.
     const skin = skinWeight(src.data[i], src.data[i + 1], src.data[i + 2]);
     if (!weight) continue;
@@ -890,7 +901,7 @@ function browCell(head: number) {
   return browCells.get(head)!;
 }
 
-async function paintBrows(canvas: HTMLCanvasElement, head: number, donor: number, eyeDonor: number, colour: number) {
+async function paintBrows(canvas: HTMLCanvasElement, head: number, donor: number, eyeStyle: number, colour: number) {
   const { brow } = await browCell(donor);
   const layer = surface(), layerContext = context(layer);
   const tinted = layerContext.createImageData(SIZE, SIZE);
@@ -904,10 +915,14 @@ async function paintBrows(canvas: HTMLCanvasElement, head: number, donor: number
   }
   layerContext.putImageData(tinted, 0, 0);
 
+  const { donor: eyeDonor, opening, rise } = EYE_DESIGNS[eyeStyle];
   const from = LANDMARKS[donor], to = LANDMARKS[head], eyes = LANDMARKS[eyeDonor];
   const scaleX = to.width / from.width;
   const scaleY = eyeFeatureScale(from, to);
-  const lid = Math.min(BROW_EDGES[head].lid, to.eye + (BROW_EDGES[eyeDonor].lid - eyes.eye) * eyeFeatureScale(eyes, to));
+  const eyeScale = eyeFeatureScale(eyes, to) * opening;
+  const donorLid = BROW_EDGES[eyeDonor].lid;
+  const lid = Math.min(BROW_EDGES[head].lid, ...PUPILS[head].map(([, y], i) =>
+    y + (donorLid - PUPILS[eyeDonor][i][1]) * eyeScale - Math.abs(rise) * .045));
   const browEdge = Math.max(...BROW_EDGES[donor].left, ...BROW_EDGES[donor].right);
   // Keep the lowest brow hairs just above the selected upper eyelid.
   const shiftY = lid - .008 - browEdge * scaleY;

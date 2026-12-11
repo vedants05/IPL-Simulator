@@ -1,4 +1,5 @@
 import type { Player } from "@/lib/types";
+import { countBowlingDotBalls } from "./matchSimulationStorage";
 import {
   PLAYER_METRICS, buildPlayerAnalysisTotals, emptyPlayerAnalysisTotals,
   type PlayerAnalysisFixture, type PlayerAnalysisTotals,
@@ -12,6 +13,7 @@ export type SeasonStatsRecord = {
 export type SeasonRankingEntry = {
   id: string; name: string; teamId: string; totals: PlayerAnalysisTotals;
   highestScore: number; notOuts: number; maidens: number; wides: number; noBalls: number;
+  dotBalls?: number;
   fourWicketHauls: number; fiveWicketHauls: number;
   catches: number; stumpings: number; runOuts: number; fieldingRecorded: boolean;
   bestFigures?: { wickets: number; runs: number }; worstFigures?: { wickets: number; runs: number };
@@ -24,7 +26,7 @@ export type SeasonRankingMetric = {
   qualifies: (entry: SeasonRankingEntry) => boolean;
 };
 const ratio = (a: number, b: number, scale = 1) => b > 0 ? a / b * scale : null;
-const coreOrder = ["runs", "strikeRate", "batAverage", "sixes", "fours", "fifties", "hundreds", "runsPerMatch", "matches", "boundaryRate", "wickets", "economy", "bowlAverage", "wicketsPerMatch", "dotRate"];
+const coreOrder = ["runs", "strikeRate", "batAverage", "sixes", "fours", "fifties", "hundreds", "runsPerMatch", "matches", "boundaryRate", "wickets", "economy", "bowlAverage", "wicketsPerMatch", "dotBalls", "dotRate"];
 
 // Reuse the game's existing metrics and their qualification rules. Keep individual
 // over / position-over combinations out of this season menu to avoid hundreds of duplicates.
@@ -44,9 +46,6 @@ export const SEASON_RANKING_METRICS: SeasonRankingMetric[] = PLAYER_METRICS.filt
     detail: section === "Innings phases" || section === "Matchups" || key === "dotRate",
     value: (entry: SeasonRankingEntry) => metric.value(entry.totals), qualifies: (entry: SeasonRankingEntry) => metric.qualifies(entry.totals),
   };
-}).sort((a, b) => {
-  const ai = coreOrder.indexOf(a.key), bi = coreOrder.indexOf(b.key);
-  return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
 });
 
 const extra = (key: string, label: string, discipline: StatsDiscipline, value: SeasonRankingMetric["value"], minimum: string, qualifies: SeasonRankingMetric["qualifies"], lowerBetter = false): SeasonRankingMetric =>
@@ -66,6 +65,7 @@ SEASON_RANKING_METRICS.push(
   extra("boundaryRunShare", "Boundary share of runs", "batting", e => ratio(e.totals.fours * 4 + e.totals.sixes * 6, e.totals.runs, 100), "60 balls faced", e => e.totals.balls >= 60),
   extra("bowlStrikeRate", "Bowling strike rate", "bowling", e => ratio(e.totals.bowlBalls, e.totals.wickets), "60 balls and 2 wickets", e => e.totals.bowlBalls >= 60 && e.totals.wickets >= 2, true),
   extra("ballsBowled", "Balls bowled", "bowling", e => e.totals.bowlBalls, "1 ball bowled", bowled),
+  extra("dotBalls", "Dot balls", "bowling", e => e.dotBalls ?? null, "1 bowling innings with recorded dot balls", e => e.dotBalls !== undefined),
   extra("runsConceded", "Runs conceded", "bowling", e => e.totals.conceded, "1 ball bowled", bowled, true),
   extra("maidens", "Maiden overs", "bowling", e => e.maidens, "1 ball bowled", bowled),
   extra("fourWicketHauls", "Four-wicket hauls", "bowling", e => e.fourWicketHauls, "1 bowling innings; exactly 4 wickets", bowled),
@@ -81,6 +81,10 @@ SEASON_RANKING_METRICS.push(
   extra("runOutsPerMatch", "Run-outs per match", "fielding", e => ratio(e.runOuts, e.totals.matches), "4 matches with fielding records", e => fielded(e) && e.totals.matches >= 4),
   extra("dismissalsPerMatch", "Fielding dismissals per match", "fielding", e => ratio(e.catches + e.stumpings + e.runOuts, e.totals.matches), "4 matches with fielding records", e => fielded(e) && e.totals.matches >= 4),
 );
+SEASON_RANKING_METRICS.sort((a, b) => {
+  const ai = coreOrder.indexOf(a.key), bi = coreOrder.indexOf(b.key);
+  return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+});
 SEASON_RANKING_METRICS.find(m => m.key === "boundaryRunShare")!.unit = "%";
 for (const key of ["fastest50", "fastest100"]) { const metric = SEASON_RANKING_METRICS.find(m => m.key === key)!; metric.unit = " balls"; metric.detail = true; }
 
@@ -108,6 +112,10 @@ export function buildSeasonRankingEntries(fixtures: readonly PlayerAnalysisFixtu
     seen.add(fixture.id);
     const innings = fixture.simulation?.innings ?? (fixture.scorecard ? [fixture.scorecard.inningsA, fixture.scorecard.inningsB] : []);
     if (!innings.length) continue;
+    const scorecardDots = new Map(
+      [...(fixture.scorecard?.inningsA.bowling ?? []), ...(fixture.scorecard?.inningsB.bowling ?? [])]
+        .map((bowler) => [bowler.id, bowler.dotBalls]),
+    );
     scoredMatches += 1;
     if (fixture.simulation && fixture.simulation.innings.every(i => i.oversDetail.flatMap(o => o.deliveries).filter(d => d.isLegal).length === i.legalBalls)) detailedMatches += 1;
     const totals = buildPlayerAnalysisTotals([fixture], players);
@@ -137,9 +145,13 @@ export function buildSeasonRankingEntries(fixtures: readonly PlayerAnalysisFixtu
       }
       if (batTeam) teams[batTeam].highestScore = Math.max(teams[batTeam].highestScore, inning.batting.reduce((sum, p) => sum + (p.runs ?? 0), 0));
       const detailedInning = fixture.simulation?.innings[index];
-      if (detailedInning && detailedInning.oversDetail.flatMap(over => over.deliveries).filter(ball => ball.isLegal).length === detailedInning.legalBalls) {
+      const deliveries = detailedInning?.oversDetail.flatMap(over => over.deliveries) ?? [];
+      const completeDeliveries = detailedInning && deliveries.length > 0
+        && deliveries.filter(ball => ball.isLegal).length === detailedInning.legalBalls;
+      const deliveryDots = completeDeliveries ? countBowlingDotBalls(detailedInning.oversDetail) : undefined;
+      if (completeDeliveries) {
         const progress: Record<string, { runs: number; balls: number }> = {};
-        for (const ball of detailedInning.oversDetail.flatMap(over => over.deliveries)) {
+        for (const ball of deliveries) {
           const batter = progress[ball.strikerId] ??= { runs: 0, balls: 0 };
           if (ball.extras.wides > 0) continue;
           const before = batter.runs;
@@ -154,7 +166,9 @@ export function buildSeasonRankingEntries(fixtures: readonly PlayerAnalysisFixtu
       }
       for (const p of inning.bowling) {
         const entry = individuals[p.id] ??= emptyEntry(p.id, players[p.id]?.name ?? p.id, bowlTeam ?? "");
+        const dots = deliveryDots?.get(p.id) ?? p.dotBalls ?? scorecardDots.get(p.id);
         for (const target of [entry, ...(bowlTeam ? [teams[bowlTeam]] : [])]) {
+          if (dots !== undefined) target.dotBalls = (target.dotBalls ?? 0) + dots;
           if ((p.balls ?? 0) > 0 || (p.overs ?? 0) > 0) {
             const figures = { wickets: p.wickets ?? 0, runs: p.runsConceded ?? 0 };
             const score = (f: typeof figures) => f.wickets * 1000000 - f.runs;

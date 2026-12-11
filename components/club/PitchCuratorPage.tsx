@@ -175,7 +175,7 @@ function PitchAnalysis({ pitch, current, date, matchDate, onSave }: { pitch: Cur
       {saved && <span role="status" className="text-xs text-success">Preparation plan saved.</span>}
     </div>
     </section>
-    <PitchSurfaceVisual pitch={pitch} preparation={showProjectedSurface ? previewState : current} date={showProjectedSurface ? forecastDate : date} projected={showProjectedSurface} />
+    <PitchSurfaceVisual pitch={pitch} preparation={showProjectedSurface ? previewState : current} date={showProjectedSurface ? forecastDate : date} projected={showProjectedSurface} expandable />
   </div>;
 }
 
@@ -411,8 +411,8 @@ export default function PitchCuratorPage({
                     </div>)}
                   </dl> : <p className="text-[10px] text-text-secondary">No full-length matches recorded on this pitch.</p>}
                 </section>
-              <div className="mx-3 mb-2 h-[clamp(56px,9vh,90px)] overflow-hidden rounded [&>section]:h-full [&_svg]:h-full">
-                <PitchSurfaceVisual pitch={basePitch} preparation={preparations[basePitch.id]} date={currentDate} compact />
+              <div className="mx-3 mb-2 h-[clamp(56px,9vh,90px)] overflow-hidden rounded [&>section]:h-full [&>section>svg]:h-full">
+                <PitchSurfaceVisual pitch={basePitch} preparation={preparations[basePitch.id]} date={currentDate} compact expandable />
               </div>
 
               <div className="flex gap-2 border-t border-border bg-bg/25 px-3 py-2">

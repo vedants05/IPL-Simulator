@@ -1,3 +1,9 @@
+export interface IplRetirement {
+  announcedOn: string;
+  formerTeamId?: string;
+  reason: "international-focus" | "workload" | "personal";
+}
+
 export interface T20IRetirement {
   effectiveOn?: string;
   season?: number;
@@ -157,6 +163,18 @@ export interface PlayerCareerRatingHistoryEntry {
   bigMatchRating?: number;
 }
 
+export interface PlayerDevelopmentResult {
+  abilityChange: number;
+  potentialChange: number;
+  opportunityGrowth: number;
+  performanceGrowth: number;
+  formAndInactivityLoss: number;
+  agingLoss: number;
+  potentialGrowth: number;
+  potentialLoss: number;
+  atAbilityCeiling: boolean;
+}
+
 export interface PlayerCareerState {
   faceRecipe?: import("../logic/regenFace").FaceRecipe;
   origin: "database" | "generated";
@@ -174,6 +192,11 @@ export interface PlayerCareerState {
   /** Fractional long-term pressure from limited match opportunities. */
   lowUsagePressure?: number;
   lastDevelopmentSeason?: number;
+  latestDevelopment?: {
+    season: number;
+    batting: PlayerDevelopmentResult;
+    bowling: PlayerDevelopmentResult;
+  };
   lastAgedSeason?: number;
   initialPotentialBatting: number;
   initialPotentialBowling: number;
@@ -201,6 +224,8 @@ export interface PlayerCareerState {
   unrealizedPotentialBowlingLoss: number;
   consecutivePoorBattingSeasons?: number;
   consecutivePoorBowlingSeasons?: number;
+  consecutiveExcellentBattingSeasons?: number;
+  consecutiveExcellentBowlingSeasons?: number;
   consecutivePoorReputationSeasons: number;
   eliteReputationSeasons: number;
   majorReputationAchievements: number;
@@ -247,6 +272,8 @@ export interface Player {
   internationalDebutDate?: string;
   /** Player has retired from T20 internationals but may remain active in franchise cricket. */
   isT20IRetired?: boolean;
+  isIplRetired?: boolean;
+  iplRetirement?: IplRetirement;
   t20iRetirement?: T20IRetirement;
   isRetained: boolean;
   retainedByTeamId: string | null;
@@ -267,6 +294,7 @@ export interface Player {
   auctionBowlingRating?: number;
   auctionPotentialRating?: number;
   careerState?: PlayerCareerState;
+  faceRecipe?: PlayerCareerState["faceRecipe"] | null;
   /** Fixed inspiration assigned when a generated player enters the career. */
   idol?: { playerId: string; name: string; rating: number; reason: string };
   /** Shared state youth cohort for generated players; assigned once at generation. */

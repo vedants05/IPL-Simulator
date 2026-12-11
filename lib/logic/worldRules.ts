@@ -96,7 +96,7 @@ export const WORLD_RULE_FIELDS: WorldRuleField[] = [
   { key: "injuryFrequencyPercent", label: "Injury frequency", group: "Injuries", min: 0, max: 500, step: 10, unit: "percent", hint: "0 disables new injuries." },
   { key: "injuryRecoveryPercent", label: "Recovery time", group: "Injuries", min: 10, max: 400, step: 10, unit: "percent", hint: "Scales how long every new injury lasts." },
   { key: "injuryWorseningPercent", label: "Worsening chance", group: "Injuries", min: 0, max: 500, step: 10, unit: "percent", hint: "Chance a minor injury becomes major when played through." },
-  { key: "playerGrowthPercent", label: "Player growth speed", group: "Development", min: 0, max: 400, step: 10, unit: "percent", hint: "Scales all positive rating movement each off-season." },
+  { key: "playerGrowthPercent", label: "Player growth speed", group: "Development", min: 0, max: 400, step: 10, unit: "percent", hint: "Scales current ability growth each off-season. Potential gains respond more gradually." },
   { key: "playerDeclinePercent", label: "Player decline speed", group: "Development", min: 0, max: 400, step: 10, unit: "percent", hint: "Scales age and poor-form rating losses." },
   { key: "staffDevelopmentPercent", label: "Staff development speed", group: "Development", min: 0, max: 400, step: 10, unit: "percent" },
   { key: "retirementAgeShift", label: "Retirement age shift", group: "Development", min: -5, max: 10, unit: "years", hint: "Positive values let players go on longer." },

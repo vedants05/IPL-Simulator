@@ -159,7 +159,7 @@ const clamp = (value: number, minimum: number, maximum: number) => (
   Math.max(minimum, Math.min(maximum, value))
 );
 
-const ageOnDate = (dateOfBirth: string | null, asOfDate: string) => {
+export const staffAgeOnDate = (dateOfBirth: string | null, asOfDate: string) => {
   if (!dateOfBirth) return null;
   const birth = new Date(`${dateOfBirth}T00:00:00Z`);
   const asOf = new Date(`${asOfDate}T00:00:00Z`);
@@ -191,7 +191,7 @@ export const calculateStaffPotentialAbility = ({
 }: StaffPotentialInputs) => {
   const current = clamp(Math.round(currentAbility), 50, 94);
   const experience = Math.max(0, experienceYears ?? 10);
-  const age = ageOnDate(dateOfBirth, asOfDate);
+  const age = staffAgeOnDate(dateOfBirth, asOfDate);
   const runway = age == null ? 8 : (retirementAge ?? 68) - age;
 
   const phaseScore = developmentPhase === "developing" ? 4

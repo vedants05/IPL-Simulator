@@ -374,6 +374,10 @@ body {
   container-name: league-personnel;
   container-type: size;
 }
+
+.retro .league-overview .league-overview-divider {
+  border-color: #81795f;
+}
 .league-personnel-event + .league-personnel-event {
   border-top: 1px solid var(--ink);
   padding-top: 0.25rem;

@@ -6,6 +6,7 @@ import IndiaMap from "@svg-maps/india";
 import WorldMap from "@svg-maps/world";
 import { useGameStore } from "@/lib/store/gameStore";
 import { useShallow } from "zustand/react/shallow";
+import { formatDisplayDate } from "@/lib/logic/displayDate";
 import {
   INDIA_SCOUTING_REGIONS,
   INTERNATIONAL_SCOUTING_REGIONS,
@@ -395,7 +396,10 @@ export default function ScoutingAssignmentsPage({ shortlist, onToggleShortlist }
                     <div className="flex items-center justify-between"><span className="font-space-mono text-[8px] font-bold uppercase text-accent">Scout slot {slot}</span><Clock3 size={13} className="text-text-secondary" /></div>
                     <div className="mt-1 truncate font-anton text-[13px] uppercase text-text-primary">{targetPlayer?.name ?? region.name}</div>
                     <div className="mt-1 font-space-mono text-[8px] font-bold uppercase text-text-secondary">{assignmentLabel}</div>
-                    <div className="mt-auto flex items-center justify-between gap-1 border-t border-[#16130f]/10 pt-1.5 font-space-mono text-[7px] font-bold uppercase"><span className="text-text-secondary">Due</span><span className="truncate text-text-primary">{assignment.completesOn}</span></div>
+                    <div className="mt-auto flex items-center justify-between gap-1 border-t border-[#16130f]/10 pt-1.5 font-space-mono text-[7px] font-bold uppercase">
+                      <span className="text-text-secondary">Due</span>
+                      <time dateTime={assignment.completesOn} className="truncate text-text-primary">{formatDisplayDate(assignment.completesOn)}</time>
+                    </div>
                     <button
                       type="button"
                       disabled={pendingCancellation !== null}

@@ -4,6 +4,7 @@ import type {
   AuctionType,
   Player,
   PlayerCareerState,
+  PlayerDevelopmentResult,
   Potential,
   Team,
 } from "../types";
@@ -121,6 +122,14 @@ export interface CareerSeasonPerformance {
   wickets: number;
   runsConceded: number;
   oversBowled: number;
+  battingInnings?: number;
+  battingPositionSum?: number;
+  battingContextRuns?: number;
+  bowlingContextWickets?: number;
+  bowlingExpectedRuns?: number;
+  bowlingPhaseBalls?: number;
+  developmentDotBalls?: number;
+  developmentDotBallSample?: number;
   dismissals?: number;
   dotBalls?: number;
   catches?: number;
@@ -633,7 +642,15 @@ export function normalizeCareerSeasonPerformance(value: unknown): Record<string,
       wickets: number(stat.wickets),
       runsConceded: number(stat.runsConceded),
       oversBowled: number(stat.oversBowled),
-      dismissals: number(stat.dismissals),
+      battingInnings: stat.battingInnings == null ? undefined : number(stat.battingInnings),
+      battingPositionSum: stat.battingPositionSum == null ? undefined : number(stat.battingPositionSum),
+      battingContextRuns: stat.battingContextRuns == null ? undefined : number(stat.battingContextRuns),
+      bowlingContextWickets: stat.bowlingContextWickets == null ? undefined : number(stat.bowlingContextWickets),
+      bowlingExpectedRuns: stat.bowlingExpectedRuns == null ? undefined : number(stat.bowlingExpectedRuns),
+      bowlingPhaseBalls: stat.bowlingPhaseBalls == null ? undefined : number(stat.bowlingPhaseBalls),
+      developmentDotBalls: stat.developmentDotBalls == null ? undefined : number(stat.developmentDotBalls),
+      developmentDotBallSample: stat.developmentDotBallSample == null ? undefined : number(stat.developmentDotBallSample),
+      dismissals: stat.dismissals == null ? undefined : number(stat.dismissals),
       dotBalls: number(stat.dotBalls),
       catches: number(stat.catches),
       stumpings: number(stat.stumpings),
@@ -1020,11 +1037,24 @@ export function calculatePressureAndBigMatchProgression(input: MentalProgression
   };
 }
 
-function battingPerformance(stats: CareerSeasonPerformance): number {
+export function calculateBattingSeasonPerformance(stats: CareerSeasonPerformance, player: Pick<Player, "isOpener" | "isFinisher">): number {
   if (stats.matches <= 0 || stats.balls <= 0) return 0;
-  const runsPerMatch = stats.runs / Math.max(1, stats.matches);
-  const strikeRate = stats.runs * 100 / Math.max(1, stats.balls);
-  return clamp((runsPerMatch / 30) * 0.72 + (strikeRate / 140) * 0.28, 0, 1.65);
+  const innings = Math.max(1, stats.battingInnings ?? stats.matches);
+  const averagePosition = stats.battingPositionSum !== undefined
+    ? stats.battingPositionSum / innings
+    : player.isOpener ? 2 : player.isFinisher ? 7 : 4;
+  const [runsWeight, rateWeight, averageWeight, impactWeight, runsTarget, rateTarget, averageTarget] =
+    averagePosition <= 3 ? [0.4, 0.2, 0.25, 0.15, 30, 140, 30]
+    : averagePosition < 6 ? [0.3, 0.25, 0.25, 0.2, 23, 145, 25]
+    : [0.15, 0.4, 0.15, 0.3, 15, 155, 19];
+  const production = clamp(stats.runs / (innings * runsTarget), 0, 1.65);
+  const strikeRate = clamp(stats.runs * 100 / (stats.balls * rateTarget), 0, 1.65);
+  // Shrink small dismissal samples towards the role baseline, including unbeaten cameos.
+  const average = stats.dismissals === undefined ? production
+    : clamp((stats.runs / averageTarget + 3) / (stats.dismissals + 3), 0, 1.65);
+  const impact = stats.battingContextRuns === undefined ? (production + strikeRate) / 2
+    : clamp((stats.runs + 35) / (stats.battingContextRuns + 35), 0, 1.65);
+  return production * runsWeight + strikeRate * rateWeight + average * averageWeight + impact * impactWeight;
 }
 
 /** Converts cricket notation (49.2 = 49 overs and 2 balls) to legal balls. */
@@ -1034,30 +1064,22 @@ export function cricketOversToBalls(overs: number): number {
   return completedOvers * 6 + remainingBalls;
 }
 
-/**
- * Normalizes a bowling season around sustainable IPL output.
- *
- * Wickets remain the main signal, split between season volume and wickets per
- * four-over workload. The workload denominator has a one-spell floor so tiny
- * samples cannot produce extreme efficiency scores. An economy of 8.5 is
- * neutral: economy supports wicket-taking rather than overwhelming it.
- */
 export function calculateBowlingSeasonPerformance(stats: CareerSeasonPerformance): number {
-  const ballsBowled = cricketOversToBalls(stats.oversBowled);
-  if (stats.matches <= 0 || ballsBowled <= 0) return 0;
-  const wicketsPerMatch = stats.wickets / Math.max(1, stats.matches);
-  const fourOverWorkloads = Math.max(1, ballsBowled / 24);
-  const wicketsPerFourOvers = stats.wickets / fourOverWorkloads;
-  const economy = stats.runsConceded / (ballsBowled / 6);
-  const volumeScore = clamp(wicketsPerMatch / 1.05, 0, 1.45);
-  const efficiencyScore = clamp(wicketsPerFourOvers / 1.15, 0, 1.45);
-  const economyScore = clamp(1 + (8.3 - economy) * 0.25, 0, 1.35);
-
-  return clamp(
-    volumeScore * 0.5 + efficiencyScore * 0.25 + economyScore * 0.25,
-    0,
-    1.45,
-  );
+  const balls = cricketOversToBalls(stats.oversBowled);
+  if (stats.matches <= 0 || balls <= 0) return 0;
+  const phaseBalls = clamp(stats.bowlingPhaseBalls ?? 0, 0, balls);
+  const expectedRuns = (stats.bowlingExpectedRuns ?? 0) + (balls - phaseBalls) * 8.3 / 6;
+  const economy = clamp(1 + (expectedRuns - stats.runsConceded) * 6 / balls * 0.28, 0, 1.65);
+  const volume = clamp(stats.wickets / (stats.matches * 1.05), 0, 1.55);
+  const strikeRate = clamp(stats.wickets / (Math.max(24, balls) / 24 * 1.15), 0, 1.55);
+  const dotSample = clamp(stats.developmentDotBallSample ?? 0, 0, balls);
+  const dotScore = dotSample > 0
+    ? clamp(((stats.developmentDotBalls ?? 0) + (balls - dotSample) * 0.4) / (balls * 0.4), 0, 1.6)
+    : economy;
+  const relativeWickets = stats.bowlingContextWickets === undefined ? strikeRate
+    : clamp((stats.wickets + 3) / (stats.bowlingContextWickets + 3), 0, 1.65);
+  const impact = (relativeWickets + economy) / 2;
+  return volume * 0.3 + strikeRate * 0.2 + economy * 0.25 + dotScore * 0.15 + impact * 0.1;
 }
 
 function roleDeclineBase(player: Player, skill: "batting" | "bowling"): number {
@@ -1110,11 +1132,11 @@ function applyAbilityBank(
   // Positive fractional and whole-point movement share one hard ceiling. Any
   // excess is discarded rather than stored for an unexplained future jump.
   const cappedTotal = total > 0
-    ? Math.min(total, Math.max(0, effectivePotential - value))
+    ? Math.min(total, Math.max(0, Math.min(CAREER_POLICY.maximumPotentialRating, effectivePotential) - value))
     : total;
   const whole = cappedTotal >= 0 ? Math.floor(cappedTotal) : Math.ceil(cappedTotal);
   return {
-    value: clamp(value + whole, 0, Math.min(97, effectivePotential)),
+    value: clamp(value + whole, 0, Math.min(CAREER_POLICY.maximumPotentialRating, effectivePotential)),
     bank: cappedTotal - whole,
   };
 }
@@ -1150,21 +1172,29 @@ function hasMeaningfulDisciplineSample(
     : cricketOversToBalls(stats.oversBowled) >= 72;
 }
 
-function dynamicPotentialGain(
-  skill: "batting" | "bowling",
-  current: number,
-  performance: number,
-  production: number,
-): number {
-  const performanceEvidence = smoothstep01((performance - 1.05) / 0.4);
+function potentialPerformanceEvidence(skill: "batting" | "bowling", form: number, production: number): number {
   const productionStart = skill === "batting" ? 500 : 20;
-  const productionMaximum = skill === "batting" ? 700 : 30;
-  const productionEvidence = smoothstep01(
-    (production - productionStart) / (productionMaximum - productionStart),
-  );
-  const evidence = Math.max(performanceEvidence, productionEvidence);
-  const ratingDifficulty = 0.1 + 0.9 / (1 + Math.exp((current - 87) / 1.5));
-  return 0.6 * evidence * ratingDifficulty;
+  const productionSpan = skill === "batting" ? 240 : 12;
+  const corroboration = 0.12 * clamp((production - productionStart) / productionSpan, 0, 1)
+    * smoothstep01((form - 0.95) / 0.3);
+  return form + corroboration;
+}
+
+function dynamicPotentialGain(
+  current: number,
+  potential: number,
+  evidence: number,
+  consecutiveExcellentSeasons: number,
+  awardEvidence: number,
+): number {
+  const exceptionalGain = interpolateAnchors(current, [
+    [70, 3], [75, 2.4], [80, 1.85], [85, 1.45], [89, 1.2],
+    [92, 0.8], [95, 0.45], [97, 0.25], [99, 0.12],
+  ]);
+  const evidenceStrength = interpolateAnchors(evidence, [[1.08, 0], [1.22, 0.35], [1.38, 0.74], [1.53, 1]]);
+  const streakMultiplier = 1 + 0.25 * clamp(consecutiveExcellentSeasons - 1, 0, 4);
+  const gapFactor = interpolateAnchors(Math.max(0, potential - current), [[1, 1], [5, 0.65], [10, 0.25], [16, 0.1]]);
+  return exceptionalGain * (evidenceStrength * streakMultiplier + awardEvidence) * gapFactor;
 }
 
 function unrealizedPotentialCompression(
@@ -1175,25 +1205,19 @@ function unrealizedPotentialCompression(
   matches: number,
   meaningfulSample: boolean,
   consecutivePoorSeasons: number,
-  injuryProtectedAbsence: boolean,
 ): number {
   const gap = Math.max(0, potential - current);
   if (age < 30 || gap <= 0) return 0;
 
   const agePressure = 0.05 + 0.076 * Math.max(0, age - 30) ** 1.35;
-  let performancePressure = meaningfulSample
-    ? 1.15 * clamp((1.5 - performance) / 0.8, 0, 1) ** 1.6
+  const performancePressure = meaningfulSample
+    ? 1.15 * clamp((1.34 - performance) / 0.64, 0, 1) ** 1.6
       + Math.min(0.6, Math.max(0, consecutivePoorSeasons - 1) * 0.2)
         * clamp((0.78 - performance) / 0.36, 0, 1)
-    : injuryProtectedAbsence
-      ? 0.3
-      : matches === 0
-        ? 1
-        : 0.8;
+    : matches === 0 ? 1 : 0.8;
   const abilityFactor = 1.05 - 0.3 * smoothstep01((current - 80) / 12);
   const gapFactor = clamp(gap / 6, 0.45, 1.25);
-  const injuryFactor = injuryProtectedAbsence ? 0.3 : 1;
-  return Math.min(gap, agePressure * performancePressure * abilityFactor * gapFactor * injuryFactor);
+  return Math.min(gap, agePressure * performancePressure * abilityFactor * gapFactor);
 }
 
 function updatePotential(
@@ -1202,58 +1226,73 @@ function updatePotential(
   current: number,
   potential: number,
   performance: number,
-  matches: number,
-  production: number,
+  stats: CareerSeasonPerformance,
   currentBank: number,
   currentLoss: number,
-  meaningfulSample: boolean,
   consecutivePoorSeasons: number,
+  consecutiveExcellentSeasons: number,
   lowUsageSeasons: number,
-  injuryProtectedAbsence: boolean,
-): { potential: number; bank: number; loss: number } {
-  let delta = 0;
-  let loss = currentLoss;
-  const ageEligibilityProgress = clamp((32 - player.age) / 4, 0, 1);
-  const ageEligibility = smoothstep01(ageEligibilityProgress);
-  const performanceGain = dynamicPotentialGain(skill, current, performance, production)
-    * ageEligibility
-    * participationConfidence(matches);
-  if (matches >= 6 && meaningfulSample && performanceGain > 0) {
-    delta = performanceGain;
-  } else if (matches === 0 && player.age >= 28 && lowUsageSeasons > 2) {
-    const remainingLoss = CAREER_POLICY.maximumYoungUnrealizedPotentialLoss - loss;
-    const pressureFactor = clamp(lowUsageSeasons - 2, 0, 1);
-    const requested = Math.min(remainingLoss, 0.25 * pressureFactor * (injuryProtectedAbsence ? 0.3 : 1));
-    delta = -requested;
-    loss += requested;
-  } else if (meaningfulSample && performance < 0.78) {
-    const remainingLoss = CAREER_POLICY.maximumYoungUnrealizedPotentialLoss - loss;
-    const repeatPenalty = Math.min(0.9, Math.max(0, consecutivePoorSeasons - 1) * 0.3);
-    const severity = clamp((0.78 - performance) / 0.36, 0, 1);
-    const requested = severity ** 1.2 + repeatPenalty * severity;
-    const appliedLoss = Math.min(remainingLoss, requested * (injuryProtectedAbsence ? 0.3 : 1));
-    delta = -appliedLoss;
-    loss += appliedLoss;
-  }
-  delta -= unrealizedPotentialCompression(
-    player.age,
-    current,
-    potential,
-    performance,
-    matches,
-    meaningfulSample,
-    consecutivePoorSeasons,
-    injuryProtectedAbsence,
-  );
-  const maximumPotential = CAREER_POLICY.maximumPotentialRating;
-  const applied = applyBank(
-    potential,
-    currentBank,
-    delta,
-    current,
-    maximumPotential,
-  );
-  return { potential: Math.max(current, applied.value), bank: applied.bank, loss };
+  injuryAbsenceShare: number,
+) {
+  const sample = disciplineSampleConfidence(stats, skill);
+  const confidence = sample * participationConfidence(stats.matches);
+  const ageEligibility = interpolateAnchors(player.age, [
+    [17, 1.15], [23, 1.15], [24, 1], [28, 1], [29, 0.95], [30, 0.85],
+    [31, 0.7], [32, 0.5], [33, 0.3], [34, 0.15], [35, 0],
+  ]);
+  const wonDisciplineCap = skill === "batting" ? stats.wonOrangeCap : stats.wonPurpleCap;
+  const awards = Math.min(0.48, (wonDisciplineCap ? 0.3 : 0)
+    + (stats.wonEmergingPlayer ? 0.4 : 0) + (stats.wonSeasonMvp ? 0.4 : 0)
+    + Math.min(0.2, Math.max(0, (stats.playerOfMatchAwards ?? 0) - 1) * 0.07));
+  const evidence = potentialPerformanceEvidence(skill, performance, skill === "batting" ? stats.runs : stats.wickets);
+  const speed = Math.sqrt(worldRules().playerGrowthPercent / 100);
+  const gain = dynamicPotentialGain(current, potential, evidence, consecutiveExcellentSeasons,
+    awards * smoothstep01((evidence - 1.1) / 0.3)) * ageEligibility * confidence * speed;
+  const protection = 1 - 0.7 * clamp(injuryAbsenceShare, 0, 1);
+  const ageLossFactor = interpolateAnchors(player.age, [[18, 0.45], [23, 0.65], [28, 1]]);
+  const poorSeasonSeverity = smoothstep01((0.78 - performance) / 0.36);
+  const poorSeasonLoss = Math.min(2, 0.25 * Math.max(1, consecutivePoorSeasons) ** 1.35)
+    * poorSeasonSeverity * confidence * ageLossFactor;
+  const unusedLoss = stats.matches === 0 && player.age >= 28
+    ? 0.25 * clamp(lowUsageSeasons - 2, 0, 1) : 0;
+  const requestedLoss = Math.min(Math.max(0, CAREER_POLICY.maximumYoungUnrealizedPotentialLoss - currentLoss),
+    (poorSeasonLoss + unusedLoss) * protection * worldRules().playerDeclinePercent / 100);
+  const ageCompression = unrealizedPotentialCompression(player.age, current, potential, performance,
+    stats.matches, false, consecutivePoorSeasons) * (1 - sample)
+    + unrealizedPotentialCompression(player.age, current, potential, performance,
+      stats.matches, true, consecutivePoorSeasons) * sample;
+  const maximum = CAREER_POLICY.maximumPotentialRating;
+  const compression = ageCompression * protection * worldRules().playerDeclinePercent / 100;
+  const netLoss = Math.max(0, requestedLoss + compression - gain);
+  const total = clamp(currentBank + gain - requestedLoss - compression, current - potential, maximum - potential);
+  const applied = applyBank(potential, 0, total, current, maximum);
+  return {
+    potential: applied.value,
+    bank: applied.bank,
+    loss: currentLoss + Math.min(requestedLoss, netLoss, Math.max(0, potential - current)),
+    gain,
+    reduction: requestedLoss + compression,
+  };
+}
+
+function recordDevelopmentResult(
+  previousAbility: number,
+  previousPotential: number,
+  ability: number,
+  change: AbilityChangeBreakdown,
+  potential: ReturnType<typeof updatePotential>,
+): PlayerDevelopmentResult {
+  return {
+    abilityChange: ability - previousAbility,
+    potentialChange: potential.potential - previousPotential,
+    opportunityGrowth: change.naturalAndOpportunityGrowth,
+    performanceGrowth: change.performanceGrowth,
+    formAndInactivityLoss: change.poorFormLoss,
+    agingLoss: -change.agingDecline,
+    potentialGrowth: potential.gain,
+    potentialLoss: -potential.reduction,
+    atAbilityCeiling: ability >= potential.potential,
+  };
 }
 
 export type PlayerDevelopmentPhase = "development" | "prime" | "decline";
@@ -1341,7 +1380,7 @@ function opportunityFactor(matches: number, age: number): number {
 }
 
 function participationConfidence(matches: number): number {
-  return clamp((matches - 5) / 4, 0, 1);
+  return smoothstep01((matches - 2) / 8);
 }
 
 function disciplineSampleConfidence(stats: CareerSeasonPerformance, skill: "batting" | "bowling"): number {
@@ -1369,9 +1408,7 @@ function potentialHeadroomFactor(current: number, potential: number, _performanc
 }
 
 function highAbilityGrowthFactor(current: number): number {
-  if (current <= 79) return 1;
-  const eliteProgress = clamp((current - 79) / 18, 0, 1);
-  return 1 - 0.88 * eliteProgress ** 1.3;
+  return interpolateAnchors(current, [[79, 1], [89, 0.61], [95, 0.33], [97, 0.16], [99, 0.08]]);
 }
 
 function primeFormMovement(performance: number, variation: number): number {
@@ -1494,7 +1531,7 @@ export function calculateAbilityChange(input: {
     ? stats.balls > 0
     : cricketOversToBalls(stats.oversBowled) > 0;
   const sampleConfidence = disciplineSampleConfidence(stats, skill);
-  const hasFullDisciplineConfidence = sampleConfidence >= 1;
+  const performanceConfidence = sampleConfidence * participationConfidence(stats.matches);
   const injuryAbsenceShare = clamp(input.injuryAbsenceShare ?? (input.injuryProtectedAbsence ? 1 : 0), 0, 1);
   const injuryPenaltyFactor = 1 - 0.7 * injuryAbsenceShare;
   const abilityDifficulty = highAbilityGrowthFactor(current);
@@ -1526,33 +1563,25 @@ export function calculateAbilityChange(input: {
     ? unadjustedNaturalGrowth * injuryPenaltyFactor
     : unadjustedNaturalGrowth;
   const naturalAndOpportunityGrowth = injuryAdjustedNaturalGrowth * preDeclineWeight;
-  const breakout = hasFullDisciplineConfidence
-    ? breakoutGrowth(skill, production, current) * headroom * abilityDifficulty * preDeclineWeight
-    : 0;
+  const breakout = breakoutGrowth(skill, production, current) * headroom * abilityDifficulty
+    * preDeclineWeight * performanceConfidence * smoothstep01((performance - 0.9) / 0.35);
   const rawPrimeFormMovement = participatedInDiscipline
     ? primeFormMovement(performance, variation) * primeFormWeight
     : 0;
   const formMovement = rawPrimeFormMovement > 0
-    ? (hasFullDisciplineConfidence ? rawPrimeFormMovement * headroom * abilityDifficulty : 0)
+    ? rawPrimeFormMovement * headroom * abilityDifficulty * performanceConfidence
     : rawPrimeFormMovement * sampleConfidence;
   const rawDecline = agingDecline(player.age) * roleDeclineBase(player, skill);
-  const formProtection = hasFullDisciplineConfidence
-    ? performanceProtection(performance, player.age)
-    : 0;
+  const formProtection = performanceProtection(performance, player.age) * performanceConfidence;
   const protectedDecline = rawDecline * (1 - formProtection);
   const eliteAbilityConfidence = smoothstep01((current - 84) / 8);
   const elitePerformanceConfidence = smoothstep01((performance - 1.05) / 0.4);
   const maximumEliteResistance = eliteDeclineResistance(player.age);
-  const eliteResistance = hasFullDisciplineConfidence
-    ? 1 - (1 - maximumEliteResistance) * eliteAbilityConfidence * elitePerformanceConfidence
-    : 1;
+  const eliteResistance = 1 - (1 - maximumEliteResistance) * eliteAbilityConfidence * elitePerformanceConfidence * performanceConfidence;
   const appliedDecline = protectedDecline * eliteResistance;
-  const lateCareerGrowth = hasFullDisciplineConfidence
-    ? lateCareerPerformanceGrowth(player.age, performance, stats.matches, skill, production)
-      * abilityDifficulty
-      * declineWeight
-    : 0;
-  const poorFormLoss = poorPerformanceLoss(player.age, performance, sampleConfidence, input.consecutivePoorSeasons) * injuryPenaltyFactor;
+  const lateCareerGrowth = lateCareerPerformanceGrowth(player.age, performance, stats.matches, skill, production)
+    * abilityDifficulty * declineWeight * sampleConfidence;
+  const poorFormLoss = poorPerformanceLoss(player.age, performance, performanceConfidence, input.consecutivePoorSeasons) * injuryPenaltyFactor;
   const inactivityLoss = inactivityAbilityLoss(player.age, input.lowUsageSeasons)
     * injuryPenaltyFactor
     * preDeclineWeight;
@@ -1596,7 +1625,7 @@ export function developPlayerAfterSeason(
     stats.matches,
     injuryAbsenceShare,
   );
-  const battingForm = battingPerformance(stats);
+  const battingForm = calculateBattingSeasonPerformance(stats, player);
   const bowlingForm = calculateBowlingSeasonPerformance(stats);
   const battingDevelopmentForm = ratingAdjustedPerformance(battingForm, player.currentBatting);
   const bowlingDevelopmentForm = ratingAdjustedPerformance(bowlingForm, player.currentBowling);
@@ -1608,24 +1637,34 @@ export function developPlayerAfterSeason(
   const consecutivePoorBowlingSeasons = meaningfulBowlingSample && bowlingDevelopmentForm < 0.78
     ? (state.consecutivePoorBowlingSeasons ?? 0) + 1
     : 0;
-  // Potential moves first. Exceptional seasons may therefore create legitimate
-  // new headroom, but CA can never manufacture PA by overshooting it.
-  const potentialBatting = updatePotential(player, "batting", player.currentBatting, player.potentialBatting, battingDevelopmentForm, stats.matches, stats.runs, state.potentialBattingBank, state.unrealizedPotentialBattingLoss, meaningfulBattingSample, consecutivePoorBattingSeasons, lowUsagePressure, injuryProtectedAbsence);
-  const potentialBowling = updatePotential(player, "bowling", player.currentBowling, player.potentialBowling, bowlingDevelopmentForm, stats.matches, stats.wickets, state.potentialBowlingBank, state.unrealizedPotentialBowlingLoss, meaningfulBowlingSample, consecutivePoorBowlingSeasons, lowUsagePressure, injuryProtectedAbsence);
-  const battingDelta = calculateAbilityChange({
+  const excellentStreak = (skill: "batting" | "bowling", form: number, production: number, previous: number) => {
+    const confidence = disciplineSampleConfidence(stats, skill) * participationConfidence(stats.matches);
+    return confidence >= 0.75 && potentialPerformanceEvidence(skill, form, production) >= 1.3
+      ? Math.min(previous + 1, 5) : 0;
+  };
+  const consecutiveExcellentBattingSeasons = excellentStreak("batting", battingDevelopmentForm, stats.runs, state.consecutiveExcellentBattingSeasons ?? 0);
+  const consecutiveExcellentBowlingSeasons = excellentStreak("bowling", bowlingDevelopmentForm, stats.wickets, state.consecutiveExcellentBowlingSeasons ?? 0);
+  // Reassess PA before applying CA so a proven season can open new headroom.
+  const potentialBatting = updatePotential(player, "batting", player.currentBatting, player.potentialBatting,
+    battingDevelopmentForm, stats, state.potentialBattingBank, state.unrealizedPotentialBattingLoss,
+    consecutivePoorBattingSeasons, consecutiveExcellentBattingSeasons, lowUsagePressure, injuryAbsenceShare);
+  const potentialBowling = updatePotential(player, "bowling", player.currentBowling, player.potentialBowling,
+    bowlingDevelopmentForm, stats, state.potentialBowlingBank, state.unrealizedPotentialBowlingLoss,
+    consecutivePoorBowlingSeasons, consecutiveExcellentBowlingSeasons, lowUsagePressure, injuryAbsenceShare);
+  const battingChange = calculateAbilityChange({
     player, stats, skill: "batting", current: player.currentBatting, potential: potentialBatting.potential,
     performance: battingDevelopmentForm, meaningfulSample: meaningfulBattingSample,
     consecutivePoorSeasons: consecutivePoorBattingSeasons, lowUsageSeasons: lowUsagePressure,
     injuryProtectedAbsence, injuryAbsenceShare, random,
-  }).finalDelta;
-  const bowlingDelta = calculateAbilityChange({
+  });
+  const bowlingChange = calculateAbilityChange({
     player, stats, skill: "bowling", current: player.currentBowling, potential: potentialBowling.potential,
     performance: bowlingDevelopmentForm, meaningfulSample: meaningfulBowlingSample,
     consecutivePoorSeasons: consecutivePoorBowlingSeasons, lowUsageSeasons: lowUsagePressure,
     injuryProtectedAbsence, injuryAbsenceShare, random,
-  }).finalDelta;
-  const batting = applyAbilityBank(player.currentBatting, state.battingDevelopmentBank, battingDelta, potentialBatting.potential);
-  const bowling = applyAbilityBank(player.currentBowling, state.bowlingDevelopmentBank, bowlingDelta, potentialBowling.potential);
+  });
+  const batting = applyAbilityBank(player.currentBatting, state.battingDevelopmentBank, battingChange.finalDelta, potentialBatting.potential);
+  const bowling = applyAbilityBank(player.currentBowling, state.bowlingDevelopmentBank, bowlingChange.finalDelta, potentialBowling.potential);
   const captaincyMatchesPlayed = (state.captaincyMatchesPlayed ?? 0) + Math.max(0, stats.matches);
   const captaincyMatchesLed = (state.captaincyMatchesLed ?? state.lastSeasonMatchesCaptained ?? 0) + Math.max(0, stats.matchesCaptained ?? 0);
   const captaincyViceMatches = (state.captaincyViceMatches ?? state.lastSeasonMatchesViceCaptained ?? 0) + Math.max(0, stats.matchesViceCaptained ?? 0);
@@ -1788,6 +1827,11 @@ export function developPlayerAfterSeason(
       consecutiveLowUsageSeasons: lowUsagePressure,
       lowUsagePressure,
       lastDevelopmentSeason: season,
+      latestDevelopment: {
+        season,
+        batting: recordDevelopmentResult(player.currentBatting, player.potentialBatting, batting.value, battingChange, potentialBatting),
+        bowling: recordDevelopmentResult(player.currentBowling, player.potentialBowling, bowling.value, bowlingChange, potentialBowling),
+      },
       battingDevelopmentBank: batting.bank,
       bowlingDevelopmentBank: bowling.bank,
       potentialBattingBank: potentialBatting.bank,
@@ -1811,6 +1855,8 @@ export function developPlayerAfterSeason(
       unrealizedPotentialBowlingLoss: potentialBowling.loss,
       consecutivePoorBattingSeasons,
       consecutivePoorBowlingSeasons,
+      consecutiveExcellentBattingSeasons,
+      consecutiveExcellentBowlingSeasons,
       consecutivePoorReputationSeasons: reputation.consecutivePoorSeasons,
       eliteReputationSeasons: reputation.eliteReputationSeasons,
       majorReputationAchievements: reputation.majorReputationAchievements,
@@ -2276,7 +2322,7 @@ export function processPostAuctionCareer(input: {
       : auctioned.has(id)
         ? state.unsoldAuctionStreak + 1
         : state.unsoldAuctionStreak;
-    const belowAuctionStandard = !player.currentTeamId
+    const belowAuctionStandard = !player.isIplRetired && !player.currentTeamId
       && getRawAuctionRating(player) < CAREER_POLICY.auctionEligibilityRating
       && !isYoungDevelopmentPoolPlayer(player);
     const belowAuctionStandardSeasons = belowAuctionStandard
@@ -2307,6 +2353,7 @@ export function processPostAuctionCareer(input: {
       mandatory.push({ player, record: retirementRecord(player, input.season, player.age, "natural", input.announcementDate) });
       return;
     }
+    if (player.isIplRetired) return;
     const streak = player.careerState?.unsoldAuctionStreak ?? 0;
     const belowStandardSeasons = player.careerState?.belowAuctionStandardSeasons ?? 0;
     if (belowStandardSeasons >= CAREER_POLICY.belowAuctionStandardRetirementSeasons) {
@@ -3569,7 +3616,7 @@ export function prepareRetentionPlayerPool(input: {
 
   if (Object.keys(result.players).length > CAREER_POLICY.maximumPlayerPool) {
     const excess = Object.keys(result.players).length - CAREER_POLICY.maximumPlayerPool;
-    const candidates = Object.values(result.players).sort((left, right) => {
+    const candidates = Object.values(result.players).filter((player) => !player.isIplRetired).sort((left, right) => {
       const leftState = initializePlayerCareerState(left, input.season - 1);
       const rightState = initializePlayerCareerState(right, input.season - 1);
       const leftPriority = getRawAuctionRating(left) + Math.max(0, getRawAuctionPotential(left) - getRawAuctionRating(left)) * 0.25 - leftState.unsoldAuctionStreak * 2;
@@ -3771,6 +3818,7 @@ export function createHistoricalPlayerSnapshot(
   record: CareerRetirementRecord,
 ): HistoricalPlayerSnapshot {
   return {
+    faceRecipe: player.faceRecipe === undefined ? player.careerState?.faceRecipe : player.faceRecipe ?? undefined,
     id: player.id,
     name: player.name,
     role: player.role,

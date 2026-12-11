@@ -24,6 +24,12 @@ export function correctNarineBattingPosition<T extends Player>(player: T): T {
   return player.id === "sunil-narine" && player.hasBattedAt3 ? { ...player, hasBattedAt3: false } : player;
 }
 
+export function correctNamanDhirBattingPosition<T extends Player>(player: T): T {
+  return player.id === "naman-dhir" && !player.hasBattedAt7 && canReceiveBattingPositions(player)
+    ? { ...player, hasBattedAt7: true }
+    : player;
+}
+
 export function canReceiveBattingPositions(
   player: Pick<Player, "role" | "currentBatting">,
 ): boolean {

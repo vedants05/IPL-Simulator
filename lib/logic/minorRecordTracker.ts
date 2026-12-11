@@ -1,6 +1,9 @@
-import { MINOR_RECORDS, type MinorRecord } from "@/lib/data/minorRecords";
+import { isAgeSeasonMinorRecord, MINOR_RECORDS, type MinorRecord } from "@/lib/data/minorRecords";
 import { type Player } from "@/lib/types";
 import { isUninterruptedTwentyOverMatch, requiresFullLengthMinorRecord, type RecordMatchWeatherSource } from "./recordMatchEligibility";
+import { oversToBalls } from "./seasonAwards";
+import { countBowlingHatTricks } from "./bowlingHatTricks";
+import { getBowlingFamily } from "./matchSimulation";
 
 interface MatchScore {
   runs: number;
@@ -20,7 +23,9 @@ interface ScorecardPlayer {
   wickets?: number;
   runsConceded?: number;
   maidens?: number;
+  dotBalls?: number;
   dismissal?: string;
+  didNotBat?: boolean;
 }
 
 interface InningsScorecard {
@@ -48,6 +53,7 @@ interface MatchSimulationRecord {
   partnerships?: MatchPartnership[];
   innings?: Array<{
     battingTeamId?: string;
+    bowlingHatTricks?: Record<string, number>;
     partnerships: MatchPartnership[];
     oversDetail?: Array<{
       number?: number;
@@ -62,6 +68,7 @@ interface MatchSimulationRecord {
         overNumber?: number;
         runsOffBat: number;
         totalRuns?: number;
+        extras?: { wides: number; noBalls: number };
         isLegal: boolean;
         wicket?: {
           playerId: string;
@@ -77,6 +84,7 @@ interface MatchSimulationRecord {
   winnerId?: string;
   playerOfTheMatchId?: string;
   playerOfTheMatchName?: string;
+  superOver?: { played: boolean };
   lineups?: Record<string, {
     captainId?: string | null;
     startingXI: string[];
@@ -84,7 +92,7 @@ interface MatchSimulationRecord {
   }>;
 }
 
-interface Match {
+export interface MinorRecordMatch {
   id: string;
   teamA: string;
   teamB: string;
@@ -95,7 +103,16 @@ interface Match {
   simulation?: MatchSimulationRecord;
   winner?: string;
   date?: string;
+  time?: string;
+  matchNumber?: number;
   stage?: "qualifier1" | "eliminator" | "qualifier2" | "final";
+  battingOrderUnknown?: boolean;
+}
+type Match = MinorRecordMatch;
+
+function compareMatches(a: Match, b: Match) {
+  return (a.date ?? "").localeCompare(b.date ?? "") || (a.time ?? "").localeCompare(b.time ?? "")
+    || (a.matchNumber ?? 0) - (b.matchNumber ?? 0) || a.id.localeCompare(b.id);
 }
 
 interface BattingSeasonStat {
@@ -107,10 +124,16 @@ interface BattingSeasonStat {
   matches?: number;
   battingInnings?: number;
   wickets?: number;
+  runsConceded?: number;
+  oversBowled?: number;
   catches?: number;
   stumpings?: number;
   maidens?: number;
+  fours?: number;
+  sixes?: number;
+  dotBalls?: number;
   powerplayWickets?: number;
+  ageAtSeasonStart?: number;
 }
 
 export interface MinorRecordEvaluationContext {
@@ -119,6 +142,8 @@ export interface MinorRecordEvaluationContext {
   fixtures?: Match[];
   /** Auction prices are stored in lakh throughout the game. */
   auctionSales?: Array<{ playerId: string; teamId: string; price: number }>;
+  /** Only categories that the retained evidence can support. */
+  canEvaluate?: (id: string) => boolean;
 }
 
 type RecordChangeKind = "broken" | "extended";
@@ -128,7 +153,7 @@ function sameRecordHolder(left: string, right: string) {
 }
 
 function nextBreakSequence(records: MinorRecord[]) {
-  return records.reduce((latest, record) => Math.max(latest, record.breakSequence ?? 0), 0) + 1;
+  return records.reduce((latest, record) => Math.max(latest, record.breakSequence ?? 0, record.breakHistory?.at(-1)?.sequence ?? 0), 0) + 1;
 }
 
 function applyRecordAchievement(
@@ -137,13 +162,30 @@ function applyRecordAchievement(
   updates: Pick<MinorRecord, "value" | "holder" | "season" | "notes" | "source" | "verified">,
   occurredOn: string,
 ): { record: MinorRecord; kind: RecordChangeKind } {
-  if (sameRecordHolder(previous.holder, updates.holder)) {
+  const newSeasonAchievement = !previous.id.startsWith("career-")
+    && previous.season != null && updates.season != null
+    && previous.season !== updates.season;
+  if (sameRecordHolder(previous.holder, updates.holder) && !newSeasonAchievement) {
+    const sequence = nextBreakSequence(records);
+    const history = previous.breakHistory ?? (previous.lastBrokenOn ? [{
+      on: previous.lastBrokenOn, sequence: previous.breakSequence ?? 0, holder: previous.holder,
+      value: previous.value, previousHolder: previous.previousHolder ?? "Previous holder",
+      previousValue: previous.previousValue ?? "—",
+    }] : []);
+    const last = history.at(-1);
+    const sameSeasonAggregate = /^\d{4}$/.test(occurredOn) && last?.on === occurredOn && last.extended;
     return {
       kind: "extended",
       record: {
         ...previous,
         ...updates,
         lastExtendedOn: occurredOn,
+        breakHistory: [
+          ...(sameSeasonAggregate ? history.slice(0, -1) : history),
+          { on: occurredOn, sequence, holder: updates.holder, value: updates.value,
+            previousHolder: previous.holder, previousValue: sameSeasonAggregate ? last.previousValue : previous.value,
+            extended: true },
+        ],
       },
     };
   }
@@ -174,6 +216,37 @@ function applyRecordAchievement(
   };
 }
 
+export function updateAgeSeasonMinorRecords(
+  records: MinorRecord[],
+  stats: Record<string, BattingSeasonStat>,
+  teams: Record<string, { shortName?: string }>,
+  season: number,
+  ageForPlayer: (playerId: string) => number | undefined,
+): MinorRecord[] {
+  const leaders = new Map<string, { stat: BattingSeasonStat; value: number; unit: string }>();
+  for (const stat of Object.values(stats)) {
+    const age = stat.ageAtSeasonStart ?? ageForPlayer(stat.id);
+    if (age == null || !Number.isInteger(age) || age <= 0 || age > 44) continue;
+    const bucket = Math.max(age, 20);
+    for (const [unit, value] of [["runs", stat.runs], ["wickets", stat.wickets ?? 0]] as const) {
+      const id = `${unit}-by-age-${bucket}`;
+      if (value > (leaders.get(id)?.value ?? 0)) leaders.set(id, { stat, value, unit });
+    }
+  }
+  let updated = records;
+  records.forEach((record, index) => {
+    const leader = leaders.get(record.id);
+    if (!leader || leader.value <= Number.parseInt(record.value, 10)) return;
+    if (updated === records) updated = [...records];
+    const { stat, value, unit } = leader;
+    updated[index] = applyRecordAchievement(updated, record, {
+      value: `${value} ${unit}`, holder: stat.name, season: String(season),
+      notes: teams[stat.teamId]?.shortName ?? stat.teamId, source: "Career simulation", verified: true,
+    }, String(season)).record;
+  });
+  return updated;
+}
+
 function clearPlacementEvent(record: MinorRecord): MinorRecord {
   const {
     lastBrokenOn: _lastBrokenOn,
@@ -188,6 +261,7 @@ function clearPlacementEvent(record: MinorRecord): MinorRecord {
 }
 
 export function isActualMinorRecordBenchmark(record: MinorRecord) {
+  if (record.breakHistory?.some((event) => event.matched)) return true;
   if (record.id === "season-runs-uncapped-previous") return false;
   const rankedPrefixes = [
     "all-time-season-runs-",
@@ -212,6 +286,44 @@ export function updateAllTimeBattingSeasonRecords(
   let records = updateAllTimeRunsRecords(currentRecords, seasonStats, teams, currentSeason);
   records = updateAllTimeBowlingSeasonRecords(records, seasonStats, teams, currentSeason);
   return records;
+}
+
+type MinorRecordSeasonArchive = { season: number; playerStats: Record<string, unknown> };
+
+export function archivedMinorRecordStats(archive: MinorRecordSeasonArchive): Record<string, BattingSeasonStat> {
+  return Object.fromEntries(Object.entries(archive.playerStats ?? {}).flatMap(([id, value]) => {
+    const stat = value as Partial<BattingSeasonStat> | undefined;
+    if (!stat || typeof stat.name !== "string" || typeof stat.teamId !== "string") return [];
+    return [[id, { ...stat, id, name: stat.name, teamId: stat.teamId, runs: stat.runs ?? 0 }]];
+  }));
+}
+
+/** Recover only rankings supported by the totals retained in older season archives. */
+export function recoverArchivedMinorRecordRankings(
+  archives: readonly MinorRecordSeasonArchive[],
+  teams: Record<string, { shortName?: string }>,
+): MinorRecord[] {
+  return [...archives].sort((a, b) => a.season - b.season).reduce((records, archive) =>
+    updateAllTimeBattingSeasonRecords(records, archivedMinorRecordStats(archive), teams, archive.season), MINOR_RECORDS);
+}
+
+export function recoverArchivedAgeSeasonMinorRecords(
+  records: MinorRecord[],
+  archives: readonly MinorRecordSeasonArchive[],
+  teams: Record<string, { shortName?: string }>,
+  ageAnchors: Record<string, { age: number; season: number }>,
+): MinorRecord[] {
+  const rebuilt = [...archives].sort((a, b) => a.season - b.season).reduce((ageRecords, archive) =>
+    updateAgeSeasonMinorRecords(ageRecords, archivedMinorRecordStats(archive), teams, archive.season, (id) => {
+      const anchor = ageAnchors[id];
+      return anchor && anchor.age + archive.season - anchor.season;
+    }), MINOR_RECORDS.filter(isAgeSeasonMinorRecord));
+  const recovered = new Map(rebuilt.map((record) => [record.id, record]));
+  return records.map((record) => {
+    const candidate = recovered.get(record.id);
+    return candidate?.source === "Career simulation" && Number.parseInt(candidate.value, 10) >= Number.parseInt(record.value, 10)
+      ? candidate : record;
+  });
 }
 
 function updateAllTimeRunsRecords(
@@ -392,14 +504,14 @@ export function reconcileFastestSeasonRunInningsRecords(
   const candidates = new Map<number, { innings: number; holder: string; teamId: string; date?: string }>();
   [...fixtures]
     .filter((fixture) => fixture.played && fixture.scorecard)
-    .sort((left, right) => (left.date ?? "").localeCompare(right.date ?? "") || left.id.localeCompare(right.id))
+    .sort(compareMatches)
     .forEach((fixture) => {
       ([
         { batting: fixture.scorecard!.inningsA.batting, teamId: fixture.teamA },
         { batting: fixture.scorecard!.inningsB.batting, teamId: fixture.teamB },
       ] as const).forEach(({ batting, teamId }) => {
         batting.forEach((batter) => {
-          const participated = batter.dismissal !== "did not bat"
+          const participated = !batter.didNotBat && batter.dismissal !== "did not bat"
             && ((batter.balls ?? 0) > 0 || (batter.runs ?? 0) > 0 || Boolean(batter.dismissal));
           if (!participated) return;
           const prior = progress.get(batter.id) ?? { runs: 0, innings: 0 };
@@ -439,7 +551,7 @@ export function reconcileFastestSeasonRunInningsRecords(
       source: "Career simulation",
       verified: true,
     };
-    if (sameRecordHolder(record.holder, candidate.holder)) {
+    if (sameRecordHolder(record.holder, candidate.holder) && (!record.season || record.season === updates.season)) {
       return { ...updates, lastExtendedOn: candidate.date ?? String(currentSeason) };
     }
     nextSequence += 1;
@@ -487,7 +599,23 @@ export function trackMinorRecordsOnMatchComplete(
   const seasonStr = currentSeason.toString();
   const brokenOn = match.date ?? seasonStr;
 
+  const recordMatch = (id: string, holder: string) => {
+    if (context.canEvaluate && !context.canEvaluate(id)) return;
+    const index = updatedRecords.findIndex((record) => record.id === id);
+    if (index < 0) return;
+    const record = updatedRecords[index];
+    if (record.breakHistory?.some((event) => event.on === brokenOn && event.holder === holder)) return;
+    updatedRecords[index] = {
+      ...record,
+      breakHistory: [...(record.breakHistory ?? []), {
+        on: brokenOn, sequence: nextBreakSequence(updatedRecords), holder, value: record.value,
+        previousHolder: record.holder, previousValue: record.value, matched: true,
+      }],
+    };
+  };
+
   const updateRecord = (id: string, newValue: string, holder: string, notes: string) => {
+    if (context.canEvaluate && !context.canEvaluate(id)) return;
     if (requiresFullLengthMinorRecord(id) && !isUninterruptedTwentyOverMatch(match)) return;
     const idx = updatedRecords.findIndex(r => r.id === id);
     if (idx !== -1) {
@@ -571,7 +699,7 @@ export function trackMinorRecordsOnMatchComplete(
     const battingSecondScore = battingSecondTeamId === match.teamA ? match.scoreA : match.scoreB;
     const battingFirstTeam = teams[battingFirstTeamId];
     const battingSecondTeam = teams[battingSecondTeamId];
-    const winnerId = match.winner ?? match.simulation?.winnerId;
+    const winnerId = match.simulation?.superOver?.played ? undefined : match.winner ?? match.simulation?.winnerId;
     const matchLabel = `${teamA.shortName} vs ${teamB.shortName}`;
     const aggregateRuns = match.scoreA.runs + match.scoreB.runs;
     const allBatting = [
@@ -590,17 +718,20 @@ export function trackMinorRecordsOnMatchComplete(
 
     // A runs-margin victory and a defended total both require the side batting
     // first to have won; chase victories are tracked for the second innings.
-    if (winnerId === battingFirstTeamId && battingFirstTeam && battingSecondTeam) {
+    if (!match.battingOrderUnknown && winnerId === battingFirstTeamId && battingFirstTeam && battingSecondTeam) {
       const winningMargin = battingFirstScore.runs - battingSecondScore.runs;
       if (winningMargin > 0) {
         updateRecord("largest-victory-runs", `${winningMargin} runs`, battingFirstTeam.shortName, `vs ${battingSecondTeam.shortName}`);
+        if (winningMargin === 1 && isUninterruptedTwentyOverMatch(match)) {
+          recordMatch("narrowest-victory-runs", `${battingFirstTeam.shortName} vs ${battingSecondTeam.shortName}`);
+        }
       }
       if (battingFirstScore.wickets === 10 || battingFirstScore.overs >= 20) {
         const defendedScore = `${battingFirstScore.runs}/${battingFirstScore.wickets}`;
         updateRecord("lowest-score-defended", defendedScore, battingFirstTeam.shortName, `vs ${battingSecondTeam.shortName}`);
         updateRecord(`lowest-defended-totals-${battingFirstTeamId.toLowerCase()}`, defendedScore, battingFirstTeam.shortName, `vs ${battingSecondTeam.shortName}`);
       }
-    } else if (winnerId === battingSecondTeamId && battingFirstTeam && battingSecondTeam) {
+    } else if (!match.battingOrderUnknown && winnerId === battingSecondTeamId && battingFirstTeam && battingSecondTeam) {
       const chaseScore = `${battingSecondScore.runs}/${battingSecondScore.wickets}`;
       updateRecord(`highest-runs-chased-${battingSecondTeamId.toLowerCase()}`, chaseScore, battingSecondTeam.shortName, `vs ${battingFirstTeam.shortName}`);
       const overs = battingSecondScore.overs;
@@ -623,7 +754,7 @@ export function trackMinorRecordsOnMatchComplete(
   // 2. Individual batting scores by position
   const checkBattingInnings = (battingPlayers: ScorecardPlayer[], ownTeamShort: string, oppTeamShort: string) => {
     battingPlayers.forEach((p, idx) => {
-      if (p.runs !== undefined && p.runs > 0) {
+      if (!p.didNotBat && p.runs !== undefined && p.runs > 0) {
         const pos = p.battingPosition ?? idx + 1;
         if (pos >= 1 && pos <= 11) {
           const runsStr = p.runs.toString() + (p.dismissal === "not out" || !p.dismissal ? "*" : "");
@@ -637,7 +768,7 @@ export function trackMinorRecordsOnMatchComplete(
   checkBattingInnings(match.scorecard.inningsB.batting, teamB.shortName, teamA.shortName);
 
   const players = context.players ?? {};
-  const matchWinnerId = match.winner ?? match.simulation?.winnerId;
+  const matchWinnerId = match.simulation?.superOver?.played ? undefined : match.winner ?? match.simulation?.winnerId;
   const matchLabel = `${teamA.shortName} vs ${teamB.shortName}`;
   const inningsWithTeams = [
     { scorecard: match.scorecard.inningsA, battingTeamId: match.teamA, bowlingTeamId: match.teamB },
@@ -645,19 +776,29 @@ export function trackMinorRecordsOnMatchComplete(
   ];
   const simulatedInnings = match.simulation?.innings ?? [];
 
-  const ageValue = (player: Player | undefined) => player?.age;
   const updateAgeRecord = (id: string, player: Player, lowerIsBetter: boolean, notes: string) => {
+    if (context.canEvaluate && !context.canEvaluate(id)) return;
     const index = updatedRecords.findIndex((record) => record.id === id);
     if (index < 0) return;
-    const oldAge = Number.parseInt(updatedRecords[index].value, 10);
-    const newAge = ageValue(player);
-    if (newAge === undefined || !Number.isFinite(oldAge)) return;
-    if ((lowerIsBetter && newAge < oldAge) || (!lowerIsBetter && newAge > oldAge)) {
-      // Age is currently stored as whole years, so do not manufacture day precision.
+    const [oldAge, oldDays] = (updatedRecords[index].value.match(/\d+/g) ?? []).map(Number);
+    let newAge = player.age;
+    let newDays: number | undefined;
+    const birth = player.dateOfBirth;
+    if (birth && /^\d{4}-\d{2}-\d{2}$/.test(birth) && match.date && /^\d{4}-\d{2}-\d{2}$/.test(match.date)) {
+      const year = Number(match.date.slice(0, 4));
+      const birthday = birth.slice(4);
+      newAge = year - Number(birth.slice(0, 4)) - Number(match.date.slice(4) < birthday);
+      const latestBirthday = `${Number(birth.slice(0, 4)) + newAge}${birthday}`;
+      newDays = Math.floor((Date.parse(match.date) - Date.parse(latestBirthday)) / 86400000);
+    }
+    if (!Number.isFinite(newAge) || newAge <= 0 || !Number.isFinite(oldAge)) return;
+    const difference = newAge - oldAge || (newDays !== undefined && oldDays !== undefined ? newDays - oldDays : 0);
+    if (lowerIsBetter ? difference < 0 : difference > 0) {
       const oldRecord = updatedRecords[index];
-      const change = applyRecordAchievement(updatedRecords, oldRecord, { value: `${newAge} years`, holder: player.name, season: seasonStr, notes, source: "Career simulation", verified: true }, brokenOn);
+      const value = newDays === undefined ? `${newAge} years` : `${newAge} years, ${newDays} days`;
+      const change = applyRecordAchievement(updatedRecords, oldRecord, { value, holder: player.name, season: seasonStr, notes, source: "Career simulation", verified: true }, brokenOn);
       updatedRecords[index] = change.record;
-      brokenRecordNotices.push(`Record ${change.kind === "broken" ? "Broken" : "Extended"}! "${oldRecord.title}" has been updated: ${player.name} achieved ${newAge} years (${notes}, ${seasonStr})`);
+      brokenRecordNotices.push(`Record ${change.kind === "broken" ? "Broken" : "Extended"}! "${oldRecord.title}" has been updated: ${player.name} achieved ${value} (${notes}, ${seasonStr})`);
     }
   };
 
@@ -667,8 +808,23 @@ export function trackMinorRecordsOnMatchComplete(
     const detail = simulatedInnings.find((innings) => innings.battingTeamId === battingTeamId)
       ?? simulatedInnings[inningsIndex];
     const deliveries = detail?.oversDetail?.flatMap((over) => over.deliveries) ?? [];
+    const previousBowlingInSeason = new Set(context.fixtures?.filter((fixture) => fixture.played && fixture.id !== match.id
+      && (fixture.date ?? "") <= brokenOn).flatMap((fixture) => [
+      ...(fixture.scorecard?.inningsA.bowling ?? []), ...(fixture.scorecard?.inningsB.bowling ?? []),
+    ].map(({ id }) => id)));
+    const activeBowlers = new Set<string>();
+    for (const delivery of deliveries) {
+      const id = delivery.bowlerId;
+      if (!id || activeBowlers.has(id)) continue;
+      activeBowlers.add(id);
+      const bowler = players[id];
+      if (delivery.wicket?.bowlerCredited && bowler?.iplStats?.bowlingInnings === 0 && !previousBowlingInSeason.has(id)) {
+        recordMatch("first-ball-wicket-debut", bowler.name);
+      }
+    }
 
-    if (matchWinnerId === battingTeamId && inningsIndex === 1) {
+    if (!match.battingOrderUnknown && matchWinnerId === battingTeamId
+      && battingTeamId !== (match.simulation?.battingFirstTeamId ?? match.teamA)) {
       scorecard.batting.forEach((batter) => {
         const runs = batter.runs ?? 0;
         if (runs > 0) {
@@ -687,21 +843,26 @@ export function trackMinorRecordsOnMatchComplete(
         updateRecord("most-boundaries-innings", `${totalBoundaries} boundaries`, batter.name, matchLabel);
       }
       if (runs >= 50 && balls > 0) {
-        const batterBalls = deliveries.filter((delivery) => delivery.strikerId === batter.id && delivery.isLegal);
+        const batterBalls = deliveries.filter((delivery) => delivery.strikerId === batter.id);
+        let legalBalls = 0;
         let cumulative = 0;
         let fiftyBall: number | undefined;
         let hundredBall: number | undefined;
-        batterBalls.forEach((delivery, index) => {
+        batterBalls.forEach((delivery) => {
+          if (delivery.isLegal) legalBalls += 1;
           cumulative += delivery.runsOffBat;
-          if (fiftyBall === undefined && cumulative >= 50) fiftyBall = index + 1;
-          if (hundredBall === undefined && cumulative >= 100) hundredBall = index + 1;
+          if (fiftyBall === undefined && cumulative >= 50) fiftyBall = legalBalls;
+          if (hundredBall === undefined && cumulative >= 100) hundredBall = legalBalls;
         });
-        updateRecord("fastest-fifty-ipl", `${fiftyBall ?? balls} balls`, batter.name, matchLabel);
-        if (runs >= 100) updateRecord("fastest-century-ipl", `${hundredBall ?? balls} balls`, batter.name, matchLabel);
+        if (fiftyBall !== undefined) {
+          updateRecord("fastest-fifty-ipl", `${fiftyBall} balls`, batter.name, matchLabel);
+          if (match.stage === "final") updateRecord("fastest-fifty-final", `${fiftyBall} balls`, batter.name, matchLabel);
+        }
+        if (hundredBall !== undefined) updateRecord("fastest-century-ipl", `${hundredBall} balls`, batter.name, matchLabel);
         if (runs >= 50) updateRecord("highest-strike-rate-innings", (runs / balls * 100).toFixed(2), batter.name, `${runs}${batter.dismissal === "not out" ? "*" : ""} off ${balls}, ${matchLabel}`);
       }
       if (player) {
-        updateAgeRecord("youngest-player-ipl", player, true, `Played for ${battingTeam?.shortName ?? battingTeamId}`);
+        if ((player.iplStats?.matches ?? 0) === 0) updateAgeRecord("youngest-player-ipl", player, true, `Played for ${battingTeam?.shortName ?? battingTeamId}`);
         updateAgeRecord("oldest-player-ipl", player, false, `Played for ${battingTeam?.shortName ?? battingTeamId}`);
         if (!player.isCapped) {
           updateRecord("highest-score-uncapped-match", `${runs}${batter.dismissal === "not out" ? "*" : ""}`, batter.name, matchLabel);
@@ -712,18 +873,6 @@ export function trackMinorRecordsOnMatchComplete(
       if (match.stage === "final") {
         updateRecord("highest-score-final", `${runs}${batter.dismissal === "not out" ? "*" : ""}`, batter.name, matchLabel);
         updateRecord("most-sixes-final", `${batter.sixes ?? 0} sixes`, batter.name, matchLabel);
-        if (runs >= 50 && balls > 0) {
-          const batterBalls = deliveries.filter((delivery) => delivery.strikerId === batter.id && delivery.isLegal);
-          let accumulated = 0;
-          let crossing = balls;
-          batterBalls.some((delivery, index) => {
-            accumulated += delivery.runsOffBat;
-            if (accumulated < 50) return false;
-            crossing = index + 1;
-            return true;
-          });
-          updateRecord("fastest-fifty-final", `${crossing} balls`, batter.name, matchLabel);
-        }
       }
     });
 
@@ -771,7 +920,7 @@ export function trackMinorRecordsOnMatchComplete(
         if (!d.bowlerId) return;
         const current = deathBowlers.get(d.bowlerId) ?? { name: d.bowlerName ?? players[d.bowlerId]?.name ?? "Unknown", wickets: 0, runs: 0 };
         if (d.wicket?.bowlerCredited) current.wickets += 1;
-        current.runs += (d.totalRuns ?? d.runsOffBat);
+        current.runs += d.extras ? d.runsOffBat + d.extras.wides + d.extras.noBalls : (d.totalRuns ?? d.runsOffBat);
         deathBowlers.set(d.bowlerId, current);
       });
       deathBowlers.forEach(({ name, wickets, runs }) => {
@@ -800,7 +949,7 @@ export function trackMinorRecordsOnMatchComplete(
     scorecard.bowling.forEach((bowler) => {
       const player = players[bowler.id];
       updateRecord("most-runs-conceded-spell", `${bowler.runsConceded ?? 0} runs`, bowler.name, `${bowler.overs ?? 0}-${bowler.runsConceded ?? 0}-${bowler.wickets ?? 0}, ${matchLabel}`);
-      const dots = deliveries.filter((delivery) => delivery.bowlerId === bowler.id && delivery.isLegal && (delivery.totalRuns ?? delivery.runsOffBat) === 0).length;
+      const dots = bowler.dotBalls ?? deliveries.filter((delivery) => delivery.bowlerId === bowler.id && delivery.isLegal && (delivery.totalRuns ?? delivery.runsOffBat) === 0).length;
       const sixes = deliveries.filter((delivery) => delivery.bowlerId === bowler.id && delivery.runsOffBat === 6).length;
       if (dots > 0) updateRecord("most-dot-balls-innings", `${dots} dot balls`, bowler.name, matchLabel);
       if (sixes > 0) updateRecord("most-overs-conceded-sixes", `${sixes} sixes`, bowler.name, matchLabel);
@@ -857,13 +1006,16 @@ export function trackMinorRecordsOnMatchComplete(
       const bowlerName = over.bowlerName ?? over.deliveries[0]?.bowlerName ?? bowler?.name ?? "Unknown";
       const scoringBatters = Array.from(new Set(over.deliveries.filter((delivery) => delivery.runsOffBat > 0).map((delivery) => delivery.strikerName).filter(Boolean))).join(" & ");
       const overWickets = over.deliveries.filter((d) => d.wicket?.bowlerCredited).length;
+      const bowlerRuns = over.deliveries.reduce((total, d) => total
+        + (d.extras ? d.runsOffBat + d.extras.wides + d.extras.noBalls : d.totalRuns ?? d.runsOffBat), 0);
       if (overWickets > 0) {
         updateRecord("most-wickets-in-over", `${overWickets} wickets`, bowlerName, matchLabel);
       }
       updateRecord("most-runs-in-over", `${overRuns} runs`, scoringBatters || matchLabel, `${bowlerName} bowling, ${matchLabel}`);
-      updateRecord("most-runs-conceded-in-over-bowler", `${overRuns} runs`, bowlerName, matchLabel);
-      if (bowler?.role === "Spin Bowler" || bowler?.bowlingStyle?.toLowerCase().includes("spin")) updateRecord("most-expensive-over-spinner", `${overRuns} runs`, bowlerName, matchLabel);
-      else if (bowler) updateRecord("most-expensive-over-pacer", `${overRuns} runs`, bowlerName, matchLabel);
+      updateRecord("most-runs-conceded-in-over-bowler", `${bowlerRuns} runs`, bowlerName, matchLabel);
+      const family = bowler && getBowlingFamily(bowler);
+      if (family === "spin") updateRecord("most-expensive-over-spinner", `${bowlerRuns} runs`, bowlerName, matchLabel);
+      if (family === "pace") updateRecord("most-expensive-over-pacer", `${bowlerRuns} runs`, bowlerName, matchLabel);
     });
 
     if (match.stage === "final") {
@@ -976,6 +1128,31 @@ export function trackMinorRecordsOnMatchComplete(
   return { updatedRecords, brokenRecordNotices };
 }
 
+export function replaySeasonDeliveryMinorRecords(
+  records: MinorRecord[],
+  fixtures: Match[],
+  teams: Record<string, { shortName?: string }>,
+  season: number,
+  players: Record<string, Player>,
+) {
+  const stats: Record<string, BattingSeasonStat> = {};
+  return [...fixtures].sort(compareMatches).reduce((updated, fixture) => {
+    const card = fixture.scorecard;
+    if (!card) return updated;
+    for (const [teamId, innings] of [[fixture.teamA, card.inningsA], [fixture.teamB, card.inningsB]] as const) {
+      for (const batter of innings.batting) {
+        if (batter.didNotBat || batter.dismissal === "did not bat") continue;
+        if (!(batter.runs || batter.balls || batter.dismissal)) continue;
+        const stat = stats[batter.id] ??= { id: batter.id, name: batter.name, teamId, runs: 0 };
+        stat.runs += batter.runs ?? 0;
+        stat.balls = (stat.balls ?? 0) + (batter.balls ?? 0);
+        stat.battingInnings = (stat.battingInnings ?? 0) + 1;
+      }
+    }
+    return trackMinorRecordsOnMatchComplete(fixture, updated, teams, season, stats, { players, fixtures }).updatedRecords;
+  }, records);
+}
+
 /**
  * Rebuild every cumulative minor-record candidate from persisted season data.
  * Calling this after each match makes loading an older save and live play follow
@@ -1034,8 +1211,14 @@ export function reconcileCumulativeMinorRecords(
   teams: Record<string, { shortName?: string }>,
   currentSeason: number,
   auctionSales: Array<{ playerId: string; teamId: string; price: number }> = [],
+  priorMatchAwards: Record<string, number> = {},
+  priorHatTricks: Record<string, number> = {},
+  priorStreakFixtures: Match[] = [],
 ): MinorRecord[] {
-  let next = [...reconcileRainAffectedMinorRecords(currentRecords, fixtures, teams, currentSeason, players)];
+  let next = [...updateAgeSeasonMinorRecords(
+    reconcileRainAffectedMinorRecords(currentRecords, fixtures, teams, currentSeason, players),
+    seasonStats, teams, currentSeason, (id) => players[id]?.age,
+  )];
   const season = String(currentSeason);
   const completed = fixtures.filter((fixture) => fixture.played && fixture.scorecard);
   const numeric = (value: string) => Number.parseFloat(value.replace(/[^\d.]/g, ""));
@@ -1058,11 +1241,6 @@ export function reconcileCumulativeMinorRecords(
   stats.forEach((stat) => {
     const player = players[stat.id];
     if (!player) return;
-    const ageBucket = player.age < 21 ? 20 : Math.min(44, player.age);
-    if (player.age <= 44) {
-      replace(`runs-by-age-${ageBucket}`, stat.runs, `${stat.runs} runs`, player.name, teamName(stat.teamId));
-      replace(`wickets-by-age-${ageBucket}`, stat.wickets ?? 0, `${stat.wickets ?? 0} wickets`, player.name, teamName(stat.teamId));
-    }
     const nationality = player.nationality === "Overseas" ? "overseas" : "indian";
     replace(`season-most-runs-${nationality}`, stat.runs, `${stat.runs} runs`, player.name, teamName(stat.teamId));
     replace(`season-most-wickets-${nationality}`, stat.wickets ?? 0, `${stat.wickets ?? 0} wickets`, player.name, teamName(stat.teamId));
@@ -1114,22 +1292,56 @@ export function reconcileCumulativeMinorRecords(
   const bowlerLegalDeliveries = new Map<string, number>();
   const bowlerRunsConcededTotal = new Map<string, number>();
   const fiveWicketHauls = new Map<string, number>();
-  const bowlerMatchWickets = new Map<string, Array<{ wickets: number }>>();
-  const batterInningsScores = new Map<string, Array<{ runs: number }>>();
+  const bowlerMatchWickets = new Map<string, Array<{ wickets: number; current: boolean }>>();
+  const batterInningsScores = new Map<string, Array<{ runs: number; current: boolean }>>();
   const playerMatchAwards = new Map<string, number>();
   const teamRuns = new Map<string, number>();
   const teamPlayerRuns = new Map<string, { playerId: string; name: string; teamId: string; runs: number }>();
   const powerplayWickets = new Map<string, number>();
-  const hatTricks = new Map<string, number>();
-  const matchSequenceByPlayer = new Map<string, Array<{ opponent: string; fifty: boolean }>>();
+  const hatTricks = new Map(Object.entries(priorHatTricks));
+  const matchSequenceByPlayer = new Map<string, Array<{ opponent: string; fifty: boolean; current: boolean }>>();
 
-  [...completed].sort((left, right) => (left.date ?? "").localeCompare(right.date ?? "") || left.id.localeCompare(right.id)).forEach((fixture) => {
+  const collectStreak = (fixture: Match, current: boolean) => {
+    if (!fixture.played || !fixture.scorecard) return;
+    [
+      { innings: fixture.scorecard.inningsA, opponent: fixture.teamB, battingTeam: fixture.teamA },
+      { innings: fixture.scorecard.inningsB, opponent: fixture.teamA, battingTeam: fixture.teamB },
+    ].forEach(({ innings, opponent, battingTeam }) => {
+      const batting = new Map(innings.batting.map((row) => [row.id, row]));
+      const battingLineup = fixture.simulation?.lineups?.[battingTeam];
+      const battingIds = new Set([...Array.from(batting.keys()), ...(battingLineup?.startingXI ?? []), ...(battingLineup?.finalXI ?? [])]);
+      battingIds.forEach((id) => {
+        const row = batting.get(id);
+        const runs = row?.runs ?? 0;
+        if (row && !row.didNotBat && row.dismissal !== "did not bat" && (runs > 0 || (row.balls ?? 0) > 0 || row.dismissal)) {
+          const scores = batterInningsScores.get(id) ?? [];
+          scores.push({ runs, current });
+          batterInningsScores.set(id, scores);
+        }
+        const sequence = matchSequenceByPlayer.get(id) ?? [];
+        sequence.push({ opponent, fifty: runs >= 50, current });
+        matchSequenceByPlayer.set(id, sequence);
+      });
+      const bowling = new Map(innings.bowling.map((row) => [row.id, row.wickets ?? 0]));
+      const lineup = fixture.simulation?.lineups?.[opponent];
+      const bowlingIds = new Set([...Array.from(bowling.keys()), ...(lineup?.startingXI ?? []), ...(lineup?.finalXI ?? [])]);
+      bowlingIds.forEach((id) => {
+        const matches = bowlerMatchWickets.get(id) ?? [];
+        matches.push({ wickets: bowling.get(id) ?? 0, current });
+        bowlerMatchWickets.set(id, matches);
+      });
+    });
+  };
+  priorStreakFixtures.forEach((fixture) => collectStreak(fixture, false));
+  const chronological = [...completed].sort(compareMatches);
+  chronological.forEach((fixture) => {
+    collectStreak(fixture, true);
     if (fixture.simulation?.playerOfTheMatchId) playerMatchAwards.set(fixture.simulation.playerOfTheMatchId, (playerMatchAwards.get(fixture.simulation.playerOfTheMatchId) ?? 0) + 1);
     const pairs = [
-      { innings: fixture.scorecard!.inningsA, teamId: fixture.teamA, opponent: fixture.teamB },
-      { innings: fixture.scorecard!.inningsB, teamId: fixture.teamB, opponent: fixture.teamA },
+      { innings: fixture.scorecard!.inningsA, teamId: fixture.teamA },
+      { innings: fixture.scorecard!.inningsB, teamId: fixture.teamB },
     ];
-    pairs.forEach(({ innings, teamId, opponent }, inningsIndex) => {
+    pairs.forEach(({ innings, teamId }, inningsIndex) => {
       const inningsTotal = innings.batting.reduce((sum, batter) => sum + (batter.runs ?? 0), 0) + (innings.extras ?? 0);
       const officialTotal = inningsIndex === 0 ? fixture.scoreA?.runs : fixture.scoreB?.runs;
       teamRuns.set(teamId, (teamRuns.get(teamId) ?? 0) + (officialTotal ?? inningsTotal));
@@ -1150,27 +1362,20 @@ export function reconcileCumulativeMinorRecords(
         playerSixes.set(batter.id, (playerSixes.get(batter.id) ?? 0) + (batter.sixes ?? 0));
         playerFours.set(batter.id, (playerFours.get(batter.id) ?? 0) + (batter.fours ?? 0));
 
-        const batted = batter.dismissal !== "did not bat" && ((batter.balls ?? 0) > 0 || bRuns > 0 || Boolean(batter.dismissal));
+        const batted = !batter.didNotBat && batter.dismissal !== "did not bat" && ((batter.balls ?? 0) > 0 || bRuns > 0 || Boolean(batter.dismissal));
         if (batted) {
-          const scores = batterInningsScores.get(batter.id) ?? [];
-          scores.push({ runs: bRuns });
-          batterInningsScores.set(batter.id, scores);
-          if (bRuns === 0 && batter.dismissal && batter.dismissal !== "not out") {
+          if (bRuns === 0 && batter.dismissal && !["not out", "unknown"].includes(batter.dismissal)) {
             playerDucks.set(batter.id, (playerDucks.get(batter.id) ?? 0) + 1);
           }
         }
 
-        const sequence = matchSequenceByPlayer.get(batter.id) ?? [];
-        sequence.push({ opponent, fifty });
-        matchSequenceByPlayer.set(batter.id, sequence);
       });
 
       innings.bowling.forEach((bowler) => {
         const bw = bowler.wickets ?? 0;
         if (bw >= 5) fiveWicketHauls.set(bowler.id, (fiveWicketHauls.get(bowler.id) ?? 0) + 1);
-        const bMatches = bowlerMatchWickets.get(bowler.id) ?? [];
-        bMatches.push({ wickets: bw });
-        bowlerMatchWickets.set(bowler.id, bMatches);
+        bowlerLegalDeliveries.set(bowler.id, (bowlerLegalDeliveries.get(bowler.id) ?? 0) + oversToBalls(bowler.overs ?? 0));
+        bowlerRunsConcededTotal.set(bowler.id, (bowlerRunsConcededTotal.get(bowler.id) ?? 0) + (bowler.runsConceded ?? 0));
       });
 
       const detail = fixture.simulation?.innings?.find((candidate) => candidate.battingTeamId === teamId) ?? fixture.simulation?.innings?.[inningsIndex];
@@ -1179,28 +1384,18 @@ export function reconcileCumulativeMinorRecords(
       const allocation = teamId === (fixture.simulation?.battingFirstTeamId ?? fixture.teamA)
         ? weather?.firstInningsOvers : weather?.secondInningsOvers;
       const powerplayEnd = Math.max(2, Math.round((allocation ?? 20) * 0.3));
-      const wicketBallsByBowler = new Map<string, number[]>();
-      deliveries.forEach((delivery, ballIndex) => {
+      const inningsHatTricks = detail?.bowlingHatTricks ?? countBowlingHatTricks(deliveries);
+      for (const [id, count] of Object.entries(inningsHatTricks)) {
+        hatTricks.set(id, (hatTricks.get(id) ?? 0) + count);
+      }
+      deliveries.forEach((delivery) => {
         if (!delivery.bowlerId) return;
-        if (delivery.isLegal) {
-          bowlerLegalDeliveries.set(delivery.bowlerId, (bowlerLegalDeliveries.get(delivery.bowlerId) ?? 0) + 1);
-          if ((delivery.totalRuns ?? delivery.runsOffBat) === 0) {
-            bowlerDots.set(delivery.bowlerId, (bowlerDots.get(delivery.bowlerId) ?? 0) + 1);
-          }
+        const id = delivery.bowlerId;
+        if (delivery.isLegal && (delivery.totalRuns ?? delivery.runsOffBat) === 0) {
+          bowlerDots.set(id, (bowlerDots.get(id) ?? 0) + 1);
         }
-        bowlerRunsConcededTotal.set(delivery.bowlerId, (bowlerRunsConcededTotal.get(delivery.bowlerId) ?? 0) + (delivery.totalRuns ?? delivery.runsOffBat));
-
-        if (!delivery.wicket?.bowlerCredited) return;
-        if ((delivery.overNumber ?? 99) <= powerplayEnd) powerplayWickets.set(delivery.bowlerId, (powerplayWickets.get(delivery.bowlerId) ?? 0) + 1);
-        const wicketBalls = wicketBallsByBowler.get(delivery.bowlerId) ?? [];
-        wicketBalls.push(ballIndex);
-        wicketBallsByBowler.set(delivery.bowlerId, wicketBalls);
-      });
-      wicketBallsByBowler.forEach((wicketBalls, bowlerId) => {
-        for (let index = 2; index < wicketBalls.length; index += 1) {
-          const slice = deliveries.slice(wicketBalls[index - 2], wicketBalls[index] + 1).filter((delivery) => delivery.isLegal);
-          const credited = slice.filter((delivery) => delivery.wicket?.bowlerCredited && delivery.bowlerId === bowlerId).length;
-          if (credited === 3 && slice.length === 3) hatTricks.set(bowlerId, (hatTricks.get(bowlerId) ?? 0) + 1);
+        if (delivery.wicket?.bowlerCredited && (delivery.overNumber ?? 99) <= powerplayEnd) {
+          powerplayWickets.set(id, (powerplayWickets.get(id) ?? 0) + 1);
         }
       });
     });
@@ -1210,6 +1405,16 @@ export function reconcileCumulativeMinorRecords(
   playerMatchAwards.forEach((awards, playerId) => replace("most-player-match-season", awards, `${awards} awards`, players[playerId]?.name ?? playerId, teamName(seasonStats[playerId]?.teamId ?? players[playerId]?.currentTeamId ?? "")));
   stats.forEach((stat) => {
     if ((stat.powerplayWickets ?? 0) > 0) powerplayWickets.set(stat.id, stat.powerplayWickets ?? 0);
+    if (stat.fours !== undefined) playerFours.set(stat.id, stat.fours);
+    if (stat.sixes !== undefined) playerSixes.set(stat.id, stat.sixes);
+    if (stat.dotBalls !== undefined) bowlerDots.set(stat.id, Math.max(stat.dotBalls, bowlerDots.get(stat.id) ?? 0));
+    if (stat.oversBowled !== undefined && stat.runsConceded !== undefined) {
+      const balls = oversToBalls(stat.oversBowled);
+      if (balls > 0 && balls >= (bowlerLegalDeliveries.get(stat.id) ?? 0)) {
+        bowlerLegalDeliveries.set(stat.id, balls);
+        bowlerRunsConcededTotal.set(stat.id, stat.runsConceded);
+      }
+    }
   });
   powerplayWickets.forEach((wickets, playerId) => replace("most-wickets-powerplay-season", wickets, `${wickets} wickets`, players[playerId]?.name ?? playerId, teamName(seasonStats[playerId]?.teamId ?? "")));
   hatTricks.forEach((count, playerId) => replace("most-hat-tricks", count, `${count} hat-tricks`, players[playerId]?.name ?? playerId, season));
@@ -1254,9 +1459,9 @@ export function reconcileCumulativeMinorRecords(
   bowlerMatchWickets.forEach((matches, bowlerId) => {
     let currentStreak = 0;
     let maxStreak = 0;
-    matches.forEach(({ wickets }) => {
+    matches.forEach(({ wickets, current }) => {
       currentStreak = wickets > 0 ? currentStreak + 1 : 0;
-      maxStreak = Math.max(maxStreak, currentStreak);
+      if (current) maxStreak = Math.max(maxStreak, currentStreak);
     });
     if (maxStreak > 0) {
       replace("consecutive-matches-wicket", maxStreak, `${maxStreak} matches`, players[bowlerId]?.name ?? bowlerId, season);
@@ -1266,9 +1471,9 @@ export function reconcileCumulativeMinorRecords(
   batterInningsScores.forEach((scores, batterId) => {
     let currentStreak = 0;
     let maxStreak = 0;
-    scores.forEach(({ runs }) => {
+    scores.forEach(({ runs, current }) => {
       currentStreak = runs >= 30 ? currentStreak + 1 : 0;
-      maxStreak = Math.max(maxStreak, currentStreak);
+      if (current) maxStreak = Math.max(maxStreak, currentStreak);
     });
     if (maxStreak > 0) {
       replace("consecutive-innings-thirty", maxStreak, `${maxStreak} innings`, players[batterId]?.name ?? batterId, season);
@@ -1280,12 +1485,12 @@ export function reconcileCumulativeMinorRecords(
     let current = 0;
     const byOpponent = new Map<string, number>();
     const bestByOpponent = new Map<string, number>();
-    sequence.forEach(({ opponent, fifty }) => {
+    sequence.forEach(({ opponent, fifty, current: inSeason }) => {
       current = fifty ? current + 1 : 0;
-      overall = Math.max(overall, current);
+      if (inSeason) overall = Math.max(overall, current);
       const opponentRun = fifty ? (byOpponent.get(opponent) ?? 0) + 1 : 0;
       byOpponent.set(opponent, opponentRun);
-      bestByOpponent.set(opponent, Math.max(bestByOpponent.get(opponent) ?? 0, opponentRun));
+      if (inSeason) bestByOpponent.set(opponent, Math.max(bestByOpponent.get(opponent) ?? 0, opponentRun));
     });
     replace("most-consecutive-fifties-ipl", overall, `${overall} matches`, players[playerId]?.name ?? playerId, season);
     bestByOpponent.forEach((count, opponent) => replace("most-consecutive-fifties-warner", count, `${count} matches`, players[playerId]?.name ?? playerId, `Against ${teamName(opponent)}`));
@@ -1295,7 +1500,7 @@ export function reconcileCumulativeMinorRecords(
   teams && Object.keys(teams).forEach((teamId) => {
     let streak = 0;
     let best = 0;
-    [...completed].filter((fixture) => fixture.teamA === teamId || fixture.teamB === teamId).sort((a, b) => (a.date ?? "").localeCompare(b.date ?? "")).forEach((fixture) => {
+    chronological.filter((fixture) => fixture.teamA === teamId || fixture.teamB === teamId).forEach((fixture) => {
       streak = fixture.winner === teamId ? streak + 1 : 0;
       best = Math.max(best, streak);
     });
@@ -1315,8 +1520,9 @@ export function reconcileCumulativeMinorRecords(
         holder: r.holder,
         value: numeric(r.value),
         notes: r.notes ?? "",
+        season: r.season,
       })),
-      ...candidates,
+      ...candidates.map((candidate) => ({ ...candidate, season })),
     ].filter((c) => Number.isFinite(c.value) && c.value > 0);
 
     const bestByPlayer = new Map<string, (typeof allCandidates)[number]>();
@@ -1348,6 +1554,7 @@ export function reconcileCumulativeMinorRecords(
           value: valStr,
           holder: leader.holder,
           notes: leader.notes,
+          season: leader.season,
           source: "Career simulation",
           verified: true,
         };
@@ -1362,7 +1569,14 @@ export function reconcileCumulativeMinorRecords(
   updateCareerTop5("career-centuries-", Object.values(players).filter((p) => (p.iplStats?.hundreds ?? 0) > 0).map((p) => ({ holder: p.name, value: p.iplStats!.hundreds!, notes: `${p.iplStats?.innings ?? p.iplStats?.matches ?? 0} innings` })), "centuries");
   updateCareerTop5("career-fifties-", Object.values(players).filter((p) => (p.iplStats?.fifties ?? 0) > 0 || (p.iplStats?.hundreds ?? 0) > 0).map((p) => ({ holder: p.name, value: (p.iplStats?.fifties ?? 0) + (p.iplStats?.hundreds ?? 0), notes: `${p.iplStats?.fifties ?? 0} fifties + ${p.iplStats?.hundreds ?? 0} centuries` })), "scores");
   updateCareerTop5("career-stumpings-", Object.values(players).filter((p) => p.isWicketkeeper && (p.iplStats?.stumpings ?? 0) > 0).map((p) => ({ holder: p.name, value: p.iplStats!.stumpings!, notes: `${p.iplStats?.matches ?? 0} matches` })), "stumpings");
-  updateCareerTop5("career-potm-", Array.from(playerMatchAwards.entries()).map(([pid, count]) => ({ holder: players[pid]?.name ?? pid, value: count, notes: `${count} Player of the Match awards` })), "awards");
+  const careerAwards = new Map(Object.entries(priorMatchAwards));
+  playerMatchAwards.forEach((count, id) => careerAwards.set(id, (careerAwards.get(id) ?? 0) + count));
+  updateCareerTop5("career-potm-", Array.from(careerAwards.entries()).map(([pid, count]) => {
+    const holder = players[pid]?.name ?? pid;
+    const baseline = MINOR_RECORDS.find((record) => record.id.startsWith("career-potm-") && sameRecordHolder(record.holder, holder));
+    const value = (baseline ? numeric(baseline.value) : 0) + count;
+    return { holder, value, notes: `${value} Player of the Match awards` };
+  }), "awards");
 
   const wicketThresholds = next.filter((record) => /^fastest-\d+-wickets$/.test(record.id)).map((record) => Number.parseInt(record.id.split("-")[1], 10));
   wicketThresholds.forEach((threshold) => {
@@ -1370,7 +1584,7 @@ export function reconcileCumulativeMinorRecords(
       if ((stat.wickets ?? 0) < threshold) return;
       let wickets = 0;
       let matches = 0;
-      for (const fixture of [...completed].sort((a, b) => (a.date ?? "").localeCompare(b.date ?? ""))) {
+      for (const fixture of chronological) {
         const bowling = fixture.teamA === stat.teamId ? fixture.scorecard!.inningsB.bowling : fixture.teamB === stat.teamId ? fixture.scorecard!.inningsA.bowling : [];
         const entry = bowling.find((bowler) => bowler.id === stat.id);
         const lineup = fixture.simulation?.lineups?.[stat.teamId];

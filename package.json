@@ -53,6 +53,7 @@
     "desktop:dist": "node desktop/package.mjs"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.21",
     "@react-three/fiber": "^8.17.10",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.110.0",

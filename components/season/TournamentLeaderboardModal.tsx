@@ -7,13 +7,16 @@ import { getTeamColorStyle } from "@/lib/theme/teamColors";
 import type { Team } from "@/lib/types";
 import type { TournamentPlayerStat } from "./TournamentStatsDashboard";
 
+type LeaderboardTeam = Pick<Team, "id" | "name" | "shortName"> & Partial<Pick<Team, "primaryColor">>;
+
 interface TournamentLeaderboardModalProps {
   isOpen: boolean;
   type: "orange" | "purple";
   season: number;
   players: TournamentPlayerStat[];
-  teams: Record<string, Team>;
+  teams: Record<string, LeaderboardTeam>;
   onClose: () => void;
+  embedded?: boolean;
   onOpenPlayer: (playerId: string) => void;
   renderMinipreviewIcon?: (id: string) => React.ReactNode;
 }
@@ -22,7 +25,7 @@ function getLegalBalls(overs: number): number {
   return Math.floor(overs) * 6 + Math.round((overs - Math.floor(overs)) * 10);
 }
 
-function teamShortName(teams: Record<string, Team>, teamId: string) {
+function teamShortName(teams: Record<string, LeaderboardTeam>, teamId: string) {
   return teams[teamId]?.shortName ?? teamId;
 }
 
@@ -142,6 +145,7 @@ export default function TournamentLeaderboardModal({
   onClose,
   onOpenPlayer,
   renderMinipreviewIcon,
+  embedded = false,
 }: TournamentLeaderboardModalProps) {
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -151,7 +155,7 @@ export default function TournamentLeaderboardModal({
   const [sortAsc, setSortAsc] = useState<boolean>(false);
 
   const themeColor = isOrange ? "#f97316" : "#9333ea";
-  const title = isOrange ? "Orange Cap Leaderboard" : "Purple Cap Leaderboard";
+  const title = embedded ? (isOrange ? "Batting" : "Bowling") : (isOrange ? "Orange Cap Leaderboard" : "Purple Cap Leaderboard");
   const subtitle = isOrange
     ? `Season ${season} · Top Run Scorers`
     : `Season ${season} · Top Wicket Takers`;
@@ -167,6 +171,7 @@ export default function TournamentLeaderboardModal({
       setSearchQuery("");
       return;
     }
+    if (embedded) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onClose();
@@ -174,7 +179,7 @@ export default function TournamentLeaderboardModal({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [embedded, isOpen, onClose]);
 
   const handleSort = (key: string) => {
     if (sortKey === key) {
@@ -300,15 +305,13 @@ export default function TournamentLeaderboardModal({
   // The true tournament leader is always players[0]
   const leader = players[0];
 
-  return (
-    <div
-      className="fixed inset-0 z-[115] flex items-center justify-center overflow-hidden bg-black/75 p-2 sm:p-5 backdrop-blur-sm animate-in fade-in duration-200"
-      onMouseDown={onClose}
+  const panel = (
+    <section
+      className={embedded
+        ? "flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border-2 border-border bg-surface text-text-primary"
+        : "flex h-[92vh] max-h-[92vh] w-[calc(100%-0.5rem)] max-w-5xl flex-col overflow-hidden rounded-xl border-2 border-border bg-surface text-text-primary shadow-2xl animate-in zoom-in-95 duration-200 sm:h-auto sm:w-full"}
+      onMouseDown={(event) => event.stopPropagation()}
     >
-      <div
-        className="flex h-[92vh] sm:h-auto max-h-[92vh] w-[calc(100%-0.5rem)] sm:w-full max-w-5xl flex-col overflow-hidden rounded-xl border-2 border-border bg-surface text-text-primary shadow-2xl animate-in zoom-in-95 duration-200"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
         {/* Modal Header */}
         <div className="relative flex shrink-0 flex-col gap-2.5 border-b-2 border-border bg-surface px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
           <div className="flex items-center gap-2.5 sm:gap-3">
@@ -328,7 +331,7 @@ export default function TournamentLeaderboardModal({
                   className="rounded px-1.5 py-0.5 font-space-mono text-[8px] sm:text-[9px] font-bold uppercase tracking-widest text-white"
                   style={{ backgroundColor: themeColor }}
                 >
-                  {isOrange ? "Orange Cap" : "Purple Cap"}
+                  {embedded ? (isOrange ? "Runs" : "Wickets") : (isOrange ? "Orange Cap" : "Purple Cap")}
                 </span>
                 <span className="font-space-mono text-[8px] sm:text-[9px] font-bold uppercase text-text-secondary">
                   {players.length} Players
@@ -369,8 +372,7 @@ export default function TournamentLeaderboardModal({
               )}
             </div>
 
-            {/* Close Button */}
-            <button
+            {!embedded && <button
               type="button"
               onClick={onClose}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-text-secondary transition-colors hover:border-text-secondary hover:text-text-primary"
@@ -378,7 +380,7 @@ export default function TournamentLeaderboardModal({
               aria-label="Close modal"
             >
               <X size={16} />
-            </button>
+            </button>}
           </div>
         </div>
 
@@ -473,7 +475,7 @@ export default function TournamentLeaderboardModal({
                         4s / 6s
                       </span>
                       <span className="text-[11px] sm:text-xs font-bold text-text-primary">
-                        {leader.fours ?? 0} / {leader.sixes ?? 0}
+                        {leader.fours ?? (embedded ? "—" : 0)} / {leader.sixes ?? (embedded ? "—" : 0)}
                       </span>
                     </div>
                   </>
@@ -539,7 +541,7 @@ export default function TournamentLeaderboardModal({
               )}
             </div>
           ) : (
-            <table className="w-full text-left font-barlow divide-y divide-border">
+            <table className={`w-full divide-y divide-border text-left font-barlow ${embedded ? "min-w-[35rem] [&_th]:px-1 [&_td]:px-1" : ""}`}>
               <thead className="sticky top-0 z-10 border-b border-border bg-surface/95 backdrop-blur font-space-mono text-[9px] uppercase tracking-wider text-text-secondary">
                 <tr>
                   <SortHeader
@@ -829,7 +831,7 @@ export default function TournamentLeaderboardModal({
                           <div className="min-w-0">
                             <span className="flex min-w-0 items-center gap-1 font-bold text-text-primary hover:text-accent">
                               {renderMinipreviewIcon?.(player.id)}
-                              <span className="truncate">{player.name}</span>
+                              <span className={embedded ? "max-w-32 truncate" : "truncate"} title={player.name}>{player.name}</span>
                             </span>
                           </div>
                         </div>
@@ -878,11 +880,11 @@ export default function TournamentLeaderboardModal({
                           </td>
                           {/* 4s */}
                           <td className={`px-3 py-2 text-right ${sortKey === "fours" ? "font-bold text-text-primary" : "text-text-secondary"}`}>
-                            {player.fours ?? 0}
+                            {player.fours ?? (embedded ? "—" : 0)}
                           </td>
                           {/* 6s */}
                           <td className={`px-3 py-2 text-right ${sortKey === "sixes" ? "font-bold text-text-primary" : "text-text-secondary"}`}>
-                            {player.sixes ?? 0}
+                            {player.sixes ?? (embedded ? "—" : 0)}
                           </td>
                         </>
                       ) : (
@@ -924,7 +926,7 @@ export default function TournamentLeaderboardModal({
                           </td>
                           {/* Maidens */}
                           <td className={`px-3 py-2 text-right ${sortKey === "maidens" ? "font-bold text-text-primary" : "text-text-secondary"}`}>
-                            {player.maidens ?? 0}
+                            {player.maidens ?? (embedded ? "—" : 0)}
                           </td>
                         </>
                       )}
@@ -939,11 +941,11 @@ export default function TournamentLeaderboardModal({
         {/* Modal Footer */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-4 py-2 sm:px-5 sm:py-3 text-[9px] font-space-mono text-text-secondary">
           <div className="flex items-center gap-3">
-            <span>
+            {!embedded && <span>
               {isOrange
                 ? "Official tie-breaker: Highest strike rate, followed by fewer balls faced."
                 : "Official tie-breaker: Lowest economy rate, followed by fewer runs conceded."}
-            </span>
+            </span>}
             {isNonDefaultSort && (
               <button
                 type="button"
@@ -962,16 +964,24 @@ export default function TournamentLeaderboardModal({
             <span>
               Showing {sortedAndFilteredPlayers.length} of {players.length} players
             </span>
-            <button
+            {!embedded && <button
               type="button"
               onClick={onClose}
               className="rounded border border-border px-2.5 py-1 text-[10px] font-bold uppercase transition-colors hover:border-text-secondary hover:text-text-primary"
             >
               Close
-            </button>
+            </button>}
           </div>
         </div>
-      </div>
+    </section>
+  );
+
+  return embedded ? panel : (
+    <div
+      className="fixed inset-0 z-[115] flex items-center justify-center overflow-hidden bg-black/75 p-2 backdrop-blur-sm animate-in fade-in duration-200 sm:p-5"
+      onMouseDown={onClose}
+    >
+      {panel}
     </div>
   );
 }

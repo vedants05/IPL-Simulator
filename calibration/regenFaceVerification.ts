@@ -1,5 +1,28 @@
 import assert from "node:assert/strict";
 import { OVERSEAS_FACE_GROUPS, DEFAULT_FACE, FACE_FEATURES, FACE_OPTIONS, RETIRED_SPORTS_HEADBAND, defaultFacePools, isFaceRecipe, randomFace, facialHairColour, selectableFaceOptionIndices, SKIN_COLOURS } from "../lib/logic/regenFace";
+import { copyFaceRecipe, playerFaceRecipe } from "../lib/logic/regenFace";
+import { matchPhotoFace } from "../lib/logic/facePhotoImport";
+import { FACE_PHOTO_REFERENCES } from "../lib/logic/facePhotoReferences";
+import { PHOTO_FIT_FEATURES, type PhotoMeasurements } from "../lib/logic/facePhotoMeasurements";
+
+for (const feature of PHOTO_FIT_FEATURES) {
+  assert.deepEqual(Object.keys(FACE_PHOTO_REFERENCES[feature]).map(Number), selectableFaceOptionIndices(feature));
+}
+const matchedFeatures = { head: 32, eyes: 9, nose: 2, mouth: 5, brows: 7 };
+const photoMeasurements: PhotoMeasurements = {
+  head: FACE_PHOTO_REFERENCES.head[matchedFeatures.head], eyes: FACE_PHOTO_REFERENCES.eyes[matchedFeatures.eyes],
+  nose: FACE_PHOTO_REFERENCES.nose[matchedFeatures.nose], mouth: FACE_PHOTO_REFERENCES.mouth[matchedFeatures.mouth],
+  brows: FACE_PHOTO_REFERENCES.brows[matchedFeatures.brows],
+};
+const photoRecipe = matchPhotoFace(photoMeasurements, { ...DEFAULT_FACE, hair: 4, variation: 1000 }, [183, 128, 86]);
+assert.ok(isFaceRecipe(photoRecipe));
+for (const feature of PHOTO_FIT_FEATURES) assert.equal(photoRecipe[feature], matchedFeatures[feature]);
+assert.equal(photoRecipe.hair, 4);
+assert.equal(photoRecipe.variation, undefined);
+const untrustedRecipe = { ...photoRecipe, originalPhoto: "extra data" };
+assert.deepEqual(copyFaceRecipe(untrustedRecipe), photoRecipe);
+assert.deepEqual(playerFaceRecipe(JSON.parse(JSON.stringify({ faceRecipe: photoRecipe }))), photoRecipe);
+assert.equal(playerFaceRecipe({ faceRecipe: null, careerState: { faceRecipe: photoRecipe } }), undefined);
 
 const pools = defaultFacePools();
 pools.head = [2, 6]; pools.skin = [1, 8]; pools.hair = [3];
@@ -109,6 +132,24 @@ const indiaDepths = sampleCountryDepths("India");
 assert.ok(irelandDepths[250] + 20 < indiaDepths[250], "Ireland and India should have distinct centres");
 assert.ok(irelandDepths[450] > indiaDepths[50], "Their default ranges should still overlap");
 assert.ok(sampleCountryDepths("South Africa")[50] < sampleCountryDepths("West Indies")[50]);
+
+function sampleEyeDesigns(origin: string) {
+  let seed = 275;
+  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  return Array.from({ length: 1_500 }, () => randomFace(allStyles, DEFAULT_FACE, random, 24, origin).eyes);
+}
+
+const indiaEyes = sampleEyeDesigns("India");
+const assamEyes = sampleEyeDesigns("India: Assam");
+const odishaEyes = sampleEyeDesigns("India: Odisha");
+const irelandEyes = sampleEyeDesigns("Ireland");
+const countDesigns = (draws: number[], preferred: number[]) => draws.filter(eye => preferred.includes(eye)).length;
+assert.equal(new Set(assamEyes).size, FACE_OPTIONS.eyes.length);
+assert.equal(new Set(irelandEyes).size, FACE_OPTIONS.eyes.length);
+assert.ok(countDesigns(assamEyes, [8, 9, 10]) > countDesigns(indiaEyes, [8, 9, 10]));
+assert.ok(countDesigns(odishaEyes, [8, 10, 11]) > countDesigns(indiaEyes, [8, 10, 11]));
+assert.ok(countDesigns(irelandEyes, [1, 2, 11, 12, 13]) > countDesigns(indiaEyes, [1, 2, 11, 12, 13]));
+assert.equal(randomFace({ ...allStyles, eyes: [13] }, DEFAULT_FACE, () => .25, 24, "India: Assam").eyes, 13);
 
 for (const country of ["England", "Australia", "New Zealand", "South Africa", "West Indies",
   "Zimbabwe", "Ireland", "Sri Lanka", "Bangladesh", "Afghanistan", "Pakistan"]) {

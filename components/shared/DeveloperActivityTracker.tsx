@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useGameStore } from "@/lib/store/gameStore";
 import { describeStaffEmployment, groupInternationalRetirements, groupIplRetirements, groupRelationshipCreations, internationalRetirementActivities, mergeDeveloperActivity, recordedCareerActivities, staffReviewActivities, type DeveloperActivity, type DeveloperActivityCategory } from "@/lib/logic/developerActivity";
-import { formatLongDisplayDate } from "@/lib/logic/displayDate";
+import { formatLongDisplayDate, formatDateKeysInText } from "@/lib/logic/displayDate";
 
 const labels: Record<DeveloperActivityCategory, string> = { auction: "Auction & retentions", captaincy: "Captaincy", international: "International", staff: "Staff", trade: "Trades", development: "Player development", injuries: "Injuries", relationships: "Relationships", player: "Retirements", availability: "Availability" };
 
@@ -66,7 +66,7 @@ export default function DeveloperActivityTracker() {
     <div className="flex shrink-0 flex-wrap gap-1.5" aria-label="Activity sections">{([ ["all", "All"], ...Object.entries(labels) ] as Array<[DeveloperActivityCategory | "all", string]>).map(([key, label]) => <button key={key} type="button" aria-pressed={category === key} onClick={() => setCategory(key)} className={`rounded border px-2 py-1 font-space-mono text-[10px] font-bold ${category === key ? "border-accent bg-accent text-white" : "border-border bg-bg text-text-primary hover:border-accent"}`}>{label}</button>)}</div>
     <p className="shrink-0 text-xs text-text-secondary">Recorded outcomes and available reasons are shown. Some older activity predates the tracker.</p>
     <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1" aria-label="Activity history">
-      {results.length ? results.map(event => <article key={event.id} className="rounded border border-border bg-bg p-3"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-space-mono text-[10px] font-bold uppercase text-accent">{labels[event.category]}</span><time className="font-space-mono text-[10px] text-text-secondary" dateTime={event.date}>{event.dateLabel ?? (event.date ? formatLongDisplayDate(new Date(`${event.date.slice(0, 10)}T00:00:00`)) : `${event.season} season`)}</time></div><h3 className="mt-1 text-sm font-bold text-text-primary">{event.title}</h3><p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-text-secondary">{event.detail}</p></article>) : <p className="rounded border border-dashed border-border p-4 text-sm text-text-secondary">No matching activity recorded.</p>}
+      {results.length ? results.map(event => <article key={event.id} className="rounded border border-border bg-bg p-3"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-space-mono text-[10px] font-bold uppercase text-accent">{labels[event.category]}</span><time className="font-space-mono text-[10px] text-text-secondary" dateTime={event.date}>{event.dateLabel ?? (event.date ? formatLongDisplayDate(new Date(`${event.date.slice(0, 10)}T00:00:00`)) : `${event.season} season`)}</time></div><h3 className="mt-1 text-sm font-bold text-text-primary">{formatDateKeysInText(event.title)}</h3><p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-text-secondary">{formatDateKeysInText(event.detail)}</p></article>) : <p className="rounded border border-dashed border-border p-4 text-sm text-text-secondary">No matching activity recorded.</p>}
     </div>
   </div>;
 }

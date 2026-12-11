@@ -1,4 +1,24 @@
 import type { IPLHistoryEntry, Player, TradeRecord } from "@/lib/types";
+import type { InjuryReplacementRecord } from "./injuryReplacements";
+
+export function getInjuryReplacementHistoryNote(
+  entry: IPLHistoryEntry,
+  replacementPlayerId: string,
+  records: readonly InjuryReplacementRecord[],
+  players: Record<string, Player>,
+  retiredPlayers: Record<string, { name: string }>,
+): string | undefined {
+  if (!entry.isInjuryReplacement) return undefined;
+  const record = records.find(item =>
+    item.replacementPlayerId === replacementPlayerId
+    && item.season === Number(entry.season)
+    && item.teamId === entry.teamId
+    && (!entry.replacementInjuryId || item.injuryId === entry.replacementInjuryId));
+  const injuredId = entry.replacedPlayerId ?? record?.injuredPlayerId;
+  const name = (injuredId ? players[injuredId]?.name ?? retiredPlayers[injuredId]?.name : undefined)
+    ?? record?.injuredPlayerName;
+  return name ? `He was picked as an injury replacement for ${name}.` : "He was picked as an injury replacement.";
+}
 
 interface SaleWithBids {
   teamId: string;
@@ -63,6 +83,32 @@ export function getPlayerSeasonHistory(
   season: string,
 ): IPLHistoryEntry | undefined {
   return mergePlayerIplHistory([], history).find((entry) => entry.season === season);
+}
+
+export function buildPlayerTeamHistoryTimeline(
+  history: readonly IPLHistoryEntry[],
+  playerId: string,
+  tradeRecords: readonly TradeRecord[],
+) {
+  const seasons = history.filter(entry => entry.teamId && entry.teamId !== "UNSOLD").map(entry => ({
+    kind: "season" as const,
+    date: `${entry.season}-01-01`,
+    entry,
+  }));
+  const trades = tradeRecords.flatMap(trade => {
+    const outgoing = trade.outgoingPlayerIds.includes(playerId);
+    if (!outgoing && !trade.incomingPlayerIds.includes(playerId)) return [];
+    return [{
+      kind: "trade" as const,
+      date: trade.date,
+      id: trade.id,
+      fromTeamId: outgoing ? trade.fromTeamId : trade.toTeamId,
+      toTeamId: outgoing ? trade.toTeamId : trade.fromTeamId,
+      exchangeIds: outgoing ? trade.incomingPlayerIds : trade.outgoingPlayerIds,
+    }];
+  });
+  // A trade's calendar date places it between the IPL seasons it separates.
+  return [...seasons, ...trades].sort((a, b) => b.date.localeCompare(a.date));
 }
 
 /** Rebuild the three Team History figures from archived IPL match rows. */

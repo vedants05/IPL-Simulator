@@ -71,6 +71,12 @@ export const isBattingOption = (player: Player) => (
   || player.role === "All-Rounder"
 );
 
+/** A bowling all-rounder needs a usable batting skill to count towards depth. */
+export const countsForBattingDepth = (player: Player) =>
+  isGenuineBatter(player) || (player.role === "All-Rounder" && player.currentBatting >= 70);
+
+export const battingDepthTarget = (mode: AiLineupMode) => mode === "battingFirst" ? 8 : 7;
+
 export function selectBattingFirstImpactBowler(
   candidates: readonly Player[],
 ): Player | null {
@@ -103,7 +109,6 @@ export function selectBattingFirstOutgoingBatter(
 
   const isRestricted = (player: Player) => (
     protectedIds.has(player.id)
-    || startingXI.slice(0, 2).some(opener => opener.id === player.id)
     || player.id === primaryKeeper?.id
     || (player.reputation ?? 0) >= 10
     || requiredBowlerIds.has(player.id)
@@ -171,13 +176,7 @@ function sanitizeImpactPlayerOverseasLimit(
       || (right.reputation ?? 0) - (left.reputation ?? 0)
     ));
 
-  if (legalBench.length > 0) return legalBench[0];
-
-  const anyLegalBench = squad
-    .filter((p) => !startingIds.has(p.id) && isImpactPlayerWithinOverseasLimit(startingXI, p))
-    .sort((left, right) => currentAbility(right) - currentAbility(left));
-
-  return anyLegalBench[0] ?? null;
+  return legalBench[0] ?? null;
 }
 
 export function applyBowlingFirstImpactFinisherRule(
@@ -409,6 +408,15 @@ function preferredPosition(player: Player, position: number): boolean {
   return false;
 }
 
+function isLowerOrderAllRounder(player: Player): boolean {
+  return player.role === "All-Rounder"
+    && !isRecognisedOpener(player)
+    && !player.isCoreBatter
+    && !player.hasBattedAt3
+    && !player.hasBattedAt4
+    && !player.hasBattedAt5;
+}
+
 function battingPositionScore(
   player: Player,
   position: number,
@@ -431,15 +439,19 @@ function battingPositionScore(
   const exact = preferredPosition(player, position);
   const adjacent = (position > 3 && preferredPosition(player, position - 1))
     || (position < 7 && preferredPosition(player, position + 1));
-  const battingRole = isBattingOption(player);
+  if (!countsForBattingDepth(player)) return batting - 35_000;
   const roleFit = exact ? 3_000
     : adjacent ? 1_250
-      : player.isCoreBatter && position <= 5 ? 750
-        : player.isFinisher && position >= 6 ? 1_600
-          : player.role === "All-Rounder" && position >= 6 ? 850
-            : battingRole ? 100 : -1_800;
-  const finisherPenalty = player.isFinisher ? position <= 4 ? 2_500 : position === 5 ? 900 : 0 : 0;
-  return batting * (8 - position) * 30 + roleFit - finisherPenalty;
+      : player.isFinisher && position >= 6 ? 1_600
+        : player.role === "All-Rounder" && position >= 6 ? 850 : 100;
+  const coreBonus = player.isCoreBatter && position <= 5 ? 1_100 : 0;
+  // In close calls, give No. 3 to the top-order specialist and leave the
+  // more flexible batter available for a later position they also know.
+  const topOrderSpecialistBonus = position === 3 && exact && player.isCoreBatter
+    && !player.hasBattedAt6 && !player.hasBattedAt7 && !player.isFinisher ? 240 : 0;
+  const finisherPenalty = player.isFinisher && !player.isCoreBatter ? position <= 4 ? 2_500 : position === 5 ? 900 : 0 : 0;
+  const lowerOrderPenalty = isLowerOrderAllRounder(player) && !exact ? 900 : 0;
+  return batting * (8 - position) * 30 + roleFit + coreBonus + topOrderSpecialistBonus - finisherPenalty - lowerOrderPenalty;
 }
 
 /** Final canonical batting-order pass shared by AI teams and Auto-build.
@@ -524,10 +536,13 @@ function optimiseBattingOrder(
   if (!assignment) return xi;
   const topSeven = assignment.indices.map((index) => xi[index]);
   const topSevenIds = new Set(topSeven.map((player) => player.id));
+  const lowerOrderScore = (player: Player) =>
+    player.currentBatting + (player.role === "All-Rounder" ? 6 : 0);
   const lowerOrder = xi
     .filter((player) => !topSevenIds.has(player.id))
     .sort((left, right) => (
-      (right.currentBatting ?? 0) - (left.currentBatting ?? 0)
+      Number(countsForBattingDepth(right)) - Number(countsForBattingDepth(left))
+      || lowerOrderScore(right) - lowerOrderScore(left)
       || (right.currentBowling ?? 0) - (left.currentBowling ?? 0)
     ));
   return [...topSeven, ...lowerOrder];
@@ -701,77 +716,6 @@ export function orderStartingXI(
     }
   }
 
-  // If at the end of everything there is a batter at position 8 or below (index >= 7),
-  // remove them from the XI and swap them with the best available All-Rounder from the bench,
-  // or if no All-Rounders, the best available Bowler, or if none, the candidate with highest potential ability.
-  let replacedCount = 0;
-  const replacedBatterIds = new Set<string>();
-  for (let idx = 7; idx < result.length; idx++) {
-    const p = result[idx];
-    if (!p || replacedBatterIds.has(p.id)) continue;
-    const isBatterAt8OrBelow = (player: Player) => (
-      !isKeeper(player) &&
-      (
-        player.role === "Batsman"
-        || (!isAiBowlingOption(player) && player.role !== "All-Rounder")
-      )
-    );
-
-    if (isBatterAt8OrBelow(p) && (p.reputation ?? 0) < 10 && !protectedPlayerIds.has(p.id)) {
-      replacedBatterIds.add(p.id);
-
-      const currentXIIds = new Set(result.map((starter) => starter.id));
-      const pool = fullSquad || selected;
-      let benchCandidates = pool.filter((candidate) => !currentXIIds.has(candidate.id));
-
-      const lowerAllRounders = result.slice(7).filter((candidate) => candidate.role === "All-Rounder" && candidate.id !== p.id);
-      benchCandidates = [...benchCandidates, ...lowerAllRounders];
-
-      if (benchCandidates.length === 0) {
-        benchCandidates = result.slice(7).filter((candidate) => candidate.id !== p.id);
-      }
-
-      const validCandidates = benchCandidates;
-
-      const allRounders = validCandidates.filter((candidate) => candidate.role === "All-Rounder");
-      const bowlers = validCandidates.filter((candidate) => isAiBowlingOption(candidate) || candidate.role === "Pace Bowler" || candidate.role === "Spin Bowler");
-
-      let replacement: Player | undefined;
-      const potentialAbility = (player: Player) => Math.max(
-        player.potentialBatting ?? player.currentBatting ?? 0,
-        player.potentialBowling ?? player.currentBowling ?? 0,
-      );
-
-      if (allRounders.length > 0) {
-        replacement = [...allRounders].sort((left, right) => (
-          currentAbility(right) - currentAbility(left)
-          || potentialAbility(right) - potentialAbility(left)
-        ))[0];
-      } else if (bowlers.length > 0) {
-        replacement = [...bowlers].sort((left, right) => (
-          potentialAbility(right) - potentialAbility(left)
-          || currentAbility(right) - currentAbility(left)
-        ))[0];
-      } else if (validCandidates.length > 0) {
-        replacement = [...validCandidates].sort((left, right) => (
-          potentialAbility(right) - potentialAbility(left)
-          || currentAbility(right) - currentAbility(left)
-        ))[0];
-      }
-
-      if (replacement) {
-        const existingIdx = result.findIndex((starter) => starter.id === replacement!.id);
-        if (existingIdx >= 2) {
-          result[idx] = replacement;
-          result[existingIdx] = p;
-        } else if (existingIdx === -1) {
-          result[idx] = replacement;
-        }
-        replacedCount++;
-      }
-    }
-  }
-
   // Post-check: Ensure genuine specialist openers aren't pushed to #3/#4 while non-openers sit at #1/#2
   const isSpecialistOpener = (p: Player | undefined) => Boolean(p && (p.isOpener || p.onlyOpensOrBenched || openerIds.has(p.id)));
   for (let topIdx = 0; topIdx <= 1; topIdx++) {
@@ -900,11 +844,13 @@ function selectionScore(player: Player, mode: AiLineupMode): number {
   const keeperBonus = player.role === "WK-Batsman" || player.isWicketkeeper
     ? 400 + effectiveWicketkeepingRating(player) * 8
     : 0;
-  return abilityScore + planFit + indianAllRounderBonus + keeperBonus;
+  // Give a close selection call to a player who can bat deep and bowl.
+  const lowerOrderBonus = isLowerOrderAllRounder(player) && countsForBattingDepth(player) && isAiBowlingOption(player) ? 1_500 : 0;
+  return abilityScore + planFit + indianAllRounderBonus + keeperBonus + lowerOrderBonus;
 }
 
 function lineupScore(selected: readonly Player[], mode: AiLineupMode): number {
-  const battingOptions = selected.filter(isBattingOption).length;
+  const battingOptions = selected.filter(countsForBattingDepth).length;
   const bowlingOptions = selected.filter(isAiBowlingOption).length;
   const hasPace = selected.some((player) => (
     isAiBowlingOption(player)
@@ -971,7 +917,7 @@ function selectionStateKey(selected: readonly Player[]): string {
     selected.length,
     selected.filter(isOverseas).length,
     Number(selected.some(isKeeper)),
-    Math.min(7, selected.filter(isBattingOption).length),
+    Math.min(9, selected.filter(countsForBattingDepth).length),
     Math.min(6, selected.filter(isAiBowlingOption).length),
     Math.min(MIN_GENUINE_BATTERS, selected.filter(isGenuineBatter).length),
     Math.min(MAX_SPECIALIST_BOWLERS + 1, selected.filter(isSpecialistBowler).length),
@@ -1034,31 +980,36 @@ function selectStartingPlayers(
   }
 
   const optional = eligible.filter((player) => !mandatoryIds.has(player.id));
-  let bestPreferred: { players: Player[]; score: number } | null = null;
-  let bestFallback: { players: Player[]; score: number } | null = null;
+  let bestPlayers: Player[] | undefined;
+  let bestScore = -Infinity;
+  const bowlers = squad.filter(isAiBowlingOption).sort((a, b) => b.currentBowling - a.currentBowling);
 
+  const target = battingDepthTarget(mode);
   const hasRequiredBowlingImpact = (selected: readonly Player[]) => {
     if (mode !== "battingFirst" || selected.filter(isAiBowlingOption).length >= 5) return true;
     const outgoing = selectBattingFirstOutgoingBatter(selected, leadershipIds);
     const selectedIds = new Set(selected.map(player => player.id));
-    return Boolean(outgoing && squad.some(player => !selectedIds.has(player.id) && isAiBowlingOption(player) && isImpactPlayerWithinOverseasLimit(selected, player)));
+    return Boolean(outgoing && !isAiBowlingOption(outgoing) && squad.some(player => !selectedIds.has(player.id) && isAiBowlingOption(player) && isImpactPlayerWithinOverseasLimit(selected, player)));
   };
   const consider = (selected: readonly Player[]) => {
     if (!hasBaseBalance(selected, mode)) return;
     if (!hasRequiredBowlingImpact(selected)) return;
-    const battingOptions = selected.filter(isBattingOption).length;
-    const score = lineupScore(selected, mode);
-    const candidate = { players: [...selected], score };
-
-    if (!bestFallback || score > bestFallback.score) {
-      bestFallback = candidate;
+    const battingOptions = selected.filter(countsForBattingDepth).length;
+    // Rank playable depth before individual ability. Once the target is met,
+    // a ninth batter is valuable, but should not cost a frontline bowler.
+    const depthTier = Math.min(battingOptions, target);
+    const attack = selected.filter(isAiBowlingOption);
+    if (mode === "battingFirst" && worldRules().impactPlayerEnabled) {
+      const cover = bowlers.find(p => !selected.includes(p) && isImpactPlayerWithinOverseasLimit(selected, p));
+      if (cover && selectBattingFirstOutgoingBatter(selected, leadershipIds)) attack.push(cover);
     }
-
-    const meetsPreferredPlan = mode === "battingFirst"
-      ? battingOptions >= 7
-      : battingOptions >= 6;
-    if (meetsPreferredPlan && (!bestPreferred || score > bestPreferred.score)) {
-      bestPreferred = candidate;
+    const bowlingQuality = attack.sort((a, b) => b.currentBowling - a.currentBowling)
+      .slice(0, 5).reduce((sum, p) => sum + p.currentBowling, 0);
+    const score = depthTier * 1_000_000 + lineupScore(selected, mode)
+      + bowlingQuality * 800 + (battingOptions > target ? 1_500 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      bestPlayers = [...selected];
     }
   };
 
@@ -1098,9 +1049,7 @@ function selectStartingPlayers(
     }
   });
 
-  const preferredResult = bestPreferred as { players: Player[]; score: number } | null;
-  const fallbackResult = bestFallback as { players: Player[]; score: number } | null;
-  const selected = preferredResult?.players ?? fallbackResult?.players;
+  const selected = bestPlayers as Player[] | undefined;
   if (selected) {
     const ordered = orderStartingXI(selected, openingPair, mode, squad, leadershipIds);
     if (hasBaseBalance(ordered, mode) && hasRequiredBowlingImpact(ordered) && Array.from(leadershipIds).every(id => ordered.some(p => p.id === id))) return ordered;
@@ -1129,25 +1078,12 @@ function selectImpactPlayer(
   battingFirstOutgoingProtectedIds: ReadonlySet<string> = protectedIds,
 ) {
   const startingIds = new Set(startingXI.map((player) => player.id));
-  let bench = squad.filter((player) => (
+  const legalBench = squad.filter(player =>
     !startingIds.has(player.id)
-    && (mode === "battingFirst"
-      ? isAiBowlingOption(player)
-      : isBattingOption(player))
-  ));
-
-  let legalBench = bench.filter((player) => (
-    isImpactPlayerWithinOverseasLimit(startingXI, player)
-  ));
-
-  if (legalBench.length === 0) {
-    const allLegalBench = squad.filter((player) => (
-      !startingIds.has(player.id)
-      && isImpactPlayerWithinOverseasLimit(startingXI, player)
-    ));
-    if (allLegalBench.length === 0) return { impactPlayer: null, outgoingPlayer: null };
-    legalBench = allLegalBench;
-  }
+    && isImpactPlayerWithinOverseasLimit(startingXI, player)
+    && (mode === "battingFirst" ? isAiBowlingOption(player) : isBattingOption(player))
+  );
+  if (!legalBench.length) return { impactPlayer: null, outgoingPlayer: null };
 
   const openingPair = getOpeningPair(squad);
 
@@ -1353,7 +1289,6 @@ export function validateLineupPlan(plan: AiLineupPlan, squad: readonly Player[],
     const outgoing = squad.find((p) => p.id === plan.likelyOutgoingPlayerId);
     if (outgoing && outgoing.reputation === 10) return false;
     if (outgoing && isKeeper(outgoing) && starters.filter(isKeeper).length <= 1) return false;
-    if (outgoing && mode === "battingFirst" && plan.startingXI.slice(0, 2).includes(outgoing.id)) return false;
     if (impactPlayer && mode === "bowlingFirst" && (plan.impactBattingPosition == null || !canPlayerBatAtPosition(impactPlayer, plan.impactBattingPosition))) return false;
   }
 
@@ -1534,6 +1469,7 @@ export function reconcileBowlingFirstImpactPlan(
       && isImpactPlayerWithinOverseasLimit(startingXI, player),
     ));
 
+  const startingDepth = startingXI.filter(countsForBattingDepth).length;
   const combinations = incomingCandidates.flatMap((incoming) => startingXI
     .filter((outgoing) => (
       !protectedIds.has(outgoing.id)
@@ -1570,6 +1506,7 @@ export function reconcileBowlingFirstImpactPlan(
         battingPosition,
         roleFit,
         topEight,
+        chaseDepth: Math.min(8, startingDepth + Number(countsForBattingDepth(incoming)) - Number(countsForBattingDepth(outgoing))),
         topSevenBowlingPlaceholder,
         preservesPlannedPair,
         preservesPlannedPosition,
@@ -1577,7 +1514,8 @@ export function reconcileBowlingFirstImpactPlan(
     }).filter((option) => option.battingPosition != null));
 
   const best = combinations.sort((left, right) => (
-    right.roleFit - left.roleFit
+    right.chaseDepth - left.chaseDepth
+    || right.roleFit - left.roleFit
     || right.topSevenBowlingPlaceholder - left.topSevenBowlingPlaceholder
     || right.topEight - left.topEight
     || (right.incoming.currentBatting ?? 0) - (left.incoming.currentBatting ?? 0)
@@ -1983,15 +1921,22 @@ function buildPlan(
     .filter((player) => isOpeningOnly(player) && !chosenIds.has(player.id))
     .sort((a, b) => (b.currentBatting ?? 0) - (a.currentBatting ?? 0))
     .slice(0, 2);
-  let bestScore = hasBaseBalance(startingPlayers, mode) ? lineupScore(startingPlayers, mode) : -Infinity;
-  for (const specialist of excludedSpecialists) {
+  const compareOpeningXI = (xi: Player[]) => lineupScore(xi, mode)
+    + Math.min(battingDepthTarget(mode), xi.filter(countsForBattingDepth).length) * 1_000_000;
+  let bestScore = hasBaseBalance(startingPlayers, mode) ? compareOpeningXI(startingPlayers) : -Infinity;
+  const specialPair = findSpecialOpenerPair(squad);
+  const hasPlayableProtectedPair = bestScore > -Infinity && specialPair?.every(
+    player => openingPair.some(opener => opener.id === player.id),
+  );
+  // A better overall XI score cannot break a playable protected partnership.
+  for (const specialist of hasPlayableProtectedPair ? [] : excludedSpecialists) {
     if (openingPair.some((player) => player.id === specialist.id)) continue;
     for (const flexible of [...openingPair].sort((a, b) => (a.currentBatting ?? 0) - (b.currentBatting ?? 0))) {
       if (isOpeningOnly(flexible) || flexible.id === captainSelection.player?.id || flexible.id === viceCaptain?.id || (flexible.reputation ?? 0) >= 10) continue;
       const trialPair = openingPair.map((player) => player.id === flexible.id ? specialist : player);
       const trial = selectStartingPlayers(squad, mode, trialPair, captainSelection.player, viceCaptain);
       if (!hasBaseBalance(trial, mode) || !trial.some((player) => player.id === flexible.id)) continue;
-      const score = lineupScore(trial, mode);
+      const score = compareOpeningXI(trial);
       if (score > bestScore) {
         openingPair = trialPair;
         startingPlayers = trial;
@@ -2069,6 +2014,42 @@ function buildPlan(
   };
 }
 
+function reciprocalMatchPlans(squad: readonly Player[], starters: Player[], batFirstPlan: AiLineupPlan) {
+  const protectedIds = new Set([batFirstPlan.captainId, batFirstPlan.viceCaptainId]);
+  const keeper = selectPreferredKeeper(starters);
+  const protectedOpeners = findSpecialOpenerPair(starters.slice(0, 2));
+  const incomingBowlers = squad.filter(p => !starters.includes(p) && isAiBowlingOption(p)
+    && isImpactPlayerWithinOverseasLimit(starters, p));
+  let bestPair: AiMatchLineups | undefined;
+  let bestPairScore = -Infinity;
+  for (const bowler of incomingBowlers) {
+    for (let index = 0; index < starters.length; index++) {
+      const batter = starters[index];
+      if (!countsForBattingDepth(batter) || protectedIds.has(batter.id)
+        || batter.id === keeper?.id || (batter.reputation ?? 0) >= 10) continue;
+      if (isAiBowlingOption(batter) && batter.currentBowling >= bowler.currentBowling) continue;
+      const fieldingXI = starters.map(p => p === batter ? bowler : p);
+      const bowling = fieldingXI.filter(isAiBowlingOption).map(p => p.currentBowling).sort((a, b) => b - a);
+      if (bowling.length < 5) continue;
+      const bowlingStrength = bowling.slice(0, 5).reduce((sum, rating) => sum + rating, 0);
+      const depth = fieldingXI.filter(countsForBattingDepth).length;
+      const score = Math.min(depth, battingDepthTarget("bowlingFirst")) * 1_000_000
+        + bowlingStrength * 100 + (bowling[5] ?? 0) * 0.25
+        + bowler.currentBowling - (batter.fieldingRating ?? 50) * 0.1 - batter.currentBatting * 0.01
+        - (protectedOpeners?.includes(batter) ? 100_000 : 0);
+      if (score <= bestPairScore) continue;
+      const battingFirst = { ...batFirstPlan, impactPlayerId: bowler.id, likelyOutgoingPlayerId: batter.id, impactBattingPosition: null };
+      const bowlingFirst = { ...batFirstPlan, startingXI: fieldingXI.map(p => p.id), impactPlayerId: batter.id,
+        likelyOutgoingPlayerId: bowler.id, impactBattingPosition: index + 1 };
+      if (validateLineupPlan(battingFirst, squad, "battingFirst") && validateLineupPlan(bowlingFirst, squad, "bowlingFirst")) {
+        bestPair = { battingFirst, bowlingFirst };
+        bestPairScore = score;
+      }
+    }
+  }
+  return bestPair;
+}
+
 /**
  * Produces fresh plans from the current squad and current-ability values.
  * Matchday XII selector derives batFirst and bowlFirst formations with 10 shared core players.
@@ -2084,43 +2065,48 @@ export function buildAiMatchLineups(
     return { battingFirst: finalizeAiLineupPlan(clearImpact(batFirstPlan), squad, "battingFirst"), bowlingFirst: finalizeAiLineupPlan(clearImpact(bowlFirst), squad, "bowlingFirst") };
   }
 
-  if (
-    batFirstPlan.startingXI.length === 11
-    && batFirstPlan.impactPlayerId
-    && batFirstPlan.likelyOutgoingPlayerId
-  ) {
-    const playerMap = new Map(squad.map((p) => [p.id, p]));
-    const impactPlayer = playerMap.get(batFirstPlan.impactPlayerId);
-    const outgoingPlayer = playerMap.get(batFirstPlan.likelyOutgoingPlayerId);
+  const byId = new Map(squad.map(p => [p.id, p]));
+  const starters = batFirstPlan.startingXI.map(id => byId.get(id)!);
+  const paired = reciprocalMatchPlans(squad, starters, batFirstPlan);
+  const startingDepth = starters.filter(countsForBattingDepth).length;
+  const battingTarget = battingDepthTarget("battingFirst");
+  if (paired && startingDepth >= battingTarget) return paired;
 
-    if (
-      impactPlayer
-      && outgoingPlayer
-      && isAiBowlingOption(impactPlayer)
-      && !isAiBowlingOption(outgoingPlayer)
-    ) {
-      const bowlFirstStartingIds = batFirstPlan.startingXI.map((id) => (
-        id === outgoingPlayer.id ? impactPlayer.id : id
-      ));
-      const outgoingBattingPosition = batFirstPlan.startingXI.indexOf(outgoingPlayer.id) + 1;
-
-      const bowlFirstPlan: AiLineupPlan = {
-        startingXI: bowlFirstStartingIds,
-        impactPlayerId: outgoingPlayer.id,
-        likelyOutgoingPlayerId: impactPlayer.id,
-        impactBattingPosition: outgoingBattingPosition > 0 ? outgoingBattingPosition : 6,
-        captainId: batFirstPlan.captainId,
-        viceCaptainId: batFirstPlan.viceCaptainId,
-        usesProvisionalCaptain: batFirstPlan.usesProvisionalCaptain,
-      };
-
-      if (validateLineupPlan(batFirstPlan, squad, "battingFirst") && validateLineupPlan(bowlFirstPlan, squad, "bowlingFirst")) {
-        return { battingFirst: finalizeAiLineupPlan(batFirstPlan, squad, "battingFirst"), bowlingFirst: finalizeAiLineupPlan(bowlFirstPlan, squad, "bowlingFirst") };
+  // Check whether one personnel change can supply the missing batting depth
+  // or free a legal Impact pair before keeping a shallower plan.
+  if (starters.length === 11) {
+    const alternatives: { xi: Player[]; score: number }[] = [];
+    const protectedOpeners = paired ? findSpecialOpenerPair(starters.slice(0, 2)) : null;
+    const minimumDepth = paired ? startingDepth + 1 : Math.min(startingDepth, battingTarget - 1);
+    for (const incoming of squad.filter(p => !starters.includes(p))) {
+      for (const outgoing of starters) {
+        if (outgoing.id === batFirstPlan.captainId || outgoing.id === batFirstPlan.viceCaptainId || outgoing.reputation === 10) continue;
+        if (protectedOpeners?.includes(outgoing)) continue;
+        const xi = starters.map(p => p === outgoing ? incoming : p);
+        if (!hasBaseBalance(xi, "battingFirst")) continue;
+        const depth = xi.filter(countsForBattingDepth).length;
+        if (depth < minimumDepth || !squad.some(p => !xi.includes(p) && isAiBowlingOption(p) && isImpactPlayerWithinOverseasLimit(xi, p))) continue;
+        alternatives.push({ xi, score: Math.min(depth, 8) * 1_000_000 + lineupScore(xi, "battingFirst") });
       }
     }
+    for (const { xi } of alternatives.sort((a, b) => b.score - a.score)) {
+      const ordered = orderStartingXI(xi, getOpeningPair(xi, batFirstPlan.captainId, batFirstPlan.viceCaptainId));
+      if (protectedOpeners?.some(player => !ordered.slice(0, 2).includes(player))) continue;
+      const pair = reciprocalMatchPlans(squad, ordered, { ...batFirstPlan, startingXI: ordered.map(p => p.id) });
+      if (pair) return pair;
+    }
   }
-
+  if (paired) return paired;
   const bowlFirstPlan = buildPlan(squad, "bowlingFirst", options);
+  if (!bowlFirstPlan.impactPlayerId || !validateLineupPlan(bowlFirstPlan, squad, "bowlingFirst")) {
+    const protectedIds = new Set(squad.filter(p => p.id === bowlFirstPlan.captainId || p.id === bowlFirstPlan.viceCaptainId || p.reputation === 10).map(p => p.id));
+    const retry = reconcileBowlingFirstImpactPlan(squad, bowlFirstPlan.startingXI, squad.map(p => p.id), protectedIds);
+    if (retry.impactPlayerId) {
+      bowlFirstPlan.impactPlayerId = retry.impactPlayerId;
+      bowlFirstPlan.likelyOutgoingPlayerId = retry.outgoingPlayerId;
+      bowlFirstPlan.impactBattingPosition = retry.battingPosition;
+    }
+  }
   return {
     battingFirst: finalizeAiLineupPlan(batFirstPlan, squad, "battingFirst"),
     bowlingFirst: finalizeAiLineupPlan(bowlFirstPlan, squad, "bowlingFirst"),

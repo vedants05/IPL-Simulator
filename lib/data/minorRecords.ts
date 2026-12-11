@@ -5,6 +5,8 @@ export interface MinorRecordBreak {
   value: string;
   previousHolder: string;
   previousValue: string;
+  matched?: boolean;
+  extended?: boolean;
 }
 
 export interface MinorRecord {
@@ -24,6 +26,17 @@ export interface MinorRecord {
   previousValue?: string;
   breakHistory?: MinorRecordBreak[];
 }
+
+export interface MinorRecordArchive {
+  throughSeason: number;
+  ageRecordsVersion?: number;
+  backfillVersion?: number;
+  records: MinorRecord[];
+}
+
+export const AGE_MINOR_RECORDS_VERSION = 1;
+export const MINOR_RECORD_BACKFILL_VERSION = 2;
+export const isAgeSeasonMinorRecord = (record: MinorRecord) => /^(runs|wickets)-by-age-/.test(record.id);
 
 export const MINOR_RECORDS: MinorRecord[] = [
   { id: "highest-score-pos-1", category: "batting_position", title: "Highest IPL score batting at #1", value: "175*", holder: "Chris Gayle", season: "2013", notes: "175* off 66b (13x4, 17x6, SR 265.15) · RCB vs PWI · 2013-04-23 · Bengaluru", source: "IPL records", verified: true },
@@ -313,8 +326,11 @@ export function applyMinorRecordBaselineUpdates(records: readonly MinorRecord[])
   // audit. These are canonical archive records, so an old saved value must not
   // continue to surface after the source data has been corrected.
   const correctedBaselines = new Set(["season-most-wickets-overseas", "all-time-season-wickets-3"]);
+  if (records.some(record => record.id.startsWith("all-time-season-wickets-") && record.source === "Career simulation")) {
+    correctedBaselines.delete("all-time-season-wickets-3");
+  }
   updated = updated.map((record) => {
-    if (!correctedBaselines.has(record.id)) return record;
+    if (!correctedBaselines.has(record.id) || record.source === "Career simulation") return record;
     return MINOR_RECORDS.find((baseline) => baseline.id === record.id) ?? record;
   });
 
@@ -331,10 +347,24 @@ export function applyMinorRecordBaselineUpdates(records: readonly MinorRecord[])
     }
   }
 
-  const savedIds = new Set(updated.map((record) => record.id));
-  MINOR_RECORDS
-    .filter((record) => !savedIds.has(record.id))
-    .forEach((record) => updated.push({ ...record }));
+  const savedById = new Map(updated.map((record) => [record.id, record]));
+  const ordered = MINOR_RECORDS.map((baseline) => {
+    const saved = savedById.get(baseline.id);
+    savedById.delete(baseline.id);
+    return saved ?? baseline;
+  });
+  return [...ordered, ...Array.from(savedById.values())];
+}
 
-  return updated;
+export function createMinorRecordArchive(throughSeason: number, records: MinorRecord[]): MinorRecordArchive {
+  const baselines = new Map(MINOR_RECORDS.map(record => [record.id, record]));
+  return {
+    throughSeason,
+    ageRecordsVersion: AGE_MINOR_RECORDS_VERSION,
+    backfillVersion: MINOR_RECORD_BACKFILL_VERSION,
+    records: records.filter((record) => {
+      const baseline = baselines.get(record.id);
+      return record !== baseline && JSON.stringify(record) !== JSON.stringify(baseline);
+    }),
+  };
 }

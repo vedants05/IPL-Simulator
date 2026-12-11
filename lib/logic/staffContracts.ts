@@ -3,6 +3,7 @@ import { NATIONAL_STAFF_SEEDS, NATIONAL_STAFF_SEED_REVISION, type NationalStaffF
 import type { StaffSeasonReview } from "./staffPerformanceReview";
 import { calculateStaffMoveInterest, calculateStaffRenewalInterest, calculateStaffSalaryDemand, type StaffNegotiationPackage, type StaffNegotiationSession } from "./staffNegotiations";
 import type { StaffRatingAttributes } from "./staffRatings";
+import { formatDisplayDate } from "./displayDate";
 import { worldRules } from "./worldRules";
 import { staffRolesAreCompatible } from "./staffRoleRules";
 
@@ -21,7 +22,7 @@ function hasAcceptedStaffPackage(state: CareerStaffState, staffId: string, teamI
 
 export type StaffContractType = "fixed_term" | "rolling";
 export type StaffEmploymentStatus = "contracted" | "free_agent" | "retired";
-export type StaffDepartureReason = "contract_expired" | "club_sacked" | "mutual_termination" | "staff_resigned" | "retired";
+export type StaffDepartureReason = "contract_expired" | "club_sacked" | "mutual_termination" | "staff_resigned" | "retired" | "national_ineligible";
 export const MAX_STAFF_CONTRACT_ROLES = 2;
 
 export interface StaffDirectoryMember {
@@ -325,7 +326,7 @@ export function staffContractOfferIssue(state: CareerStaffState, input: StaffNeg
   if (input.action === "renew" && (contract.status !== "contracted" || contract.teamId !== input.teamId)) return "This staff member no longer has a contract with your club.";
   if (input.action === "poach" && (contract.status !== "contracted" || (!contract.teamId && !contract.nationalTeamId) || contract.teamId === input.teamId)) return "This staff member is no longer available for a transfer.";
   const cooldown = state.negotiationCooldowns[input.staffId];
-  if (cooldown && input.date < cooldown) return `Negotiations are unavailable until ${cooldown}.`;
+  if (cooldown && input.date < cooldown) return `Negotiations are unavailable until ${formatDisplayDate(cooldown)}.`;
   if (!Number.isFinite(input.annualSalary) || input.annualSalary < 0) return "Enter a valid annual salary.";
   if (input.endSeason !== null && (!Number.isInteger(input.endSeason) || input.endSeason < input.season)) return "The contract cannot end before the current season.";
   const requested = unique([input.primaryRole, ...input.roles]);
@@ -386,6 +387,12 @@ export function recalculateStaffFinances(
   }));
 }
 
+function canCoachNationalTeam(country: string, teamId: string): boolean {
+  const pakistan = ["pak", "pakistan", "pk"].includes(teamId.trim().toLowerCase());
+  const indian = ["india", "indian", "ind", "in"].includes(country.trim().toLowerCase());
+  return !pakistan || !indian;
+}
+
 export function initializeCareerStaffState(
   members: StaffDirectoryMember[],
   assignments: StaffStartingAssignment[],
@@ -401,7 +408,8 @@ export function initializeCareerStaffState(
     const teamIds = unique(staffAssignments.map((assignment) => assignment.team_id));
     if (teamIds.length > 1) throw new Error(`${member.id} has starting assignments at multiple clubs.`);
     const teamId = teamIds[0] ?? null;
-    const nationalSeed = teamId ? null : NATIONAL_STAFF_SEEDS[member.slug ?? member.id] ?? null;
+    const seed = NATIONAL_STAFF_SEEDS[member.slug ?? member.id];
+    const nationalSeed = !teamId && seed && canCoachNationalTeam(member.country ?? "Unknown", seed.countryId) ? seed : null;
     const assignedRoles = unique(staffAssignments.map((assignment) => assignment.role)).slice(0, MAX_STAFF_CONTRACT_ROLES);
     const normalizedRoles = normalizeContractRoles(assignedRoles, nationalSeed?.role ?? assignedRoles[0] ?? member.primary_role);
     const roles = normalizedRoles.roles;
@@ -802,7 +810,7 @@ export function appointNationalStaff(
   effectiveOn: string,
 ): CareerStaffState {
   const contract = state.contracts[staffId];
-  if (!contract || contract.status !== "free_agent") return state;
+  if (!contract || contract.status !== "free_agent" || !canCoachNationalTeam(contract.country, nationalTeamId)) return state;
   if (Object.values(state.contracts).some((candidate) => candidate.status === "contracted"
     && candidate.nationalTeamId === nationalTeamId && candidate.nationalFormat === format
     && candidate.roles.includes(role))) return state;
@@ -858,6 +866,7 @@ export function reviewNationalStaffContracts(state: CareerStaffState, completedS
   let next = state;
   Object.values(state.contracts).forEach((contract) => {
     if (contract.status !== "contracted" || !contract.nationalTeamId
+      || !canCoachNationalTeam(contract.country, contract.nationalTeamId)
       || contract.contractType !== "fixed_term" || contract.endSeason === null
       || contract.endSeason > completedSeason) return;
     const rating = contract.roleRatings[contract.primaryRole] ?? contract.currentAbility;
@@ -894,29 +903,48 @@ export function reviewNationalStaffContracts(state: CareerStaffState, completedS
   return next;
 }
 
+function fillVacantNationalStaffPost(state: CareerStaffState, countryId: string, format: NationalStaffFormat, role: string, season: number, effectiveOn: string): CareerStaffState {
+  const contracts = Object.values(state.contracts);
+  if (contracts.some((contract) => contract.status === "contracted"
+    && contract.nationalTeamId === countryId && contract.nationalFormat === format && contract.roles.includes(role))) return state;
+  const countryName = {
+    IND: "India", ENG: "England", AUS: "Australia", SA: "South Africa",
+    NZ: "New Zealand", WI: "West Indies", SL: "Sri Lanka", PAK: "Pakistan", AFG: "Afghanistan", MAS: "Malaysia",
+  }[countryId] ?? countryId;
+  const candidate = contracts
+    .filter((contract) => contract.status === "free_agent" && canCoachNationalTeam(contract.country, countryId) && (contract.roleRatings[role] ?? 0) >= 65)
+    .sort((left, right) => (
+      (Number(right.country === countryName) - Number(left.country === countryName)) * 20
+      + (right.roleRatings[role] ?? 0) - (left.roleRatings[role] ?? 0)
+      || left.staffId.localeCompare(right.staffId)
+    ))[0];
+  return candidate ? appointNationalStaff(state, candidate.staffId, countryId, format, role, season, effectiveOn) : state;
+}
+
+export function reconcileNationalStaffEligibility(state: CareerStaffState, season: number, effectiveOn: string): CareerStaffState {
+  let next = state;
+  const vacancies = new Map<string, { format: NationalStaffFormat; role: string }>();
+  for (const contract of Object.values(state.contracts)) {
+    if (contract.status !== "contracted" || !contract.nationalTeamId || canCoachNationalTeam(contract.country, contract.nationalTeamId)) continue;
+    next = releaseCareerStaff(next, contract.staffId, "national_ineligible", season, effectiveOn);
+    const format = contract.nationalFormat ?? "t20";
+    for (const role of contract.roles) vacancies.set(`${format}:${role}`, { format, role });
+  }
+  for (const { format, role } of Array.from(vacancies.values())) {
+    next = fillVacantNationalStaffPost(next, "PAK", format, role, season, effectiveOn);
+  }
+  return next;
+}
+
 /** Fill vacated seeded T20 coaching posts at the annual staff review. */
 export function maintainNationalHeadCoaches(state: CareerStaffState, season: number, effectiveOn: string): CareerStaffState {
-  let next = state;
+  let next = reconcileNationalStaffEligibility(state, season, effectiveOn);
   const posts = Array.from(new Map(Object.values(NATIONAL_STAFF_SEEDS)
     .filter((seed) => seed.format === "t20")
     .map((seed) => [`${seed.countryId}:${seed.role}`, seed] as const)).values());
-  posts.forEach(({ countryId, role }) => {
-    if (Object.values(next.contracts).some((contract) => contract.status === "contracted"
-      && contract.nationalTeamId === countryId && contract.nationalFormat === "t20"
-      && contract.roles.includes(role))) return;
-    const countryName = {
-      IND: "India", ENG: "England", AUS: "Australia", SA: "South Africa",
-      NZ: "New Zealand", WI: "West Indies", SL: "Sri Lanka", PAK: "Pakistan", AFG: "Afghanistan", MAS: "Malaysia",
-    }[countryId] ?? countryId;
-    const candidate = Object.values(next.contracts)
-      .filter((contract) => contract.status === "free_agent" && (contract.roleRatings[role] ?? 0) >= 65)
-      .sort((left, right) => (
-        (Number(right.country === countryName) - Number(left.country === countryName)) * 20
-        + (right.roleRatings[role] ?? 0) - (left.roleRatings[role] ?? 0)
-        || left.staffId.localeCompare(right.staffId)
-      ))[0];
-    if (candidate) next = appointNationalStaff(next, candidate.staffId, countryId, "t20", role, season, effectiveOn);
-  });
+  for (const { countryId, format, role } of posts) {
+    next = fillVacantNationalStaffPost(next, countryId, format, role, season, effectiveOn);
+  }
   return next;
 }
 
@@ -1104,6 +1132,9 @@ export function validateCareerStaffState(state: CareerStaffState): string[] {
   Object.values(state.contracts).forEach((contract) => {
     if (contract.status === "contracted" && !contract.teamId && !contract.nationalTeamId) errors.push(`${contract.staffId}: contracted without an employer`);
     if (contract.status === "contracted" && contract.teamId && contract.nationalTeamId) errors.push(`${contract.staffId}: two employers`);
+    if (contract.status === "contracted" && contract.nationalTeamId && !canCoachNationalTeam(contract.country, contract.nationalTeamId)) {
+      errors.push(`${contract.staffId}: ineligible for ${contract.nationalTeamId} coaching staff`);
+    }
     if (contract.status === "free_agent" && (contract.teamId || contract.nationalTeamId)) errors.push(`${contract.staffId}: free agent still has an employer`);
     if (contract.contractType === "fixed_term" && contract.endSeason == null) errors.push(`${contract.staffId}: fixed contract has no expiry`);
     if (contract.roles.length > MAX_STAFF_CONTRACT_ROLES) errors.push(`${contract.staffId}: more than ${MAX_STAFF_CONTRACT_ROLES} contracted roles`);

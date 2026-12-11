@@ -21,9 +21,9 @@ interface TradeHubPreviewProps {
   onOpen: () => void;
 }
 
-const panelClass = "flex min-h-0 min-w-0 flex-col rounded-lg border border-border/70 bg-bg/70 shadow-sm";
-const panelHeaderClass = "flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border/60 px-2.5 py-1.5 font-space-mono text-[9px] font-bold uppercase leading-tight";
-const rowClass = "min-w-0 flex-1 items-center gap-2 border-b border-border/50 px-2.5 py-1 last:border-b-0";
+const panelClass = "flex min-h-0 min-w-0 flex-col rounded-lg border border-border/70 league-overview-divider bg-bg/70 shadow-sm";
+const panelHeaderClass = "flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border/60 league-overview-divider px-2.5 py-1.5 font-space-mono text-[9px] font-bold uppercase leading-tight";
+const rowClass = "min-w-0 flex-1 items-center gap-2 border-b border-border/50 league-overview-divider px-2.5 py-1 last:border-b-0";
 const nameClass = "truncate text-xs font-bold leading-tight text-text-primary";
 const metaClass = "truncate font-space-mono text-[8px] uppercase leading-tight text-text-secondary";
 

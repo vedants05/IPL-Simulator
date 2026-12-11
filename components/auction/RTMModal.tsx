@@ -51,7 +51,7 @@ export default function RTMModal() {
 
           <div className="px-6 py-5">
             <p className="font-barlow text-[13px] text-text-secondary mb-5">
-              Sold to <span className="font-bold text-text-primary">{winnerTeam?.name}</span> for{" "}
+              <span className="font-bold text-text-primary">{winnerTeam?.name}</span> won the bidding at{" "}
               <span className="font-barlow-condensed font-bold text-[16px] text-danger">{crore(baseAmount)}</span>.
               {" "}This player previously played for you. Exercise RTM to match this bid.
             </p>

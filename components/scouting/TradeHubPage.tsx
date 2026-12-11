@@ -2,6 +2,8 @@
 import { formatDisplayDate, formatLongDisplayDate } from "@/lib/logic/displayDate";
 
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import ExpandableProfileTile from "@/components/player/ExpandableProfileTile";
 import { PlayerMinipreviewIcon, usePlayerMinipreview, type MinipreviewFixture } from "@/components/player/PlayerMinipreview";
 import type { InternationalCareerState } from "@/lib/logic/international";
 import type { TeamLeadershipContinuity } from "@/lib/logic/captaincy";
@@ -12,7 +14,7 @@ import { addDaysToDateKey } from "@/lib/logic/careerCalendar";
 import TradeHubGuidedTour from "./TradeHubGuidedTour";
 import TradeBlockPlayerCard from "./TradeBlockPlayerCard";
 import { getTradeablePlayers } from "@/lib/logic/tradeAvailability";
-import { useGameStore } from "@/lib/store/gameStore";
+import { INITIAL_ACTIVE_SEASON, useGameStore } from "@/lib/store/gameStore";
 import { getClubLegendTradeLocks } from "@/lib/data/clubFigures";
 import { mergeDeveloperActivity } from "@/lib/logic/developerActivity";
 
@@ -20,6 +22,7 @@ interface TradeHubPageProps {
   currentDate: string;
   currentSeason: number;
   finalDate?: string;
+  previousFinalDate?: string;
   auctionType: AuctionType;
   userTeamId: string;
   players: Record<string, Player>;
@@ -29,6 +32,7 @@ interface TradeHubPageProps {
   leadershipByTeam: Record<string, TeamLeadershipContinuity>;
   onOpenPlayer: (id: string) => void;
   tradeRecords: TradeRecord[];
+  tradeHistoryPlayers: Record<string, Player>;
   negotiationCooldowns: Record<string, string>;
   injuredPlayerIds: string[];
   seasonStats: Record<number, Record<string, unknown>>;
@@ -78,6 +82,7 @@ export default function TradeHubPage({
   currentDate,
   currentSeason,
   finalDate,
+  previousFinalDate,
   auctionType,
   userTeamId,
   players,
@@ -87,6 +92,7 @@ export default function TradeHubPage({
   leadershipByTeam,
   onOpenPlayer,
   tradeRecords,
+  tradeHistoryPlayers,
   negotiationCooldowns,
   injuredPlayerIds,
   seasonStats,
@@ -94,10 +100,10 @@ export default function TradeHubPage({
   onSetNegotiationCooldown,
   onExecuteTrade,
 }: TradeHubPageProps) {
-  const minipreview = usePlayerMinipreview({ players, teams, fixtures, internationalCareer, season: currentSeason, leadershipByTeam, onOpenPlayer });
-  const playerName = (player: Player, text: ReactNode = player.name) => (
+  const minipreview = usePlayerMinipreview({ players, teams, fixtures, internationalCareer, season: currentSeason, leadershipByTeam, onOpenPlayer, zIndex: 160 });
+  const playerName = (player: Player, text: ReactNode = player.name, onOpen = minipreview.openPlayerProfile) => (
     <span className="inline-flex max-w-full min-w-0 items-center gap-1 align-middle">
-      <PlayerMinipreviewIcon player={player} matchTextSize onPreview={minipreview.openPreview} onLeave={minipreview.closePreview} onOpenPlayer={minipreview.openPlayerProfile} />
+      <PlayerMinipreviewIcon player={player} matchTextSize onPreview={minipreview.openPreview} onLeave={minipreview.closePreview} onOpenPlayer={onOpen} />
       <span className="min-w-0">{text}</span>
     </span>
   );
@@ -116,6 +122,7 @@ export default function TradeHubPage({
   const [clubPickerPage, setClubPickerPage] = useState(0);
   const [tradeBlockIndex, setTradeBlockIndex] = useState(0);
   const [recommendedPage, setRecommendedPage] = useState(0);
+  const [tradeHistoryYear, setTradeHistoryYear] = useState<number | null>(null);
   const [recipientTeamId, setRecipientTeamId] = useState("");
   const [offeredIds, setOfferedIds] = useState<string[]>([]);
   const [requestedIds, setRequestedIds] = useState<string[]>([]);
@@ -170,8 +177,16 @@ export default function TradeHubPage({
   const setPatience = setTeamPatience;
   const currentWindowTradeRecords = useMemo(() => tradeRecords.filter((record) => (
     record.season === currentSeason
-    && (record.source === "opening" || isTradeWindowOpen(record.date, finalDate, currentSeason))
-  )), [currentSeason, finalDate, tradeRecords]);
+    && record.source !== "opening"
+    && record.date <= currentDate
+    && isTradeWindowOpen(record.date, finalDate, currentSeason)
+  )), [currentDate, currentSeason, finalDate, tradeRecords]);
+  const showPreviousWindow = Boolean(previousFinalDate && (!tradeWindow || currentDate < tradeWindow.startsOn));
+  const displayedWindowSeason = showPreviousWindow ? currentSeason - 1 : currentSeason;
+  const displayedWindowTrades = showPreviousWindow ? tradeRecords.filter((record) =>
+    record.season === displayedWindowSeason && record.source !== "opening" && record.date <= currentDate
+    && isTradeWindowOpen(record.date, previousFinalDate, displayedWindowSeason)
+  ) : currentWindowTradeRecords;
   const tradedIds = useMemo(() => new Set(
     currentWindowTradeRecords
       .filter((record) => record.source !== "opening")
@@ -305,7 +320,7 @@ export default function TradeHubPage({
       setMessage(`Trade cannot be submitted: ${failedRequirements.join("; ")}`);
       return;
     }
-    if (negotiationCoolingDown) { setMessage(`This club will not reopen negotiations until ${cooldownEndsOn}.`); return; }
+    if (negotiationCoolingDown) { setMessage(`This club will not reopen negotiations until ${formatDisplayDate(cooldownEndsOn)}.`); return; }
     if (patience <= 0) { setMessage("Negotiation has broken down for now."); return; }
     const demandedSalaries = Object.fromEntries(requestedIds.map((id) => [id, getTradeSalaryBand(players[id], currentSeason).demand]));
     const salaries = Object.fromEntries(requestedIds.map((id) => [id, Number(salaryInputs[id] ?? demandedSalaries[id])]));
@@ -381,7 +396,7 @@ export default function TradeHubPage({
         setCounterOffer(null);
         const recoversOn = addDaysToDateKey(currentDate, 7);
         onSetNegotiationCooldown(recipientTeam.id, recoversOn);
-        setMessage(`Negotiation broke down after repeated rejected offers. The club will talk again on ${recoversOn}.`);
+        setMessage(`Negotiation broke down after repeated rejected offers. The club will talk again on ${formatDisplayDate(recoversOn)}.`);
       }
     } else {
       setMessage("Trade completed and recorded.");
@@ -547,25 +562,87 @@ export default function TradeHubPage({
   }, [auctionType, clubListedIds, clubTradeLabels, currentDate, currentSeason, finalDate, injuredIds, onExecuteTrade, open, players, teams, tradedIds, userTeam, userTeamId]);
 
   if (hubView === "hub") {
+    const currentYear = Number(currentDate.slice(0, 4));
+    const firstTradeYear = tradeRecords.reduce(
+      (first, record) => Math.min(first, Number(record.date.slice(0, 4))),
+      Math.min(INITIAL_ACTIVE_SEASON, currentYear),
+    );
+    const historyYear = Math.min(currentYear, Math.max(firstTradeYear, tradeHistoryYear ?? displayedWindowSeason));
+    const historyTrades = tradeRecords.filter(record => record.date.startsWith(`${historyYear}-`) && record.date <= currentDate)
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const completedTradePlayerNames = (ids: string[], collapse?: () => void) => ids.map((id, index) => {
+      const player = tradeHistoryPlayers[id];
+      return <Fragment key={id}>
+        {index > 0 && " + "}
+        {player ? playerName(player, player.name, () => {
+          collapse?.();
+          minipreview.openPlayerProfile(id);
+        }) : displayPlayerName(id)}
+      </Fragment>;
+    });
     const tradeValue = (record: TradeRecord) => [...record.outgoingPlayerIds, ...record.incomingPlayerIds]
       .reduce((sum, id) => sum + (record.salaries?.[id] ?? getPlayerSeasonHistory(players[id]?.iplHistory, String(record.season))?.price ?? 0), 0);
-    const ranked = [...currentWindowTradeRecords].sort((a, b) => tradeValue(b) - tradeValue(a) || b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
+    const ranked = [...displayedWindowTrades].sort((a, b) => tradeValue(b) - tradeValue(a) || b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
     const featured = ranked.slice(0, 3);
     const featuredIds = new Set(featured.map((record) => record.id));
-    const remaining = currentWindowTradeRecords.filter((record) => !featuredIds.has(record.id)).slice().reverse();
-    const names = (ids: string[]) => playerNames(ids);
+    const remaining = displayedWindowTrades.filter((record) => !featuredIds.has(record.id)).slice().reverse();
+    const names = (ids: string[]) => ids.length ? completedTradePlayerNames(ids) : "—";
     const badge = (teamId: string) => {
       const team = teams[teamId];
       return <span className="inline-flex shrink-0 justify-center rounded-sm border border-border px-1.5 py-0.5 font-space-mono text-[9px] font-bold" style={team ? { backgroundColor: team.primaryColor, color: team.textColor ?? "#fff" } : undefined}>{team?.shortName ?? teamId}</span>;
     };
     return <div className="flex h-full min-h-0 flex-col overflow-hidden p-1">{minipreview.preview}
       <div className="grid min-h-0 flex-1 auto-rows-[minmax(18rem,auto)] gap-1 overflow-y-auto lg:grid-cols-[minmax(0,calc(50%+6px))_minmax(0,1fr)] lg:grid-rows-[minmax(0,calc(50%+10px))_minmax(0,1fr)] lg:overflow-hidden">
-        <section className="flex min-h-[24rem] flex-col overflow-hidden border-2 border-border bg-surface p-4 lg:min-h-0">
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-3"><h3 className="font-anton text-[17px] uppercase text-text-primary">Completed league trades <span className="font-space-mono text-[10px] font-bold text-text-secondary">· {currentSeason} window</span></h3><span className="font-space-mono text-[9px] font-bold uppercase text-text-secondary">{currentWindowTradeRecords.length} {currentWindowTradeRecords.length === 1 ? "trade" : "trades"}</span></div>
+        <ExpandableProfileTile label="completed league trades" className="h-full min-h-[24rem] min-w-0 lg:min-h-0" expandedWidthMultiplier={1.65} expandedHeightMultiplier={1.6} expansionScale={1.15}>
+          {(expanded, collapse) => expanded ? (
+            <section aria-label="Completed league trade history" className="flex h-full min-h-0 flex-col overflow-hidden border-2 border-border bg-surface p-4">
+              <h3 className="shrink-0 pr-6 font-anton text-[17px] uppercase text-text-primary">Completed league trades</h3>
+              <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 border-y border-border py-2">
+                <div role="group" aria-label="Trade history year" className="inline-flex items-stretch overflow-hidden rounded border border-border font-space-mono text-[10px] font-bold uppercase">
+                  <button type="button" aria-label="Previous trade year" disabled={historyYear <= firstTradeYear} onClick={() => setTradeHistoryYear(historyYear - 1)} className="grid place-items-center px-2 hover:bg-accent/10 disabled:opacity-40"><ChevronLeft size={14} aria-hidden="true" /></button>
+                  <select aria-label="Trade year" value={historyYear} onChange={event => setTradeHistoryYear(Number(event.target.value))} className="border-x border-border bg-bg px-2 py-1.5 text-text-primary">
+                    {Array.from({ length: currentYear - firstTradeYear + 1 }, (_, index) => currentYear - index).map(year => (
+                      <option key={year} value={year}>{year}</option>
+                    ))}
+                  </select>
+                  <button type="button" aria-label="Next trade year" disabled={historyYear >= currentYear} onClick={() => setTradeHistoryYear(historyYear + 1)} className="grid place-items-center px-2 hover:bg-accent/10 disabled:opacity-40"><ChevronRight size={14} aria-hidden="true" /></button>
+                </div>
+                <span aria-live="polite" className="font-space-mono text-[9px] font-bold uppercase text-text-secondary">{historyTrades.length} {historyTrades.length === 1 ? "trade" : "trades"}</span>
+              </div>
+              <div key={historyYear} className="mt-2 min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
+                {historyTrades.map(record => (
+                  <article key={record.id} className="rounded border border-border bg-bg px-3 py-2">
+                    <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/60 pb-1 font-space-mono text-[9px] font-bold text-text-secondary">
+                      <time dateTime={record.date}>{tradeDate(record.date)}</time>
+                    </div>
+                    <div className="grid gap-2 text-xs sm:grid-cols-2 sm:divide-x sm:divide-border/60">
+                      {([[record.fromTeamId, record.incomingPlayerIds], [record.toTeamId, record.outgoingPlayerIds]] as const).map(([teamId, ids]) => (
+                        <div key={teamId} className="min-w-0 sm:[&:not(:first-child)]:pl-2">
+                          {badge(teamId)} <span className="ml-1 text-text-secondary">{ids.length ? "receives" : "sends players"}</span>
+                          {ids.length > 0 && <div className="mt-1 break-words font-semibold text-text-primary">{completedTradePlayerNames(ids, collapse)}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  </article>
+                ))}
+                {!historyTrades.length && <p className="px-1 py-2 text-xs text-text-secondary">No completed trades recorded for {historyYear}.</p>}
+              </div>
+            </section>
+          ) : <section className="flex h-full min-h-0 flex-col overflow-hidden border-2 border-border bg-surface p-4">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-3 pr-5"><h3 className="font-anton text-[17px] uppercase text-text-primary">Completed league trades <span className="font-space-mono text-[10px] font-bold text-text-secondary">· {displayedWindowSeason} window</span></h3><span className="font-space-mono text-[9px] font-bold uppercase text-text-secondary">{displayedWindowTrades.length} {displayedWindowTrades.length === 1 ? "trade" : "trades"}</span></div>
           {featured.length === 0 ? <p className="mt-3 text-xs text-text-secondary">No trades have been completed yet.</p> : <>
             <div className="mt-3 grid shrink-0 grid-cols-3 gap-2">
               {featured.map((record) => <article key={record.id} className="flex min-w-0 flex-col gap-2 rounded border border-border bg-bg p-2 text-text-primary">
-                <div className="min-w-0"><div className="flex flex-wrap items-start justify-between gap-x-1 gap-y-1"><span>{badge(record.fromTeamId)} <span className="font-space-mono text-[8px] uppercase text-text-secondary">{record.incomingPlayerIds.length ? "receives" : "sends"}</span></span><time className="font-space-mono text-[8px] font-bold text-text-secondary" dateTime={record.date}>{tradeDate(record.date)}</time></div>{record.incomingPlayerIds.length > 0 && <div className="break-words text-xs font-semibold leading-snug">{names(record.incomingPlayerIds)}</div>}</div>
+                <div className="min-w-0">
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-1">
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-1">
+                      {badge(record.fromTeamId)}
+                      <span className="font-space-mono text-[8px] uppercase text-text-secondary">{record.incomingPlayerIds.length ? "receives" : "sends"}</span>
+                    </span>
+                    <time className="whitespace-nowrap text-right font-space-mono text-[8px] font-bold text-text-secondary" dateTime={record.date}>{tradeDate(record.date)}</time>
+                  </div>
+                  {record.incomingPlayerIds.length > 0 && <div className="break-words text-xs font-semibold leading-snug">{names(record.incomingPlayerIds)}</div>}
+                </div>
                 <div className="min-w-0 border-t border-border/50 pt-1">{badge(record.toTeamId)} <span className="font-space-mono text-[8px] uppercase text-text-secondary">receives</span><div className="break-words text-xs font-semibold leading-snug">{names(record.outgoingPlayerIds)}</div></div>
               </article>)}
             </div>
@@ -574,7 +651,8 @@ export default function TradeHubPage({
               <time className="shrink-0 whitespace-nowrap font-space-mono text-[8px] text-text-secondary" dateTime={record.date}>{tradeDate(record.date)}</time>
             </article>)}</div></div>}
           </>}
-        </section>
+        </section>}
+        </ExpandableProfileTile>
         <section aria-label="Recommended trades" className="flex min-h-0 flex-col overflow-hidden border-2 border-border bg-surface p-3">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
             <h3 className="font-anton text-[17px] uppercase text-text-primary">Recommended trades</h3>
@@ -675,7 +753,7 @@ export default function TradeHubPage({
 
       <div className="shrink-0"><button type="button" onClick={() => setHubView("hub")} className="border border-border px-2 py-1 font-space-mono text-[8px] font-bold uppercase text-text-secondary hover:border-accent hover:text-accent">← Trade Hub</button></div>
 
-      {!open && <div className="shrink-0 border-2 border-warning bg-warning/15 px-4 py-3 text-center shadow-sm" role="status"><div className="font-anton text-[18px] uppercase text-text-primary">Trade window closed</div><p className="mt-1 font-space-mono text-[9px] font-bold uppercase text-text-secondary">{beforeTradeWindow && tradeWindow ? `The trade window opens on ${tradeWindow.startsOn}. Trade configurations are locked until then.` : "The trade window is shut. No further trade configurations can be made this season."}</p></div>}
+      {!open && <div className="shrink-0 border-2 border-warning bg-warning/15 px-4 py-3 text-center shadow-sm" role="status"><div className="font-anton text-[18px] uppercase text-text-primary">Trade window closed</div><p className="mt-1 font-space-mono text-[9px] font-bold uppercase text-text-secondary">{beforeTradeWindow && tradeWindow ? `The trade window opens on ${formatDisplayDate(tradeWindow.startsOn)}. Trade configurations are locked until then.` : "The trade window is shut. No further trade configurations can be made this season."}</p></div>}
 
       <div className={`grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden lg:grid-cols-[minmax(170px,0.62fr)_minmax(0,2.6fr)_minmax(170px,0.62fr)] ${open ? "" : "pointer-events-none select-none opacity-40"}`} aria-disabled={!open}>
         <section data-tour="trade-your-players" className="flex min-h-0 flex-col overflow-hidden border border-border bg-surface p-2.5">
@@ -714,7 +792,7 @@ export default function TradeHubPage({
           <div data-tour="trade-patience" className="shrink-0 border border-border bg-bg p-2">
             <div className="flex items-center justify-between font-space-mono text-[8px] font-bold uppercase text-text-secondary"><span>Negotiation patience</span><span>{patience}/4</span></div>
             <div className="mt-1 h-1.5 bg-border"><div className={`h-full ${patience <= 1 ? "bg-red-500" : "bg-accent"}`} style={{ width: `${patience * 25}%` }} /></div>
-            {negotiationCoolingDown && <p className="mt-1.5 font-space-mono text-[8px] font-bold uppercase text-red-600">Talks reopen {cooldownEndsOn}</p>}
+            {negotiationCoolingDown && <p className="mt-1.5 font-space-mono text-[8px] font-bold uppercase text-red-600">Talks reopen {formatDisplayDate(cooldownEndsOn)}</p>}
           </div>
           <div data-tour="trade-requirements" className="shrink-0 grid grid-cols-1 gap-1.5 text-[9px] xl:grid-cols-2">
             {[

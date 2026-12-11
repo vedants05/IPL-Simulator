@@ -373,8 +373,14 @@ export default function TacticsLineupBuilder({
                     <span className="flex min-h-4 items-center gap-1.5 leading-none text-[14px]">
                       {renderPlayerMinipreview(player)}
                       <button type="button" onClick={() => onOpenPlayer(player.id)} className="min-w-0 text-left truncate text-[14px] font-bold leading-none text-text-primary hover:underline">{player.name}</button>
-                      {player.nationality === "Overseas" && <OverseasMarker />}<InjuryStatusMarker injury={injury} /><MatchAvailabilityMarker playerId={player.id} season={availabilitySeason} date={availabilityDate} />{keeper && <span className={`inline-flex items-center px-1.5 py-0.5 font-space-mono text-[10px] font-bold leading-none ${keeper === "PT WK" ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-success/15 text-success"}`}>{keeper}</span>}</span>
-                    <span className="mt-0.5 block font-space-mono text-[12px] font-bold uppercase text-text-secondary">{roleLabel(player.role)}</span>
+                      <InjuryStatusMarker injury={injury} />
+                      <MatchAvailabilityMarker playerId={player.id} season={availabilitySeason} date={availabilityDate} />
+                    </span>
+                    <span className="mt-0.5 flex items-center gap-1.5 font-space-mono text-[12px] font-bold uppercase text-text-secondary">
+                      {roleLabel(player.role) !== keeper && roleLabel(player.role)}
+                      {player.nationality === "Overseas" && <OverseasMarker />}
+                      {keeper && <span className={`inline-flex shrink-0 items-center px-1.5 py-0.5 text-[10px] leading-none ${keeper === "PT WK" ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-success/15 text-success"}`}>{keeper}</span>}
+                    </span>
                   </div>
                   <span className="text-center font-space-mono text-[13px] font-bold text-text-primary" title="Batting rating">{player.currentBatting}</span>
                   <span className="text-center font-space-mono text-[13px] font-bold text-text-primary" title="Bowling rating">{player.currentBowling}</span>

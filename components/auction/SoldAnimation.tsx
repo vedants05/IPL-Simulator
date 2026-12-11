@@ -16,7 +16,7 @@ export default function SoldAnimation() {
   useEffect(() => {
     if (!soldFlash) return;
     const t = setTimeout(() => {
-      dismissSoldFlash();
+      if (useGameStore.getState().auction?.soldFlash === soldFlash) dismissSoldFlash();
     }, 2400);
     return () => clearTimeout(t);
   }, [soldFlash, dismissSoldFlash]);

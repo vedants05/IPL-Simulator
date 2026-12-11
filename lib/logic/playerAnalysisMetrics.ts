@@ -1,6 +1,8 @@
 import type { MatchSimulationRecord } from "./matchSimulation";
 import type { Player } from "../types";
 
+type AnalysisScorecardBowler = { id: string; balls?: number; overs?: number; runsConceded?: number; wickets?: number; dotBalls?: number };
+
 export type PlayerAnalysisFixture = {
   id: string;
   date?: string;
@@ -10,8 +12,8 @@ export type PlayerAnalysisFixture = {
   winner?: string;
   simulation?: MatchSimulationRecord;
   scorecard?: {
-    inningsA: { batting: Array<{ id: string; runs?: number; balls?: number; fours?: number; sixes?: number; dismissal?: string }>; bowling: Array<{ id: string; balls?: number; overs?: number; runsConceded?: number; wickets?: number }> };
-    inningsB: { batting: Array<{ id: string; runs?: number; balls?: number; fours?: number; sixes?: number; dismissal?: string }>; bowling: Array<{ id: string; balls?: number; overs?: number; runsConceded?: number; wickets?: number }> };
+    inningsA: { batting: Array<{ id: string; runs?: number; balls?: number; fours?: number; sixes?: number; dismissal?: string }>; bowling: AnalysisScorecardBowler[] };
+    inningsB: { batting: Array<{ id: string; runs?: number; balls?: number; fours?: number; sixes?: number; dismissal?: string }>; bowling: AnalysisScorecardBowler[] };
   };
 };
 

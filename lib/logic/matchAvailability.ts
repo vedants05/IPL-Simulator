@@ -1,3 +1,4 @@
+import { formatDisplayDate } from "./displayDate";
 import { isPlayerMajorInjured, type PlayerInjury } from "./injuries";
 
 export interface AvailabilityPeriod {
@@ -55,9 +56,9 @@ export function iplAvailabilityWindow(period: AvailabilityPeriod) {
     return `Full ${period.season} IPL season · next eligible in ${period.season + 1}`;
   }
   return [
-    period.startsOn ? `From ${period.startsOn}` : "From season opener",
-    period.endsOn ? `through ${period.endsOn}` : "end date pending",
-    period.reviewOn && `review ${period.reviewOn}`,
+    period.startsOn ? `From ${formatDisplayDate(period.startsOn)}` : "From season opener",
+    period.endsOn ? `through ${formatDisplayDate(period.endsOn)}` : "end date pending",
+    period.reviewOn && `review ${formatDisplayDate(period.reviewOn)}`,
     period.restriction,
   ].filter(Boolean).join(" · ");
 }

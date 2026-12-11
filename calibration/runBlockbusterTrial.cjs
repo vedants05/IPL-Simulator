@@ -38,7 +38,12 @@ function pageFunction(name,context){
  const js=ts.transpileModule('const extracted = '+expression+';', {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
  return new Function(...Object.keys(context),js+'; return extracted;')(...Object.values(context));
 }
-const statsFromFixtures=pageFunction('deriveIplSeasonStatsRecord',{...awards,oversFromBalls:sim.oversFromBalls});
+const statsFromFixtures=pageFunction('deriveIplSeasonStatsRecord',{
+ ...awards,
+ oversFromBalls:sim.oversFromBalls,
+ cricketOversToBalls:require('../lib/logic/careerLifecycle').cricketOversToBalls,
+ bowlingPhaseExpectedRuns:require('../lib/logic/matchSimulationStorage').bowlingPhaseExpectedRuns,
+});
 const toPlan=pageFunction('toMatchLineupPlan',{worldRules:require('../lib/logic/worldRules').worldRules});
 const legacy=pageFunction('simulationToLegacyScorecard',{});
 function seeded(seed){let h=2166136261;for(const c of seed)h=Math.imul(h^c.charCodeAt(0),16777619);return ()=>{h+=0x6D2B79F5;let t=h;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return ((t^t>>>14)>>>0)/4294967296;};}

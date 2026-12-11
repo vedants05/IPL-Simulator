@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import type { Player } from "../lib/types";
 import { internationalNamePool } from "../lib/data/internationalNames";
+import { restoreInternationalActivityName } from "../lib/logic/developerActivity";
 import {
   createInternationalCareer,
   INTERNATIONAL_TEAMS,
   internationalProgrammePreview,
   internationalProfileName,
+  internationalRankingMovement,
   internationalCareerNeedsReconcile,
   reconcileInternationalCareer,
+  restoreInternationalCareerNames,
 } from "../lib/logic/international";
 import { generateOffseasonStats } from "../lib/logic/offseasonStats";
 import { initializeCareerPlayers } from "../lib/logic/careerLifecycle";
@@ -164,7 +167,24 @@ INTERNATIONAL_TEAMS.forEach((definition) => {
   const pool = internationalNamePool(definition.name);
   assert.equal(pool.firstNames.length, 60, `${definition.name} needs 60 first names`);
   assert.equal(pool.lastNames.length, 60, `${definition.name} needs 60 surnames`);
+  for (const name of [...pool.firstNames, ...pool.lastNames]) {
+    assert.doesNotMatch(name, /\d|[a-z][A-Z]$/, `Generated name in ${definition.name}: ${name}`);
+  }
 });
+const savedWestIndiesPlayer = Object.values(state.profiles).find(p => p.id.startsWith("intl:WI:"))!;
+const legacyId = savedWestIndiesPlayer.id;
+const legacyName = "Carlos-2 DavisA";
+const oldCareer = {
+  ...state, nameRevision: undefined,
+  profiles: { ...state.profiles, [legacyId]: { ...savedWestIndiesPlayer, name: legacyName } },
+  history: [{ season: state.season - 1, series: [], fixtures: [], profileNames: { [legacyId]: legacyName, "full:nam": "Jan-Nicol Loftie-Eaton" } }],
+};
+const restored = restoreInternationalCareerNames(oldCareer);
+assert.equal(restored.profiles[legacyId].name, savedWestIndiesPlayer.name);
+assert.deepEqual(restored.history[0].profileNames, { [legacyId]: savedWestIndiesPlayer.name, "full:nam": "Jan-Nicol Loftie-Eaton" });
+assert.equal(restoreInternationalCareerNames(restored), restored);
+const oldActivity = { id: `international-squad:2032:WI:wc:2032:${legacyId}`, season: 2032, category: "international" as const, title: `${legacyName} selected for WI`, detail: "Selected for the World Cup squad." };
+assert.deepEqual(restoreInternationalActivityName(oldActivity), { ...oldActivity, title: `${savedWestIndiesPlayer.name} selected for WI` });
 state.series.forEach((series) => {
   const topFour = new Set(["IND", "AUS", "ENG", "SA"]);
   assert.equal(series.matchCount, topFour.has(series.hostCountry) || topFour.has(series.touringCountry) ? 5 : 3);
@@ -203,7 +223,24 @@ const repairedSriLankaCareer = reconcileInternationalCareer(legacySriLankaCareer
 assert.ok(repairedSriLankaCareer.teams.SL.preferredXI.indexOf("full:SL-pathirana") >= 7, "Reconciliation must repair the saved batting order");
 
 const originalProspect = structuredClone(players["IND-prospect"]);
+const openingFixture = state.fixtures.find(fixture => fixture.stage === "bilateral")!;
+const evaluateEconomy = (bowlingEconomyControl: number) => {
+  const ratedPlayers = Object.fromEntries(Object.values(players).map(profile =>
+    [profile.id, { ...profile, bowlingEconomyControl }]));
+  const result = reconcileInternationalCareer(state, 2026, openingFixture.date, ratedPlayers);
+  return result.state.fixtures.find(fixture => fixture.id === openingFixture.id)!.scoreA![0];
+};
+assert.ok(evaluateEconomy(90) < evaluateEconomy(10), "Economy control should reduce international scoring with the same bowling ability");
 const completed = reconcileInternationalCareer(state, 2026, "2026-05-31", players);
+const { rankingsBeforeMatchday, ...legacyRankings } = completed.state;
+assert.ok(rankingsBeforeMatchday, "The latest matchday must preserve its starting ranking positions");
+assert.deepEqual(internationalRankingMovement(legacyRankings), internationalRankingMovement(completed.state),
+  "Retained results should restore the same ranking movement for legacy saves");
+assert.deepEqual(internationalRankingMovement({
+  ...completed.state,
+  rankings: { IND: 93, AUS: 92, ENG: 91 },
+  rankingsBeforeMatchday: { date: rankingsBeforeMatchday.date, positions: { ENG: 1, AUS: 2, IND: 3 } },
+}), { IND: 2, AUS: 0, ENG: -2 }, "Movement should show gains and losses in places, not rating points");
 assert.ok(completed.state.fixtures.every((fixture) => fixture.played), "All elapsed fixtures must be simulated");
 assert.equal(completed.state.fixtures.filter((fixture) => fixture.stage === "final").length, 1, "World Cup must reach a final");
 completed.state.fixtures.forEach((fixture) => {

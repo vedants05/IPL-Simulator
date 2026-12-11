@@ -80,7 +80,7 @@ export default function MiniRetentionPhase() {
 
   const aiValidationErrors = useMemo(() => Object.values(teams).flatMap((aiTeam) => {
     if (aiTeam.id === userTeamId) return [];
-    const aiKeptIds = getOfficialMiniAuctionKeeps(aiTeam, currentSeason) ?? selectAIMiniAuctionKeeps(aiTeam, players, currentSeason, availabilityPeriods, [...injuryHistory, ...Object.values(activeInjuries)]);
+    const aiKeptIds = getOfficialMiniAuctionKeeps(aiTeam, currentSeason, players) ?? selectAIMiniAuctionKeeps(aiTeam, players, currentSeason, availabilityPeriods, [...injuryHistory, ...Object.values(activeInjuries)]);
     const aiValidation = validateMiniAuctionRetentions({
       team: aiTeam,
       keptIds: aiKeptIds,

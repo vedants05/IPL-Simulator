@@ -54,6 +54,7 @@ import { getTradeWindowDates, isTradeWindowOpen } from "@/lib/logic/tradeEngine"
 import { getRecordedAuctionBuys } from "@/lib/logic/auctionNews";
 import { getPlayerSeasonHistory } from "@/lib/logic/playerHistory";
 import { buildInternationalRetirementNews } from '@/lib/logic/internationalRetirementNews';
+import { buildIplRetirementNews } from '@/lib/logic/iplRetirementNews';
 import { selectTeamOfSeason } from "@/lib/logic/teamOfSeason";
 import type { ClubFigureProgression } from "@/lib/data/clubFigures";
 import { getClubLegendTradeLocks } from "@/lib/data/clubFigures";
@@ -3968,6 +3969,8 @@ export default function NewsPage({
 
     for (const article of matchStories) articleByIdentity.set(newsArticleIdentity(article), article);
     buildInternationalRetirementNews(internationalCareer, players, currentDate).forEach(article =>
+      articleByIdentity.set(newsArticleIdentity(article), { ...article, timestamp: formatDate(article.publishedAt!) }));
+    buildIplRetirementNews(players, (id) => teams[id]?.name, currentDate).forEach(article =>
       articleByIdentity.set(newsArticleIdentity(article), { ...article, timestamp: formatDate(article.publishedAt!) }));
     buildStaffNewsArticles(careerStaff, (id) => teams[id]?.name ?? (id === "league" ? "the league" : id), userTeamId, currentDate, [...HISTORICAL_LEAGUE_HISTORY, ...simulatedLeagueHistory])
       .forEach((article) => articleByIdentity.set(newsArticleIdentity(article), publicationCopy({

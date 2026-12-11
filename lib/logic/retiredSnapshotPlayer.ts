@@ -3,6 +3,7 @@ import type { Player } from "../types";
 
 export function retiredSnapshotPlayer(snapshot: HistoricalPlayerSnapshot): Player {
   return {
+    faceRecipe: snapshot.faceRecipe,
     id: snapshot.id,
     name: snapshot.name,
     age: snapshot.retirementAge,

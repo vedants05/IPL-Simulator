@@ -86,6 +86,7 @@ html:is([data-ui-design="modern"], [data-ui-design="sidebar"]) .app-subnav {
   gap: 12px;
   border-bottom-width: 1px;
 }
+html:is([data-ui-design="modern"], [data-ui-design="sidebar"]) .app-subnav-wrap { height: auto; }
 html:is([data-ui-design="modern"], [data-ui-design="sidebar"]) .app-subnav-tabs { padding-block: 0; }
 html:is([data-ui-design="modern"], [data-ui-design="sidebar"]) .app-subnav-tabs > div { gap: 2px; }
 html:is([data-ui-design="modern"], [data-ui-design="sidebar"]) .app-subnav-link {

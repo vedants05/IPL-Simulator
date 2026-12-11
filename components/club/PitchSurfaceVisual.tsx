@@ -1,6 +1,7 @@
 "use client";
 
-import { useId, useMemo } from "react";
+import { useId, useMemo, useRef, useState } from "react";
+import { Maximize2, X } from "lucide-react";
 import { getPitchSurfaceStyle } from "./pitchSurfacePalette";
 import type { CuratorPitch } from "@/lib/data/pitchCurator";
 import { pitchCondition, type PitchPreparation } from "@/lib/logic/pitchPreparation";
@@ -105,14 +106,62 @@ function PitchEnd({ direction }: { direction: 1 | -1 }) {
   );
 }
 
-/** Surface textures illustrate whole-pitch condition and carry no simulation data. */
-export default function PitchSurfaceVisual({ pitch, preparation, date, projected = false, compact = false }: {
+interface PitchSurfaceVisualProps {
   pitch: CuratorPitch;
   preparation?: PitchPreparation;
   date: string;
   projected?: boolean;
   compact?: boolean;
-}) {
+  expandable?: boolean;
+}
+
+export default function PitchSurfaceVisual({ expandable = false, ...surface }: PitchSurfaceVisualProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <>
+      <section className={surface.compact ? "relative min-w-0" : "relative min-w-0 lg:col-span-2"} aria-label="Pitch surface visualisation">
+        <PitchSurfaceDrawing {...surface} className={surface.compact ? "" : "lg:h-[230px]"} />
+        {expandable && (
+          <button
+            type="button"
+            aria-label={`Expand pitch diagram for ${surface.pitch.name}`}
+            aria-haspopup="dialog"
+            title="Expand pitch diagram"
+            className="absolute right-1 top-1 flex size-6 items-center justify-center rounded border border-border bg-surface text-text-primary shadow-sm hover:bg-accent hover:text-black focus-visible:outline-2 focus-visible:outline-accent"
+            onClick={() => {
+              dialog.current?.showModal();
+              setExpanded(true);
+            }}
+          >
+            <Maximize2 size={13} aria-hidden="true" />
+          </button>
+        )}
+      </section>
+      {expandable && (
+        <dialog
+          ref={dialog}
+          aria-labelledby={titleId}
+          className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-6xl rounded-lg border-2 border-border bg-surface p-3 text-text-primary shadow-xl backdrop:bg-black/60"
+          onClose={() => setExpanded(false)}
+        >
+          <header className="mb-3 flex items-center justify-between gap-3 border-b border-border pb-2">
+            <h3 id={titleId} className="font-anton text-lg uppercase">{surface.pitch.name}</h3>
+            <button type="button" aria-label="Close pitch diagram" className="flex size-8 shrink-0 items-center justify-center rounded border border-border hover:bg-accent hover:text-black" onClick={() => dialog.current?.close()}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          </header>
+          {expanded && <PitchSurfaceDrawing {...surface} className="max-h-[65vh] rounded" />}
+        </dialog>
+      )}
+    </>
+  );
+}
+
+/** Surface textures illustrate whole-pitch condition and carry no simulation data. */
+function PitchSurfaceDrawing({ pitch, preparation, date, projected = false, compact = false, className }: Omit<PitchSurfaceVisualProps, "expandable"> & { className: string }) {
   const id = useId();
   const seed = surfaceSeed(pitch.id);
   const cracks = useMemo(() => createCracks(seed), [seed]);
@@ -133,8 +182,7 @@ export default function PitchSurfaceVisual({ pitch, preparation, date, projected
   const paint = (name: string) => `url(#${id}-${name})`;
 
   return (
-    <section className={compact ? "min-w-0" : "min-w-0 lg:col-span-2"} aria-label="Pitch surface visualisation">
-      <svg viewBox="-480 -77.5 960 155" role="img" aria-label={`${pitch.name}, ${projected ? "projected matchday" : compact ? "example" : "current"} surface. ${pitch.type}, ${soil} soil, ${label(sliders.grassCover)} grass cover, ${label(sliders.moisture)} moisture and ${label(sliders.surfaceWear)} wear.`} className={`block h-auto w-full overflow-hidden bg-[#204e37] ${compact ? "" : "lg:h-[230px]"}`}>
+      <svg viewBox="-480 -77.5 960 155" role="img" aria-label={`${pitch.name}, ${projected ? "projected matchday" : compact ? "example" : "current"} surface. ${pitch.type}, ${soil} soil, ${label(sliders.grassCover)} grass cover, ${label(sliders.moisture)} moisture and ${label(sliders.surfaceWear)} wear.`} className={`block h-auto w-full overflow-hidden bg-[#204e37] ${className}`}>
         <defs>
           <pattern id={`${id}-outfield`} width="56" height="180" patternUnits="userSpaceOnUse">
             <rect width="28" height="180" fill="#fff" opacity=".035" />
@@ -195,6 +243,5 @@ export default function PitchSurfaceVisual({ pitch, preparation, date, projected
         <PitchEnd direction={1} />
         <PitchEnd direction={-1} />
       </svg>
-    </section>
   );
 }

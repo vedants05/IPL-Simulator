@@ -1839,12 +1839,12 @@ function MountedTeamProfilePage() {
                                 ? `Current club: ${teams[figure.currentTeamId]?.shortName ?? figure.currentTeamId}`
                                 : "Free agent"}
                           </span>
-                          {figure.clubSeasons != null && (
-                            <span className="mt-1 block font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-secondary">
-                              {figure.legacyPoints} points · {figure.clubSeasons} club {figure.clubSeasons === 1 ? "season" : "seasons"}
-                            </span>
-                          )}
                         </span>
+                        {figure.clubSeasons != null && (
+                          <span className="max-w-[46%] shrink-0 text-right font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-secondary">
+                            {figure.legacyPoints} points · {figure.clubSeasons} club {figure.clubSeasons === 1 ? "season" : "seasons"}
+                          </span>
+                        )}
                       </button>
                     ))}
                     {tierFigures.length === 0 && (

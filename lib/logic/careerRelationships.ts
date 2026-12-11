@@ -37,6 +37,8 @@ export interface CareerRelationshipState {
   processedSeasons: number[];
   processedEvents: string[];
 }
+type RelationshipBowlingFigures = { balls: number; runsConceded: number; wickets: number };
+
 export interface RelationshipMatchTeam {
   teamId: string;
   playerIds: string[];
@@ -44,6 +46,9 @@ export interface RelationshipMatchTeam {
   bowlerIds: string[];
   paceIds: string[];
   spinIds: string[];
+  bowlingFigures?: Record<string, RelationshipBowlingFigures>;
+  openingStand?: { runs: number; balls: number };
+  won?: boolean;
   captainId?: string | null;
   roleMismatchIds?: string[];
 }
@@ -137,13 +142,15 @@ type ProfileRelationshipIndex = {
 };
 // Immutable roster keys let an old career and its lookup disappear together.
 const profileIndexes = new WeakMap<Record<string, Player>, ProfileRelationshipIndex>();
+const generalRelationshipTypes = new Set(["franchise_teammates", "national_teammates", "domestic_roots"]);
 
 export function relationshipsForPerson(
   state: CareerRelationshipState,
   players: Record<string, Player>,
   staff: CareerStaffState,
   person: RelationshipPerson,
-): Array<{ record: CareerRelationship; partner: RelationshipPerson }> {
+  idol?: Player["idol"],
+): Array<{ record: CareerRelationship; partner: RelationshipPerson; description: string }> {
   const key = personKey(person);
   const dhoniStaff = key === "staff:ms-dhoni" ? person
     : !players["ms-dhoni"] && Object.values(staff.contracts).some(contract => contract.staffSlug === "ms-dhoni")
@@ -155,15 +162,49 @@ export function relationshipsForPerson(
     profileIndexes.set(players, index);
   }
   const profileRecords = index.byPerson.get(key) ?? [];
-  const formerPlayersWithCoachLinks = new Set(profileRecords
-    .filter((record) => record.type === "former_teammates" && personKey(record.subject) === key)
-    .map((record) => record.formerPlayerId).filter(Boolean));
-  return profileRecords.flatMap((record) => {
-    const carriedIntoCoaching = continuedPlayingRelationships.has(record.type);
-    if (personKey(record.subject) === key && !(carriedIntoCoaching && formerPlayersWithCoachLinks.has(record.partner.id))) return [{ record, partner: record.partner }];
-    if (record.type !== "idol" && personKey(record.partner) === key && !(carriedIntoCoaching && formerPlayersWithCoachLinks.has(record.subject.id))) return [{ record, partner: record.subject }];
-    return [];
-  }).sort((a, b) => b.record.rating - a.record.rating);
+  const formerPlayersWithCoachLinks = new Map<string, RelationshipPerson>();
+  for (const record of profileRecords) {
+    if (record.type === "former_teammates" && record.formerPlayerId && personKey(record.subject) === key) {
+      formerPlayersWithCoachLinks.set(record.formerPlayerId, record.partner);
+    }
+  }
+  const candidates = profileRecords.flatMap(record => {
+    const partner = personKey(record.subject) === key ? record.partner : record.type !== "idol" ? record.subject : undefined;
+    if (!partner) return [];
+    const coachLink = partner.kind === "player" ? formerPlayersWithCoachLinks.get(partner.id) : undefined;
+    // The former teammate record already includes the playing partnership that led to the coaching link.
+    if (coachLink && continuedPlayingRelationships.has(record.type)) return [];
+    return [{ record, partner: coachLink ?? partner }];
+  });
+  if (person.kind === "player" && idol && idol.playerId !== person.id) {
+    const partner: RelationshipPerson = { kind: "player", id: idol.playerId, name: idol.name };
+    candidates.push({
+      record: {
+        id: relationshipId("idol", person, partner), type: "idol", subject: person, partner,
+        rating: idol.rating, source: "career", reason: `Generated inspiration. ${idol.reason}`,
+        status: "active", createdSeason: 0, lastActiveSeason: 0, exposure: 0,
+      },
+      partner: formerPlayersWithCoachLinks.get(partner.id) ?? partner,
+    });
+  }
+
+  candidates.sort((a, b) => b.record.rating - a.record.rating
+    || Number(generalRelationshipTypes.has(a.record.type)) - Number(generalRelationshipTypes.has(b.record.type)));
+  const byPartner = new Map<string, typeof candidates>();
+  for (const candidate of candidates) {
+    const partnerKey = personKey(candidate.partner);
+    const relationship = byPartner.get(partnerKey);
+    if (relationship) relationship.push(candidate);
+    else byPartner.set(partnerKey, [candidate]);
+  }
+  return Array.from(byPartner.values(), ([main, ...context]) => {
+    const reason = describeCareerRelationship(main.record, players);
+    const secondary = context.find(({ record }) => record.type !== main.record.type);
+    const description = secondary
+      ? `${reason}\n\n${relationshipProfileLabel(secondary.record)}. ${describeCareerRelationship(secondary.record, players)}`
+      : reason;
+    return { ...main, description };
+  });
 }
 
 function indexProfileRelationships(state: CareerRelationshipState, players: Record<string, Player>, staff: CareerStaffState, dhoniStaff?: RelationshipPerson) {
@@ -200,10 +241,29 @@ export function relationshipSoftCap(activeSeasons: number): number {
   if (activeSeasons <= 12) return 7;
   return 8 + Math.floor((activeSeasons - 13) / 4);
 }
+
+const SHARED_COHORT_REASON = "Came through the same state youth cohort.";
+
+function domesticCohortRating(first?: Player, second?: Player): number {
+  return first && second ? 57 - 2 * Math.min(2, Math.abs(first.age - second.age)) : 53;
+}
+
+export function restoreDomesticRelationshipRatings(state: CareerRelationshipState, players: Record<string, Player>): CareerRelationshipState {
+  let records = state.records;
+  for (const record of Object.values(state.records)) {
+    if (record.type !== "domestic_roots" || record.source !== "career" || record.reason !== SHARED_COHORT_REASON || record.rating >= 53) continue;
+    const minimum = domesticCohortRating(players[record.subject.id], players[record.partner.id]);
+    if (records === state.records) records = { ...records };
+    records[record.id] = { ...record, rating: minimum };
+  }
+  return records === state.records ? state : { ...state, records };
+}
+
 function grow(record: CareerRelationship, requested: number, season: number, gains: CareerRelationshipState["seasonGains"]): CareerRelationship {
-  if (record.type === "idol" || record.type === "domestic_roots") return record;
+  if (record.type === "idol") return record;
+  const limit = record.type === "domestic_roots" ? 10 : 20;
   const previous = gains[record.id]?.season === season ? gains[record.id].amount : 0;
-  const applied = Math.max(0, Math.min(12 - previous, requested));
+  const applied = Math.max(0, Math.min(limit - previous, requested * 1.25));
   gains[record.id] = { season, amount: previous + applied };
   const total = (record.growthRemainder ?? 0) + applied;
   const whole = Math.floor(total + 1e-9);
@@ -211,7 +271,26 @@ function grow(record: CareerRelationship, requested: number, season: number, gai
   return { ...record, rating, growthRemainder: rating >= 100 ? 0 : Math.max(0, total - whole) };
 }
 
-type Evidence = { type: string; a: RelationshipPerson; b: RelationshipPerson; count: number; reason: string; score: number; milestones: Map<string, RelationshipMilestone> };
+type Evidence = { type: string; a: RelationshipPerson; b: RelationshipPerson; count: number; reason: string; score: number; performance: number; milestones: Map<string, RelationshipMilestone> };
+
+function bowlingPartnershipPerformance(first?: RelationshipBowlingFigures, second?: RelationshipBowlingFigures): number {
+  if (!first || !second || first.balls < 12 || second.balls < 12) return 0;
+  const wickets = first.wickets + second.wickets;
+  const economy = (first.runsConceded + second.runsConceded) * 6 / (first.balls + second.balls);
+  const bothContributed = [first, second].every(({ balls, runsConceded, wickets }) =>
+    runsConceded * 6 / balls <= (wickets > 0 ? 10 : 7.5));
+  if (wickets < 2 || economy > 8.5 || !bothContributed) return 0;
+  return wickets >= 4 && economy <= 8 ? 1.25 : 0.75;
+}
+
+function openingPartnershipPerformance(stand: RelationshipMatchTeam["openingStand"]): number {
+  if (!stand || stand.balls < 18 || stand.runs < 40) return 0;
+  const runRate = stand.runs * 6 / stand.balls;
+  if (runRate < 8) return 0;
+  return stand.runs >= 60 && runRate >= 9 ? 1.25 : 0.75;
+}
+
+const performanceGrowth = (item: Evidence) => Math.min(5, item.performance * 0.65);
 const continuedPlayingRelationships = new Set(["franchise_teammates", "opening_partners", "pace_tandem", "spin_twins", "personal_bond", "mentor_protege", "national_teammates"]);
 
 const matchDescriptions: Record<string, (count: number, team: string) => string> = {
@@ -298,22 +377,60 @@ function describeCoachingMatches(record: CareerRelationship): string | undefined
   return `${history}${record.subject.name} played ${matches} ${period} with ${record.partner.name} on the coaching staff.`;
 }
 
-function describeFranchiseTeammates(record: CareerRelationship, players: Record<string, Player>): string {
+function sharedFranchiseSeasons(first?: Player, second?: Player): Map<string, Set<number>> {
   const clubSeasons = new Map<string, Set<number>>();
-  const addSeason = (club: string, season: number) => {
-    const seasons = clubSeasons.get(club) ?? new Set<number>();
-    seasons.add(season);
-    clubSeasons.set(club, seasons);
-  };
-  const partnerHistory = players[record.partner.id]?.iplHistory ?? [];
-  for (const entry of players[record.subject.id]?.iplHistory ?? []) {
+  const partnerHistory = second?.iplHistory ?? [];
+  for (const entry of first?.iplHistory ?? []) {
+    const season = Number(entry.season);
     if (entry.teamId !== "UNSOLD" && entry.teamId && partnerHistory.some(other =>
       other.teamId === entry.teamId && other.season === entry.season
-    )) addSeason(entry.teamId, Number(entry.season));
+    ) && Number.isInteger(season)) {
+      const seasons = clubSeasons.get(entry.teamId) ?? new Set<number>();
+      seasons.add(season);
+      clubSeasons.set(entry.teamId, seasons);
+    }
   }
+  return clubSeasons;
+}
+
+function creditFranchiseTenure(record: CareerRelationship, players: Record<string, Player>): CareerRelationship {
+  if (record.type !== "franchise_teammates" || record.source !== "career" || record.status !== "active" || record.rating >= 86) return record;
+  const clubSeasons = sharedFranchiseSeasons(players[record.subject.id], players[record.partner.id]);
+  for (const { season, team } of record.milestones ?? []) {
+    if (!team) continue;
+    const years = clubSeasons.get(team) ?? new Set<number>();
+    years.add(season);
+    clubSeasons.set(team, years);
+  }
+  const longestTenure = Math.max(0, ...Array.from(clubSeasons.values(), years =>
+    Array.from(years).filter(season => season <= record.lastActiveSeason).length));
+  if (longestTenure < 3) return record;
+
+  // Club tenure sets a floor. Frequent shared appearances add up to six points.
+  const minimum = Math.min(80, 50 + (longestTenure - 3) * 4) + Math.min(6, Math.floor(record.exposure / 10));
+  return record.rating < minimum ? { ...record, rating: minimum } : record;
+}
+
+export function restoreFranchiseRelationshipRatings(state: CareerRelationshipState, players: Record<string, Player>): CareerRelationshipState {
+  let records = state.records;
+  for (const record of Object.values(state.records)) {
+    const updated = creditFranchiseTenure(record, players);
+    if (updated === record) continue;
+    if (records === state.records) records = { ...records };
+    records[record.id] = updated;
+  }
+  return records === state.records ? state : { ...state, records };
+}
+
+function describeFranchiseTeammates(record: CareerRelationship, players: Record<string, Player>): string {
+  const clubSeasons = sharedFranchiseSeasons(players[record.subject.id], players[record.partner.id]);
   const matchesByYear = new Map<number, number>();
   for (const milestone of record.milestones ?? []) {
-    if (milestone.team) addSeason(milestone.team, milestone.season);
+    if (milestone.team) {
+      const seasons = clubSeasons.get(milestone.team) ?? new Set<number>();
+      seasons.add(milestone.season);
+      clubSeasons.set(milestone.team, seasons);
+    }
     if (milestone.count && !milestone.detail) {
       matchesByYear.set(milestone.season, (matchesByYear.get(milestone.season) ?? 0) + milestone.count);
     }
@@ -397,6 +514,25 @@ const minimumExposure: Record<string, number> = {
   trusted_colleague: 2, mentor_coach: 2, preferred_assistant: 1, inner_circle_assistant: 1,
 };
 
+function careerStartingRating(item: Evidence, accumulated: number, milestones: RelationshipMilestone[], players: Record<string, Player>, season: number): number {
+  if (item.type === "domestic_roots") return domesticCohortRating(players[item.a.id], players[item.b.id]);
+  if (item.type === "franchise_teammates") {
+    const shared = sharedFranchiseSeasons(players[item.a.id], players[item.b.id]);
+    const earlierSeasons = new Set([...Array.from(shared.values()).flatMap(years => Array.from(years)), ...milestones.map(entry => entry.season)]
+      .filter(year => year < season));
+    return 36 + Math.min(18, Math.floor(accumulated / 3)) + Math.min(20, 5 * earlierSeasons.size);
+  }
+  return Math.min(58, 35 + Math.floor((item.score + accumulated - item.count) / 3));
+}
+
+function growDomesticContact(records: CareerRelationshipState["records"], a: RelationshipPerson, b: RelationshipPerson, matches: number, season: number, gains: CareerRelationshipState["seasonGains"]) {
+  const id = relationshipId("domestic_roots", a, b);
+  const prior = records[id];
+  if (!prior) return;
+  const refreshed = grow(prior, Math.min(8, matches * .65) * Math.max(.5, 1 - prior.rating / 210), season, gains);
+  records[id] = { ...refreshed, exposure: prior.exposure + matches, status: "active", lastActiveSeason: Math.max(prior.lastActiveSeason, season) };
+}
+
 export function progressCareerRelationships(input: {
   state: CareerRelationshipState; season: number; players: Record<string, Player>;
   developedPlayers?: Record<string, Player>;
@@ -406,7 +542,7 @@ export function progressCareerRelationships(input: {
 }): CareerRelationshipState {
   const { state, season, players, staff } = input;
   if (state.processedSeasons.includes(season)) return state;
-  const records = { ...documentedRelationships(players, staff), ...state.records };
+  const records = { ...documentedRelationships(players, staff), ...restoreDomesticRelationshipRatings(state, players).records };
   const activeSeasons = { ...state.activeSeasons };
   const pending = { ...(state.pending ?? {}) };
   const pendingMilestones = { ...state.pendingMilestones };
@@ -414,14 +550,15 @@ export function progressCareerRelationships(input: {
   const processedEvents = [...state.processedEvents];
   const evidence = new Map<string, Evidence>();
   const seen = new Set<string>();
-  const add = (type: string, a: RelationshipPerson, b: RelationshipPerson, matchId: string, reason: string, score = 1, team?: string, detail?: string) => {
+  const add = (type: string, a: RelationshipPerson, b: RelationshipPerson, matchId: string, reason: string, score = 1, team?: string, detail?: string, performance = 0) => {
     const id = relationshipId(type, a, b);
     const eventId = `${matchId}:${id}`;
     if (seen.has(eventId)) return;
     seen.add(eventId);
-    const item = evidence.get(id) ?? { type, a, b, count: 0, reason, score: 0, milestones: new Map() };
+    const item = evidence.get(id) ?? { type, a, b, count: 0, reason, score: 0, performance: 0, milestones: new Map() };
     item.count += 1;
     item.score += score;
+    item.performance += performance;
     if (matchDescriptions[type] || detail) {
       const key = team ?? "";
       const count = (item.milestones.get(key)?.count ?? 0) + 1;
@@ -435,9 +572,14 @@ export function progressCareerRelationships(input: {
     const ids = team.playerIds.filter((id) => Boolean(players[id]));
     ids.forEach((id) => activePlayerIds.add(id));
     pairwise(ids, (left, right) => add("franchise_teammates", p(left)!, p(right)!, match.id, "Regularly played together in the same franchise side.", 1, team.teamId));
-    pairwise(team.openingIds.filter((id) => Boolean(players[id])), (left, right) => add("opening_partners", p(left)!, p(right)!, match.id, "Opened the batting together repeatedly.", 2, team.teamId));
-    pairwise(team.paceIds.filter((id) => Boolean(players[id])), (left, right) => add("pace_tandem", p(left)!, p(right)!, match.id, "Bowled together in the same pace attack.", 1.5, team.teamId));
-    pairwise(team.spinIds.filter((id) => Boolean(players[id])), (left, right) => add("spin_twins", p(left)!, p(right)!, match.id, "Bowled together in the same spin attack.", 1.5, team.teamId));
+    pairwise(team.openingIds.filter((id) => Boolean(players[id])), (left, right) =>
+      add("opening_partners", p(left)!, p(right)!, match.id, "Opened the batting together repeatedly.", 2, team.teamId, undefined,
+        openingPartnershipPerformance(team.openingStand)));
+    for (const [type, bowlerIds, family] of [["pace_tandem", team.paceIds, "pace"], ["spin_twins", team.spinIds, "spin"]] as const) {
+      pairwise(bowlerIds.filter(id => Boolean(players[id])), (left, right) =>
+        add(type, p(left)!, p(right)!, match.id, `Bowled together in the same ${family} attack.`, 1.5, team.teamId, undefined,
+          bowlingPartnershipPerformance(team.bowlingFigures?.[left], team.bowlingFigures?.[right])));
+    }
   }
   for (const match of input.matches) for (const [batterId, bowlerId] of match.rivalryPairs ?? []) {
     if (p(batterId) && p(bowlerId)) add("on_field_rivalry", p(batterId)!, p(bowlerId)!, match.id, "Repeated significant batting and bowling contests.", 1.5);
@@ -452,7 +594,7 @@ export function progressCareerRelationships(input: {
     const a = players[left], b = players[right];
     if (Math.abs(a.age - b.age) <= 2) {
       const detail = a.state && a.state === b.state ? `They came through the same youth cohort in ${a.state}.` : undefined;
-      add("domestic_roots", p(left)!, p(right)!, `${season}:pathway`, "Came through the same state youth cohort.", 2, undefined, detail);
+      add("domestic_roots", p(left)!, p(right)!, `${season}:pathway`, SHARED_COHORT_REASON, 2, undefined, detail);
     }
   }));
   const mentorCandidates = new Map<string, { senior: Player; score: number }>();
@@ -583,7 +725,7 @@ export function progressCareerRelationships(input: {
         if (roles.includes("head_coach")) {
           headMatches.push(entry);
           const captain = team.captainId && p(team.captainId);
-          if (captain) add("captain_coach_synergy", captain, coach, match.id, "Captained matches under this head coach.", 1, teamId);
+          if (captain) add("captain_coach_synergy", captain, coach, match.id, "Captained matches under this head coach.", 1, teamId, undefined, team.won ? 0.5 : 0);
         }
         for (const playerId of Array.from(new Set(team.playerIds))) {
           const player = players[playerId];
@@ -659,19 +801,25 @@ export function progressCareerRelationships(input: {
       if (members.some((key) => (createdThisSeason.get(key) ?? 0) >= 1)) continue;
       const atCap = members.some((key) => Object.values(records).filter((record) => record.status === "active" && record.type !== "idol" && (personKey(record.subject) === key || personKey(record.partner) === key)).length >= relationshipSoftCap(activeSeasons[key] ?? 1));
       if (accumulated < minimum * (atCap ? 1.5 : 1)) continue;
-      records[id] = withMilestones({ id, type: item.type, subject: item.a, partner: item.b, rating: Math.min(50, 35 + Math.floor(item.score / 4)), source: "career", reason: item.reason, status: "active", createdSeason: season, lastActiveSeason: season, exposure: accumulated }, pendingMilestones[id] ?? []);
+      const milestones = pendingMilestones[id] ?? [];
+      const rating = careerStartingRating(item, accumulated, milestones, players, season) + Math.floor(performanceGrowth(item) / 2);
+      records[id] = creditFranchiseTenure(withMilestones({ id, type: item.type, subject: item.a, partner: item.b, rating, source: "career", reason: item.reason, status: "active", createdSeason: season, lastActiveSeason: season, exposure: accumulated }, milestones), players);
       delete pending[id];
       delete pendingMilestones[id];
       members.forEach((key) => createdThisSeason.set(key, (createdThisSeason.get(key) ?? 0) + 1));
     } else if (existing.type !== "idol" && existing.type !== "domestic_roots") {
-      const gain = Math.min(12, 2 + item.score / 2) * Math.max(0.4, 1 - existing.rating / 180);
+      const teammateGain = existing.type === "franchise_teammates" && existing.rating < 85 ? Math.min(2, item.count / 6) : 0;
+      const gain = Math.min(15, 2 + item.score * .65) * Math.max(.45, 1 - existing.rating / 200) + teammateGain + performanceGrowth(item);
       const milestones = Array.from(item.milestones.values());
       if (!existing.milestones?.length && milestones.some((entry) => entry.team) && continuedPlayingRelationships.has(existing.type)) {
         const shared = sharedSeasonClub(existing, players);
         if (shared) milestones.push({ season: existing.lastActiveSeason, team: shared.teamId, detail: `Both appeared for ${shared.teamId} in ${shared.season}.` });
       }
-      records[id] = withMilestones({ ...grow(existing, gain, season, seasonGains), status: "active", lastActiveSeason: season, exposure: existing.exposure + item.count }, milestones);
+      records[id] = creditFranchiseTenure(withMilestones({ ...grow(existing, gain, season, seasonGains), status: "active", lastActiveSeason: season, exposure: existing.exposure + item.count }, milestones), players);
     }
+  }
+  for (const item of candidates) {
+    if (item.type === "franchise_teammates") growDomesticContact(records, item.a, item.b, item.count, season, seasonGains);
   }
   const convertedByPlayer = new Map(Object.values(staff.generatedProfiles).map((profile) => [profile.source_player_id, profile]));
   const continuedLinks = new Set<string>();
@@ -751,11 +899,13 @@ export function applyCareerRelationshipEvent(state: CareerRelationshipState, eve
   }
   const seasonGains = { ...(state.seasonGains ?? {}) };
   const grown = prior ? grow(prior, Math.min(12, event.strength ?? 4), event.season, seasonGains) : null;
-  const rating = grown?.rating ?? Math.min(50, Math.max(35, event.strength ?? 40));
+  const initialRating = event.type === "domestic_roots"
+    ? Math.min(68, Math.max(53, event.strength ?? 53))
+    : Math.min(56, Math.max(35, event.strength ?? 40));
   return { ...state, pending, seasonGains, processedEvents: [...state.processedEvents, event.id], records: {
     ...state.records,
-    [id]: withMilestones(prior ? { ...prior, rating, status: "active", lastActiveSeason: event.season, exposure: prior.exposure + 1 }
-      : { id, type: event.type, subject: event.subject, partner: event.partner, rating, source: "career", reason: event.reason, status: "active", createdSeason: event.season, lastActiveSeason: event.season, exposure: 1 },
+    [id]: withMilestones(grown ? { ...grown, status: "active", lastActiveSeason: event.season, exposure: grown.exposure + 1 }
+      : { id, type: event.type, subject: event.subject, partner: event.partner, rating: initialRating, source: "career", reason: event.reason, status: "active", createdSeason: event.season, lastActiveSeason: event.season, exposure: 1 },
       [{ season: event.season, team: event.team, detail: event.reason }]),
   } };
 }
@@ -804,6 +954,7 @@ export function progressInternationalRelationships(input: {
   }
   const newBonds = new Map<string, number>();
   for (const [id, item] of Array.from(exposure.entries()).sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))) {
+    growDomesticContact(records, item.a, item.b, item.count, input.season, seasonGains);
     const prior = records[id];
     if (prior) {
       if (prior.type !== "idol") records[id] = withMilestones({ ...grow(prior, item.count * 2, input.season, seasonGains), status: "active", lastActiveSeason: input.season, exposure: prior.exposure + item.count }, Array.from(item.milestones.values()));
@@ -815,7 +966,9 @@ export function progressInternationalRelationships(input: {
     if (members.some((key) => (newBonds.get(key) ?? 0) >= 1)) continue;
     const atCap = members.some((key) => Object.values(records).filter((record) => record.status === "active" && record.type !== "idol" && (personKey(record.subject) === key || personKey(record.partner) === key)).length >= relationshipSoftCap(activeSeasons[key] ?? 1));
     if (pending[id] < 5 * (atCap ? 1.5 : 1)) continue;
-    records[id] = withMilestones({ id, type: "national_teammates", subject: item.a, partner: item.b, rating: 38, source: "career", reason: "Played international matches together.", status: "active", createdSeason: input.season, lastActiveSeason: input.season, exposure: pending[id] }, pendingMilestones[id]);
+    const earlierSeasons = new Set(pendingMilestones[id].filter(entry => entry.season < input.season).map(entry => entry.season));
+    const rating = 35 + Math.min(15, Math.floor(pending[id] * .65)) + Math.min(12, earlierSeasons.size * 4);
+    records[id] = withMilestones({ id, type: "national_teammates", subject: item.a, partner: item.b, rating, source: "career", reason: "Played international matches together.", status: "active", createdSeason: input.season, lastActiveSeason: input.season, exposure: pending[id] }, pendingMilestones[id]);
     delete pending[id];
     delete pendingMilestones[id];
     members.forEach((key) => newBonds.set(key, (newBonds.get(key) ?? 0) + 1));

@@ -64,21 +64,14 @@ export function getMatchDisplayName(
     (match.matchNumber ?? 0) > 70 ||
     Boolean(match.label && ["qualifier", "eliminator", "final"].some((s) => match.label!.toLowerCase().includes(s)));
 
-  if (isPlayoffStage) {
-    if (isTbdA && isTbdB) {
-      return { label: knockoutLabel ?? match.label ?? "Playoff Match", isPlayoffTbd: true };
-    }
-    if (isTbdA || isTbdB) {
-      const nameA = teams[match.teamA]?.shortName ?? "TBD";
-      const nameB = teams[match.teamB]?.shortName ?? "TBD";
-      return { label: `${nameA} v ${nameB}`, isPlayoffTbd: true };
-    }
+  if (isPlayoffStage && (isTbdA || isTbdB)) {
+    return { label: knockoutLabel ?? match.label ?? "Playoff Match", isPlayoffTbd: true };
   }
 
   const nameA = teams[match.teamA]?.shortName ?? (isTbdA ? "TBD" : match.teamA);
   const nameB = teams[match.teamB]?.shortName ?? (isTbdB ? "TBD" : match.teamB);
 
-  return { label: `${nameA} v ${nameB}`, isPlayoffTbd: false };
+  return { label: `${nameA} ${isPlayoffStage ? "vs" : "v"} ${nameB}`, isPlayoffTbd: false };
 }
 
 const TEAM_COUNT = 10;

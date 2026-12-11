@@ -1,12 +1,15 @@
 import type { T20IRetirement, Player } from "@/lib/types";
 import { generateInternationalName } from "@/lib/data/internationalNames";
-import { bilateralVenue, worldCupVenue } from "@/lib/data/internationalVenues";
-import { getRelativePhaseSignal } from "@/lib/logic/matchSimulation";
+import { bilateralVenue, internationalMatchVenues, savedInternationalVenue, worldCupVenue } from "@/lib/data/internationalVenues";
+import { assignMatchVenue, balancedMatchPitch, type MatchPitchProfile, type MatchVenueAssignment } from "@/lib/data/matchVenues";
+import { getBowlingFamily, getRelativePhaseSignal } from "@/lib/logic/matchSimulation";
+import { attributeSignal, consistencyMultiplier } from "./compactMatchAttributes";
 
 import { isT20IEligible, isT20IRetiredOn, mergeT20IRetirement, retirementRoll, t20iRetirementProbability } from './internationalRetirements';
 import { worldRules } from './worldRules';
 import { sourceT20IRetirement } from '../data/t20iRetirementStatus';
 export const INTERNATIONAL_SELECTION_REVISION = 9;
+const INTERNATIONAL_VENUE_REVISION = 1;
 
 export type InternationalRole = Player["role"];
 
@@ -69,7 +72,7 @@ export interface InternationalInningsScorecard {
   bowling: Array<[string, number, number, number]>;
 }
 
-export interface InternationalFixture {
+export interface InternationalFixture extends MatchVenueAssignment {
   id: string;
   seriesId: string;
   date: string;
@@ -134,7 +137,9 @@ export interface InternationalRetirementEvent {
 }
 export interface InternationalCareerState {
   version: 1;
+  nameRevision?: number;
   lineupRevision?: number;
+  venueRevision?: number;
   seed?: string;
   reconciledOn?: string;
   retirements?: InternationalRetirementEvent[];
@@ -148,6 +153,7 @@ export interface InternationalCareerState {
   careerStats: Record<string, InternationalPlayerStats>;
   seasonStats: Record<string, InternationalPlayerStats>;
   rankings: Record<string, number>;
+  rankingsBeforeMatchday?: { date: string; positions: Record<string, number> };
   qualifiers: string[];
   history: InternationalSeasonArchive[];
 }
@@ -306,6 +312,33 @@ function fullProfile(player: Player, id: string): InternationalPlayerProfile {
   };
 }
 
+function internationalNameForSlot(country: InternationalTeamDefinition, season: number, index: number): string {
+  return generateInternationalName(country.name, randomFor(`${country.id}:${season}:name:${index}`));
+}
+
+/** Rebuild names padded by early generators using the original player's seed. */
+export function restoreInternationalPlayerName(id: string, name: string): string {
+  if (!/-\d+\b|[a-z][A-Z](?=\s|$)/.test(name)) return name;
+  const slot = /^intl:([A-Z]+):(\d+):(\d+)$/.exec(id);
+  const country = slot && team(slot[1]);
+  return country ? internationalNameForSlot(country, Number(slot[2]), Number(slot[3])) : name;
+}
+
+export function restoreInternationalCareerNames(state: InternationalCareerState): InternationalCareerState {
+  if (state.version !== 1 || (state.nameRevision ?? 0) >= 1) return state;
+  return {
+    ...state,
+    nameRevision: 1,
+    profiles: Object.fromEntries(Object.entries(state.profiles).map(([id, profile]) =>
+      [id, { ...profile, name: restoreInternationalPlayerName(id, profile.name) }])),
+    history: state.history.map(archive => archive.profileNames ? {
+      ...archive,
+      profileNames: Object.fromEntries(Object.entries(archive.profileNames).map(([id, name]) => [id, restoreInternationalPlayerName(id, name)])),
+    } : archive),
+    retirements: state.retirements?.map(event => ({ ...event, name: restoreInternationalPlayerName(event.profileId, event.name) })),
+  };
+}
+
 function lightweightProfile(country: InternationalTeamDefinition, season: number, index: number, roleSlot = index): InternationalPlayerProfile {
   const random = randomFor(`${country.id}:${season}:profile:${index}`);
   const roles: InternationalRole[] = ["Batsman", "Batsman", "WK-Batsman", "Batsman", "All-Rounder", "All-Rounder", "Pace Bowler", "Pace Bowler", "Pace Bowler", "Spin Bowler", "Spin Bowler", "Batsman", "All-Rounder", "Pace Bowler", "Spin Bowler", "Batsman", "Pace Bowler"];
@@ -315,9 +348,8 @@ function lightweightProfile(country: InternationalTeamDefinition, season: number
   const main = Math.max(45, Math.min(91, Math.round(country.strength - 7 + spread)));
   const batting = role === "Batsman" || role === "WK-Batsman" ? main : role === "All-Rounder" ? main - 3 : Math.round(main * 0.45);
   const bowling = role === "Pace Bowler" || role === "Spin Bowler" ? main : role === "All-Rounder" ? main - 2 : Math.round(main * 0.35);
-  const nameRandom = randomFor(`${country.id}:${season}:name:${index}`);
   return {
-    id: `intl:${country.id}:${season}:${index}`, name: generateInternationalName(country.name, nameRandom), countryId: country.id,
+    id: `intl:${country.id}:${season}:${index}`, name: internationalNameForSlot(country, season, index), countryId: country.id,
     age: 20 + Math.floor(random() * 15), role, batting, bowling, captaincy: 40 + Math.floor(random() * 45),
     isWicketkeeper: role === "WK-Batsman", isOpener: slot < 2, isFinisher: slot === 5,
     aggression: 42 + Math.floor(random() * 42), consistency: 42 + Math.floor(random() * 38),
@@ -404,11 +436,16 @@ function selectXI(squad: string[], profiles: Record<string, InternationalPlayerP
       pace: row.role === "Pace Bowler" ? bowl : 0, spin: row.role === "Spin Bowler" ? bowl : 0, bowl, positions };
   });
   const coverage = Array.from({length:32}, (_, mask) => [1,2,4,8,16].filter(bit => mask & bit).length);
+  const requiredRemaining = new Array<number>(options.length + 1).fill(0);
+  for (let index = options.length - 1; index >= 0; index--) {
+    requiredRemaining[index] = requiredRemaining[index + 1] + options[index].required;
+  }
   const picked: InternationalPlayerProfile[] = [];
   const combinations = (start: number, ability: number, required: number, openers: number, keepers: number,
     batters: number, pace: number, spin: number, bowling: number, positions: number) => {
+    const missingRequired = requiredIds.size - required;
+    if (requiredRemaining[start] < missingRequired || 11 - picked.length < missingRequired) return;
     if (picked.length === 11) {
-      if (required !== requiredIds.size) return;
       const fallbackScore = ability
         - Math.max(0, 2 - openers) * 500 - Math.max(0, 1 - keepers) * 500
         - Math.max(0, 6 - batters) * 500 - Math.max(0, 5 - bowling) * 500
@@ -548,7 +585,7 @@ function createSeasonSchedule(season: number): { series: InternationalSeries[]; 
       const fixtureIds: string[] = [];
       for (let match = 1; match <= matchCount; match += 1) {
         const fixtureId = `${id}:${match}`; fixtureIds.push(fixtureId);
-        fixtures.push({ id: fixtureId, seriesId: id, date: addDays(start, (match - 1) * 3), matchNumber: match, teamA: host, teamB: away, venue: bilateralVenue(host, match, round + pair), stage: "bilateral", played: false });
+        fixtures.push({ id: fixtureId, seriesId: id, date: addDays(start, (match - 1) * 3), matchNumber: match, teamA: host, teamB: away, ...bilateralVenue(host, match, round + pair + season), stage: "bilateral", played: false });
       }
       series.push({ id, season, hostCountry: host, touringCountry: away, matchCount, fixtureIds, homeWins: 0, awayWins: 0, completed: false });
     }
@@ -564,7 +601,7 @@ function createSeasonSchedule(season: number): { series: InternationalSeries[]; 
       let game = 0;
       for (let a = 0; a < ids.length; a += 1) for (let b = a + 1; b < ids.length; b += 1) {
         const id = `wc:${season}:g${group + 1}:${game++}`;
-        fixtures.push({ id, seriesId: `wc:${season}:group:${group + 1}`, date: addDays(`${season}-01-12`, group * 2 + game), matchNumber: game, teamA: ids[a], teamB: ids[b], venue: worldCupVenue(season, group * 10 + game), stage: "world-cup-group", played: false });
+        fixtures.push({ id, seriesId: `wc:${season}:group:${group + 1}`, date: addDays(`${season}-01-12`, group * 2 + game), matchNumber: game, teamA: ids[a], teamB: ids[b], ...worldCupVenue(season, group * 3 + game - 1), stage: "world-cup-group", played: false });
       }
     }
   }
@@ -599,33 +636,74 @@ function addWorldCupStages(career: InternationalCareerState): boolean {
   if (groupGames.length && groupGames.every((fixture) => fixture.played) && !career.fixtures.some((fixture) => fixture.stage === "super-eight")) {
     const qualifiers = [1, 2, 3, 4].flatMap((group) => groupLeaders(career.fixtures, `wc:${career.season}:group:${group}`));
     const pools = [qualifiers.filter((_, index) => index % 2 === 0), qualifiers.filter((_, index) => index % 2 === 1)];
-    pools.forEach((ids, group) => { let game = 0; for (let a = 0; a < 4; a += 1) for (let b = a + 1; b < 4; b += 1) { const id = `wc:${career.season}:s${group + 1}:${game++}`; career.fixtures.push({ id, seriesId: `wc:${career.season}:super:${group + 1}`, date: addDays(`${career.season}-02-05`, group * 2 + game), matchNumber: game, teamA: ids[a], teamB: ids[b], venue: worldCupVenue(career.season, group * 6 + game, 3), stage: "super-eight", played: false }); } });
+    pools.forEach((ids, group) => { let game = 0; for (let a = 0; a < 4; a += 1) for (let b = a + 1; b < 4; b += 1) { const id = `wc:${career.season}:s${group + 1}:${game++}`; career.fixtures.push({ id, seriesId: `wc:${career.season}:super:${group + 1}`, date: addDays(`${career.season}-02-05`, group * 2 + game), matchNumber: game, teamA: ids[a], teamB: ids[b], ...worldCupVenue(career.season, group * 3 + game + 2), stage: "super-eight", played: false }); } });
     return true;
   }
   const superGames = career.fixtures.filter((fixture) => fixture.stage === "super-eight");
   if (superGames.length && superGames.every((fixture) => fixture.played) && !career.fixtures.some((fixture) => fixture.stage === "semi-final")) {
     const first = groupLeaders(career.fixtures, `wc:${career.season}:super:1`); const second = groupLeaders(career.fixtures, `wc:${career.season}:super:2`);
-    [[first[0], second[1]], [second[0], first[1]]].forEach((ids, index) => career.fixtures.push({ id: `wc:${career.season}:semi:${index + 1}`, seriesId: `wc:${career.season}:knockout`, date: addDays(`${career.season}-02-20`, index * 2), matchNumber: index + 1, teamA: ids[0], teamB: ids[1], venue: worldCupVenue(career.season, index, 7), stage: "semi-final", played: false }));
+    [[first[0], second[1]], [second[0], first[1]]].forEach((ids, index) => career.fixtures.push({ id: `wc:${career.season}:semi:${index + 1}`, seriesId: `wc:${career.season}:knockout`, date: addDays(`${career.season}-02-20`, index * 2), matchNumber: index + 1, teamA: ids[0], teamB: ids[1], ...worldCupVenue(career.season, index, "semi-final"), stage: "semi-final", played: false }));
     return true;
   }
   const semis = career.fixtures.filter((fixture) => fixture.stage === "semi-final");
   if (semis.length === 2 && semis.every((fixture) => fixture.played) && !career.fixtures.some((fixture) => fixture.stage === "final")) {
-    career.fixtures.push({ id: `wc:${career.season}:final`, seriesId: `wc:${career.season}:knockout`, date: `${career.season}-02-25`, matchNumber: 1, teamA: semis[0].winner!, teamB: semis[1].winner!, venue: worldCupVenue(career.season, 0), stage: "final", played: false }); return true;
+    career.fixtures.push({ id: `wc:${career.season}:final`, seriesId: `wc:${career.season}:knockout`, date: `${career.season}-02-25`, matchNumber: 1, teamA: semis[0].winner!, teamB: semis[1].winner!, ...worldCupVenue(career.season, 0, "final"), stage: "final", played: false }); return true;
   }
   return false;
 }
 
-function simulateInnings(batting: InternationalPlayerProfile[], bowling: InternationalPlayerProfile[], seed: string, target?: number): { score: [number, number]; card: InternationalInningsScorecard; stats: Record<string, InternationalPlayerStats> } {
+function simulateInnings(
+  batting: InternationalPlayerProfile[],
+  bowling: InternationalPlayerProfile[],
+  seed: string,
+  players: Record<string, Player>,
+  knockout: boolean,
+  pitch: MatchPitchProfile,
+  pitchRuns: number,
+  target?: number,
+): { score: [number, number]; card: InternationalInningsScorecard; stats: Record<string, InternationalPlayerStats> } {
   const random = randomFor(seed);
-  const batStrength = batting.slice(0, 7).reduce((sum, row) => sum + row.batting + ((row.aggression ?? 50) - 50) / 35, 0) / 7;
+  const fullPlayer = (profile: InternationalPlayerProfile) => profile.fullPlayerId ? players[profile.fullPlayerId] : undefined;
+  const occasionBonus = (player: Player | undefined) => (knockout ? 5 * attributeSignal(player?.bigMatchRating) : 0)
+    + (target !== undefined ? 3 * attributeSignal(player?.pressureRating) : 0);
+  const battingTraits = batting.map(profile => {
+    const player = fullPlayer(profile);
+    return {
+      aggression: attributeSignal(profile.aggression),
+      consistency: player?.battingConsistency ?? profile.consistency,
+      occasion: occasionBonus(player),
+    };
+  });
+  let batStrength = 0;
+  let aggression = 0;
+  for (let index = 0; index < 7; index++) {
+    const traits = battingTraits[index];
+    batStrength += batting[index].batting + traits.aggression * (50 / 35) + traits.occasion;
+    aggression += traits.aggression;
+  }
+  batStrength /= 7;
   const eligibleBowlers = bowling.filter(isCredibleInternationalBowlingOption);
   const bowlers = [...eligibleBowlers].sort((a, b) => b.bowling - a.bowling).slice(0, 5);
-  const bowlStrength = bowlers.reduce((sum, row) => sum + row.bowling, 0) / 5;
-  const dismissalChance = Math.max(0.18, Math.min(0.82, 0.5 + (bowlStrength - batStrength) / 85 + (random() - 0.5) * 0.46));
+  const bowlingTraits = bowlers.map(profile => {
+    const player = fullPlayer(profile);
+    const consistency = player?.bowlingConsistency ?? player?.consistency;
+    const family = getBowlingFamily(player ?? { role: profile.role, bowlingStyle: null });
+    const assistance = family ? pitch[family] : 0;
+    return {
+      economy: attributeSignal(player?.bowlingEconomyControl),
+      assistance,
+      ability: profile.bowling + occasionBonus(player)
+        + (consistency === undefined ? 0 : (random() - 0.5) * 12 * consistencyMultiplier(consistency)),
+    };
+  });
+  const bowlStrength = bowlingTraits.reduce((sum, row) => sum + row.ability, 0) / 5;
+  const runControl = bowlingTraits.reduce((sum, row) => sum + row.economy, 0) / 5;
+  const pitchAssistance = bowlingTraits.reduce((sum, row) => sum + row.assistance, 0) / 5;
+  const dismissalChance = Math.max(0.18, Math.min(0.82, 0.5 + (bowlStrength - batStrength) / 85 + pitchAssistance * 0.2 + aggression / 7 * 0.035 + (random() - 0.5) * 0.46));
   let wickets = 0;
   for (let chance = 0; chance < 10; chance += 1) if (random() < dismissalChance) wickets += 1;
   const scoringNoise = (random() + random() + random() - 1.5) * 32;
-  let runs = Math.round(164 + (batStrength - bowlStrength) * 1.05 + scoringNoise + (5 - wickets) * 4.2);
+  let runs = Math.round(164 + pitchRuns + (batStrength - bowlStrength) * 1.05 + aggression / 7 * 5 - runControl * 12 + scoringNoise + (5 - wickets) * 4.2);
   if (target) runs = Math.min(runs, target + Math.round((random() - 0.48) * 18));
   runs = Math.max(wickets === 10 ? 62 : 78, Math.min(245, runs));
   const balls = target && runs >= target
@@ -639,9 +717,13 @@ function simulateInnings(batting: InternationalPlayerProfile[], bowling: Interna
   const battingWeights = batting.slice(0, activeCount).map((player, index) => {
     const rolePhase = index < 2 ? "powerplay" : index < 6 ? "middle" : "death";
     const phaseSignal = getRelativePhaseSignal(player, "batting", rolePhase);
-    const noiseWidth = 0.7 - (player.consistency ?? 50) / 200;
-    const inningsForm = 0.3 + Math.pow(random(), 1.55) * 2.15;
-    return Math.max(0.05, player.batting / 75 * (1 + phaseSignal * 0.22) * (index < 2 ? 1.28 : index < 6 ? 1 : 0.48) * (1 - noiseWidth / 2 + random() * noiseWidth) * inningsForm);
+    const traits = battingTraits[index];
+    const formSpread = consistencyMultiplier(traits.consistency);
+    const noiseWidth = 0.45 * formSpread;
+    const formDraw = Math.pow(random(), 1.55);
+    const meanFormDraw = 1 / 2.55;
+    const inningsForm = 0.3 + (meanFormDraw + (formDraw - meanFormDraw) * formSpread) * 2.15;
+    return Math.max(0.05, (player.batting + traits.occasion) / 75 * (1 + phaseSignal * 0.22) * (index < 2 ? 1.28 : index < 6 ? 1 : 0.48) * (1 - noiseWidth / 2 + random() * noiseWidth) * inningsForm);
   });
   const totalBattingWeight = battingWeights.reduce((sum, value) => sum + value, 0);
   const runsByBatter = battingWeights.map((weight) => Math.floor(runs * weight / totalBattingWeight));
@@ -649,7 +731,7 @@ function simulateInnings(batting: InternationalPlayerProfile[], bowling: Interna
   for (let index = 0; unassignedBattingRuns > 0; index = (index + 1) % runsByBatter.length) { runsByBatter[index] += 1; unassignedBattingRuns -= 1; }
   const rawBalls = runsByBatter.map((playerRuns, index) => {
     const player = batting[index];
-    const strikeRate = Math.max(75, 112 + (player.batting - 70) + random() * 55);
+    const strikeRate = Math.max(75, 112 + (player.batting - 70) + battingTraits[index].aggression * 18 + random() * 55);
     return playerRuns > 0 ? playerRuns * 100 / strikeRate : 0;
   });
   const rawBallTotal = rawBalls.reduce((sum, value) => sum + value, 0) || 1;
@@ -671,23 +753,25 @@ function simulateInnings(batting: InternationalPlayerProfile[], bowling: Interna
   const bowlingRows: InternationalInningsScorecard["bowling"] = [];
   const bowlingBalls = bowlers.map(() => Math.floor(balls / bowlers.length));
   for (let index = 0; index < balls % bowlers.length; index += 1) bowlingBalls[index] += 1;
-  const wicketShares = bowlers.map((player) => {
+  const wicketShares = bowlers.map((player, index) => {
     const bestPhaseSignal = Math.max(
       getRelativePhaseSignal(player, "bowling", "powerplay"),
       getRelativePhaseSignal(player, "bowling", "middle"),
       getRelativePhaseSignal(player, "bowling", "death"),
     );
-    return Math.max(1, Math.pow(Math.max(1, player.bowling - 42), 1.45) * (1 + bestPhaseSignal * 0.12));
+    const { ability, assistance } = bowlingTraits[index];
+    return Math.max(1, Math.pow(Math.max(1, ability - 42), 1.45) * (1 + bestPhaseSignal * 0.12 + assistance));
   });
+  const totalWicketWeight = wicketShares.reduce((sum, value) => sum + value, 0);
   const wicketsByBowler = bowlers.map(() => 0);
   for (let wicket = 0; wicket < wickets; wicket += 1) {
-    const totalWeight = wicketShares.reduce((sum, value) => sum + value, 0);
-    let draw = random() * totalWeight;
+    let draw = random() * totalWicketWeight;
     let selected = wicketShares.length - 1;
     for (let index = 0; index < wicketShares.length; index += 1) { draw -= wicketShares[index]; if (draw <= 0) { selected = index; break; } }
     wicketsByBowler[selected] += 1;
   }
-  const concessionWeights = bowlers.map((player, index) => bowlingBalls[index] * Math.max(20, 112 - player.bowling) * (0.88 + random() * 0.24));
+  const concessionWeights = bowlingTraits.map(({ ability, economy }, index) =>
+    bowlingBalls[index] * Math.max(20, 112 - ability) * (1 - economy * 0.22) * (0.88 + random() * 0.24));
   const totalConcessionWeight = concessionWeights.reduce((sum, value) => sum + value, 0);
   const concededByBowler = concessionWeights.map((value) => Math.floor(runs * value / totalConcessionWeight));
   let unassignedRuns = runs - concededByBowler.reduce((sum, value) => sum + value, 0);
@@ -801,6 +885,50 @@ function squadForFixture(fixture: InternationalFixture, state: InternationalCare
   return squad;
 }
 
+export function orderedInternationalRankings(rankings: Record<string, number>) {
+  return Object.entries(rankings).sort((a, b) => b[1] - a[1]);
+}
+
+function rankPositions(rankings: Record<string, number>) {
+  return Object.fromEntries(orderedInternationalRankings(rankings).map(([id], index) => [id, index + 1]));
+}
+
+function applyRankingResult(rankings: Record<string, number>, fixture: InternationalFixture, winner: string) {
+  const ratingA = rankings[fixture.teamA] ?? team(fixture.teamA).strength;
+  const ratingB = rankings[fixture.teamB] ?? team(fixture.teamB).strength;
+  const expectedA = 1 / (1 + 10 ** ((ratingB - ratingA) / 18));
+  const actualA = winner === fixture.teamA ? 1 : 0;
+  const importance = fixture.stage === "bilateral" ? 1 : fixture.stage === "final" ? 1.5 : 1.2;
+  const movement = Math.max(-2.5, Math.min(2.5, (actualA - expectedA) * 2.4 * importance));
+  rankings[fixture.teamA] = Math.round((ratingA + movement) * 100) / 100;
+  rankings[fixture.teamB] = Math.round((ratingB - movement) * 100) / 100;
+}
+
+export function internationalRankingMovement(career: InternationalCareerState): Record<string, number> {
+  let baseline = career.rankingsBeforeMatchday;
+  if (!baseline) {
+    // Legacy saves can supply a baseline when their retained results reproduce the published ratings.
+    const fixtures = [...career.history.flatMap(archive => archive.fixtures), ...career.fixtures]
+      .filter(fixture => fixture.played && fixture.winner)
+      .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    const date = fixtures.at(-1)?.date;
+    if (!date) return {};
+    const replayed = initialInternationalRankings();
+    for (const fixture of fixtures) {
+      if (!baseline && fixture.date === date) baseline = { date, positions: rankPositions(replayed) };
+      applyRankingResult(replayed, fixture, fixture.winner!);
+    }
+    if (Object.entries(career.rankings).some(([id, rating]) => replayed[id] !== rating)) return {};
+  }
+  const previous = baseline?.positions ?? {};
+  return Object.fromEntries(orderedInternationalRankings(career.rankings)
+    .flatMap(([id], index) => previous[id] === undefined ? [] : [[id, previous[id] - index - 1] as const]));
+}
+
+function initialInternationalRankings() {
+  return Object.fromEntries(INTERNATIONAL_TEAMS.map(row => [row.id, row.strength]));
+}
+
 function simulateFixture(fixture: InternationalFixture, state: InternationalCareerState, players: Record<string, Player>): { fixture: InternationalFixture; playerUpdates: Record<string, Player> } {
   const home = state.teams[fixture.teamA]; const away = state.teams[fixture.teamB];
   const homeSquad = squadForFixture(fixture, state, fixture.teamA, players);
@@ -819,17 +947,18 @@ function simulateFixture(fixture: InternationalFixture, state: InternationalCare
   const xiB = selectXI(awaySquad, state.profiles, away.captainId, fixture.stage === "bilateral" ? away.pendingDebuts : {}, state.season, rotationStanding(away), fixture.date);
   home.preferredXI = xiA;
   away.preferredXI = xiB;
-  const inningsA = simulateInnings(xiA.map((id) => state.profiles[id]), xiB.map((id) => state.profiles[id]), `${fixture.id}:a`);
-  const inningsB = simulateInnings(xiB.map((id) => state.profiles[id]), xiA.map((id) => state.profiles[id]), `${fixture.id}:b`, inningsA.score[0] + 1);
+  const battingA = xiA.map(id => state.profiles[id]);
+  const battingB = xiB.map(id => state.profiles[id]);
+  const knockout = fixture.stage === "semi-final" || fixture.stage === "final";
+  const pitch = internationalMatchVenues.pitch(fixture.pitchId)?.profile ?? balancedMatchPitch;
+  const pitchRuns = pitch.runs + (randomFor(`${fixture.id}:pitch`)() - 0.5) * 6;
+  const inningsA = simulateInnings(battingA, battingB, `${fixture.id}:a`, players, knockout, pitch, pitchRuns);
+  const inningsB = simulateInnings(battingB, battingA, `${fixture.id}:b`, players, knockout, pitch, pitchRuns, inningsA.score[0] + 1);
   const winner = inningsB.score[0] > inningsA.score[0] ? fixture.teamB : fixture.teamA;
-  const ratingA = state.rankings[fixture.teamA] ?? team(fixture.teamA).strength;
-  const ratingB = state.rankings[fixture.teamB] ?? team(fixture.teamB).strength;
-  const expectedA = 1 / (1 + 10 ** ((ratingB - ratingA) / 18));
-  const actualA = winner === fixture.teamA ? 1 : 0;
-  const importance = fixture.stage === "bilateral" ? 1 : fixture.stage === "final" ? 1.5 : 1.2;
-  const movement = Math.max(-2.5, Math.min(2.5, (actualA - expectedA) * 2.4 * importance));
-  state.rankings[fixture.teamA] = Math.round((ratingA + movement) * 100) / 100;
-  state.rankings[fixture.teamB] = Math.round((ratingB - movement) * 100) / 100;
+  if (state.rankingsBeforeMatchday?.date !== fixture.date) {
+    state.rankingsBeforeMatchday = { date: fixture.date, positions: rankPositions(state.rankings) };
+  }
+  applyRankingResult(state.rankings, fixture, winner);
   const matchStats: Record<string, InternationalPlayerStats> = {};
   mergeStats(matchStats, inningsA.stats); mergeStats(matchStats, inningsB.stats);
   Object.values(matchStats).forEach((row) => { row.matches = Math.min(1, row.matches); });
@@ -861,7 +990,7 @@ function simulateFixture(fixture: InternationalFixture, state: InternationalCare
 
 export function createInternationalCareer(season: number, players: Record<string, Player>, seed = "international"): InternationalCareerState {
   const roster = buildTeams(players, season); const schedule = createSeasonSchedule(season);
-  return { version: 1, lineupRevision: INTERNATIONAL_SELECTION_REVISION, seed, retirements: [], season, ...roster, ...schedule, careerStats: {}, seasonStats: {}, rankings: Object.fromEntries(INTERNATIONAL_TEAMS.map((row) => [row.id, row.strength])), history: [] };
+  return { version: 1, nameRevision: 1, lineupRevision: INTERNATIONAL_SELECTION_REVISION, venueRevision: INTERNATIONAL_VENUE_REVISION, seed, retirements: [], season, ...roster, ...schedule, careerStats: {}, seasonStats: {}, rankings: initialInternationalRankings(), history: [] };
 }
 
 /**
@@ -877,6 +1006,7 @@ export function internationalCareerNeedsReconcile(
   players?: Record<string, Player>,
 ): boolean {
   if (state.lineupRevision !== INTERNATIONAL_SELECTION_REVISION) return true;
+  if (state.venueRevision !== INTERNATIONAL_VENUE_REVISION) return true;
   if (state.season < internationalSeasonForDate(season, currentDate)) return true;
   if (state.fixtures.some((fixture) => !fixture.played && fixture.date <= currentDate)) return true;
   if (!players) return false;
@@ -902,7 +1032,9 @@ export function internationalCareerNeedsReconcile(
   });
 }
 
-function reconcileInternationalWindow(state: InternationalCareerState | null, season: number, currentDate: string, players: Record<string, Player>): { state: InternationalCareerState; playerUpdates: Record<string, Player> } {
+// The outer reconciliation already owns a private copy of the career and its archive.
+function reconcileInternationalWindow(career: InternationalCareerState, currentDate: string, players: Record<string, Player>): { state: InternationalCareerState; playerUpdates: Record<string, Player> } {
+  const season = career.season;
   const playerUpdates: Record<string, Player> = {};
   Object.values(players).forEach((player) => {
     if (!player.isCapped || player.internationalDebutSeason === undefined || player.internationalDebutDate
@@ -916,7 +1048,6 @@ function reconcileInternationalWindow(state: InternationalCareerState | null, se
     };
   });
   const activePlayers = { ...players, ...playerUpdates };
-  let career = state?.version === 1 ? structuredClone(state) : createInternationalCareer(season, activePlayers);
   if (career.lineupRevision !== INTERNATIONAL_SELECTION_REVISION) {
     Object.values(career.teams).forEach((nationalTeam) => { nationalTeam.seriesSquads = {}; nationalTeam.seriesRested = {}; });
   }
@@ -925,13 +1056,32 @@ function reconcileInternationalWindow(state: InternationalCareerState | null, se
   career.fixtures = career.fixtures.map((fixture) => fixture.stage === "bilateral" && fixture.date.startsWith(`${career.season}-`)
     ? { ...fixture, date: `${career.season - 1}${fixture.date.slice(4)}` }
     : fixture);
-  career.fixtures = career.fixtures.map((fixture, index) => {
-    if (!fixture.venue.includes("home venue") && !fixture.venue.startsWith("T20 World Cup")) return fixture;
-    const venue = fixture.stage === "bilateral"
-      ? bilateralVenue(fixture.teamA, fixture.matchNumber, index)
-      : worldCupVenue(career.season, index, fixture.stage === "semi-final" ? 7 : 0);
-    return { ...fixture, venue };
-  });
+  if (career.venueRevision !== INTERNATIONAL_VENUE_REVISION) {
+    const identifyHistoricalVenue = (fixture: InternationalFixture) => {
+      const venue = !fixture.venueId && savedInternationalVenue(fixture.venue);
+      return venue ? { ...fixture, venueId: venue.id } : fixture;
+    };
+    career.history = career.history.map(archive => ({ ...archive, fixtures: archive.fixtures.map(identifyHistoricalVenue) }));
+    career.fixtures = career.fixtures.map((fixture, index) => {
+      if (fixture.played) return identifyHistoricalVenue(fixture);
+      if (fixture.venueId && fixture.pitchId) return fixture;
+      if (fixture.stage === "bilateral") {
+        const venue = savedInternationalVenue(fixture.venue);
+        return {
+          ...fixture,
+          ...(venue ? assignMatchVenue(venue, index) : bilateralVenue(fixture.teamA, fixture.matchNumber, index)),
+        };
+      }
+      const group = /^wc:\d+:[gs](\d+):/.exec(fixture.id);
+      const poolIndex = group ? Number(group[1]) - 1 : 0;
+      const stage = fixture.stage === "final" || fixture.stage === "semi-final" ? fixture.stage : undefined;
+      const venueIndex = stage ? fixture.matchNumber - 1 : fixture.stage === "super-eight"
+        ? poolIndex * 3 + fixture.matchNumber + 2
+        : poolIndex * 3 + fixture.matchNumber - 1;
+      return { ...fixture, ...worldCupVenue(career.season, venueIndex, stage) };
+    });
+    career.venueRevision = INTERNATIONAL_VENUE_REVISION;
+  }
   Object.entries(career.profiles).forEach(([id, profile]) => {
     if (profile.fullPlayerId && activePlayers[profile.fullPlayerId]) {
       career.profiles[id] = { ...fullProfile(activePlayers[profile.fullPlayerId], profile.countryId), lastRetirementEvaluationSeason: profile.lastRetirementEvaluationSeason };
@@ -1011,8 +1161,9 @@ function reconcileInternationalWindow(state: InternationalCareerState | null, se
     more = stageAdded || (played && career.fixtures.some((fixture) => !fixture.played && fixture.date <= currentDate));
   }
   repairInternationalEligibility(career, currentDate);
+  const fixturesById = new Map(career.fixtures.map(fixture => [fixture.id, fixture]));
   career.series = career.series.map((series) => {
-    const matches = series.fixtureIds.map((id) => career.fixtures.find((fixture) => fixture.id === id)).filter(Boolean) as InternationalFixture[];
+    const matches = series.fixtureIds.map(id => fixturesById.get(id)).filter((fixture): fixture is InternationalFixture => !!fixture);
     return { ...series, homeWins: matches.filter((match) => match.winner === series.hostCountry).length, awayWins: matches.filter((match) => match.winner === series.touringCountry).length, completed: matches.length === series.matchCount && matches.every((match) => match.played) };
   });
   career.history.forEach((archive) => {
@@ -1093,7 +1244,7 @@ function evaluateInternationalRetirements(career: InternationalCareerState, date
  * June boundary before the next year's roster is selected. Never replay results.
  */
 export function reconcileInternationalCareer(state: InternationalCareerState | null, season: number, currentDate: string, players: Record<string, Player>, seed = state?.seed ?? 'international') {
-  let career = state?.version === 1 ? structuredClone(state) : createInternationalCareer(season, players, seed);
+  let career = state?.version === 1 ? structuredClone(restoreInternationalCareerNames(state)) : createInternationalCareer(season, players, seed);
   career.seed ??= seed; career.retirements ??= [];
   if (!career.archivedAppearanceCounts) {
     career.archivedAppearanceCounts = {};
@@ -1124,7 +1275,7 @@ export function reconcileInternationalCareer(state: InternationalCareerState | n
   const runWindow = (date: string) => {
     const projectedPlayers = playersForWindow(career.season);
     if (career.reconciledOn === date && !internationalCareerNeedsReconcile(career, career.season, date, projectedPlayers)) return;
-    const result = reconcileInternationalWindow(career, career.season, date, projectedPlayers);
+    const result = reconcileInternationalWindow(career, date, projectedPlayers);
     career = result.state;
     career.reconciledOn = date;
     for (const p of Object.values(result.playerUpdates)) playerUpdates[p.id] = { ...p, age: players[p.id]?.age ?? p.age };

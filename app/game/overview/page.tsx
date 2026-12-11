@@ -1,5 +1,5 @@
 "use client";
-import { formatDisplayDate, formatLongDisplayDate } from "@/lib/logic/displayDate";
+import { formatDisplayDate, formatLongDisplayDate, formatDateKeysInText } from "@/lib/logic/displayDate";
 import { splitScorecardBatters } from "@/lib/logic/scorecardBatting";
 import ModernLayoutPortal from "@/components/shared/ModernLayoutPortal";
 import YetToBat from "@/components/match/YetToBat";
@@ -41,7 +41,7 @@ import {
 } from "@/lib/logic/careerCalendar";
 import { createDayTicker, type DayTickerController } from "@/lib/logic/dayTicker";
 import { tuneAiLineupForPitch } from "@/lib/logic/aiPitchLineup";
-import { addAiBowlingPlans } from "@/lib/logic/aiBowlingPlans";
+import { addAiBowlingPlans, autoSelectMatchTactics } from "@/lib/logic/aiBowlingPlans";
 import { applyPitchPreparation } from "@/lib/logic/pitchPreparation";
 import {
   buildAiMatchLineups,
@@ -82,6 +82,8 @@ import {
   type TeamTactics,
 } from "@/lib/logic/teamTactics";
 import {
+  buildPlayerTeamHistoryTimeline,
+  getInjuryReplacementHistoryNote,
   getPlayerSeasonHistory,
   mergePlayerIplHistory,
   protectCompletedSeasonTeamsFromTrades,
@@ -105,7 +107,7 @@ import { OTHER_LEAGUE_RECORDS } from "@/lib/data/leagueRecords";
 import { computeDynamicLeagueRecords } from "@/lib/logic/leagueRecordTracker";
 import { appendRainAffectedResultLabel, isRainAffectedMatch } from "@/lib/logic/matchWeather";
 import type { IplCareerMatchUpdate } from "@/lib/logic/iplCareerStats";
-import type { CareerReputationAchievements } from "@/lib/logic/careerLifecycle";
+import { cricketOversToBalls, type CareerReputationAchievements } from "@/lib/logic/careerLifecycle";
 import { formatStatValue } from "@/lib/logic/statFormatting";
 import { qualificationImportanceForFixture } from "@/lib/logic/qualificationImportance";
 import {
@@ -148,8 +150,10 @@ import {
 const LeagueHallOfFame = dynamic(() => import("@/components/history/LeagueHallOfFame"), { ssr: false });
 const LeagueRecords = dynamic(() => import("@/components/history/LeagueRecords"), { ssr: false });
 const MinorRecords = dynamic(() => import("@/components/history/MinorRecords"), { ssr: false });
-import { applyMinorRecordBaselineUpdates, MINOR_RECORDS, type MinorRecord } from "@/lib/data/minorRecords";
-import { isActualMinorRecordBenchmark, reconcileCumulativeMinorRecords, reconcileFastestSeasonRunInningsRecords, trackMinorRecordsOnMatchComplete, updateAllTimeBattingSeasonRecords } from "@/lib/logic/minorRecordTracker";
+import { MINOR_RECORD_BACKFILL_VERSION, applyMinorRecordBaselineUpdates, MINOR_RECORDS, type MinorRecord } from "@/lib/data/minorRecords";
+import { countBowlingHatTricks } from "@/lib/logic/bowlingHatTricks";
+import { mergeMinorRecordArchives, recoverMinorRecordArchive, collectArchivedMinorRecordAwards, collectArchivedMinorRecordHatTricks, collectArchivedMinorRecordFixtures } from "@/lib/logic/minorRecordArchive";
+import { isActualMinorRecordBenchmark, reconcileCumulativeMinorRecords, reconcileFastestSeasonRunInningsRecords, replaySeasonDeliveryMinorRecords, trackMinorRecordsOnMatchComplete, updateAllTimeBattingSeasonRecords } from "@/lib/logic/minorRecordTracker";
 const CaptaincyPage = dynamic(() => import("@/components/squad/CaptaincyPage"), { ssr: false });
 const SquadAnalysisPage = dynamic(() => import("@/components/squad/SquadAnalysisPage"), { ssr: false });
 const InjuryHubPage = dynamic(() => import("@/components/squad/InjuryHubPage"), { ssr: false });
@@ -235,6 +239,7 @@ import {
   type MatchTeamPlans,
 } from "@/lib/logic/matchSimulation";
 import {
+  bowlingPhaseExpectedRuns,
   compactMatchSimulation,
   deleteMatchSimulationsBeforeSeason,
   hasArchivedDeliveries,
@@ -315,6 +320,13 @@ interface PlayerStats {
   oversBowled: number;
   matches: number;
   battingInnings?: number;
+  battingPositionSum?: number;
+  battingContextRuns?: number;
+  bowlingContextWickets?: number;
+  bowlingExpectedRuns?: number;
+  bowlingPhaseBalls?: number;
+  developmentDotBalls?: number;
+  developmentDotBallSample?: number;
   dismissals?: number;
   highestScore: number;
   bestBowling: string;
@@ -358,6 +370,7 @@ interface ScorecardPlayer {
   wickets?: number;
   runsConceded?: number;
   maidens?: number;
+  dotBalls?: number;
   dismissal?: string;
   didNotBat?: boolean;
   wides?: number;
@@ -434,12 +447,22 @@ function deriveIplSeasonStatsRecord(
   };
 
   const addInnings = (innings: InningsScorecard, battingTeamId: string, bowlingTeamId: string) => {
-    innings.batting.forEach((player) => {
+    const inningsRuns = innings.batting.reduce((sum, batter) => sum + (batter.runs ?? 0), 0);
+    const inningsBalls = innings.batting.reduce((sum, batter) => sum + (batter.balls ?? 0), 0);
+    const inningsWickets = innings.bowling.reduce((sum, bowler) => sum + (bowler.wickets ?? 0), 0);
+    const inningsBowlingBalls = innings.bowling.reduce((sum, bowler) => sum + cricketOversToBalls(bowler.overs ?? 0), 0);
+    innings.batting.forEach((player, index) => {
       const entry = ensurePlayer(player.id, player.name, battingTeamId);
       entry.runs += player.runs ?? 0;
       entry.balls += player.balls ?? 0;
-      if (player.dismissal !== "did not bat" && ((player.balls ?? 0) > 0 || (player.runs ?? 0) > 0 || Boolean(player.dismissal))) {
+      if (!player.didNotBat && player.dismissal !== "did not bat" && ((player.balls ?? 0) > 0 || (player.runs ?? 0) > 0 || Boolean(player.dismissal))) {
         entry.battingInnings = (entry.battingInnings ?? 0) + 1;
+        const position = "battingPosition" in player && typeof player.battingPosition === "number"
+          ? player.battingPosition : index + 1;
+        entry.battingPositionSum = (entry.battingPositionSum ?? 0) + position;
+        const balls = player.balls ?? 0;
+        const teammateRate = (inningsRuns - (player.runs ?? 0) + 28) / (inningsBalls - balls + 20);
+        entry.battingContextRuns = (entry.battingContextRuns ?? 0) + balls * teammateRate;
       }
       entry.battingPerformanceBonus = (entry.battingPerformanceBonus ?? 0)
         + calculateBattingPerformanceBonus(player.runs ?? 0);
@@ -463,9 +486,10 @@ function deriveIplSeasonStatsRecord(
         + calculateBowlingPerformanceBonus(wkts, player.overs ?? 0, runs, maidens);
 
       const overs = player.overs ?? 0;
-      bowlingBalls[player.id] = (bowlingBalls[player.id] ?? 0)
-        + Math.floor(overs) * 6
-        + Math.round((overs - Math.floor(overs)) * 10);
+      const balls = cricketOversToBalls(overs);
+      bowlingBalls[player.id] = (bowlingBalls[player.id] ?? 0) + balls;
+      const teammateWicketRate = (inningsWickets - wkts + 2) / (inningsBowlingBalls - balls + 48);
+      entry.bowlingContextWickets = (entry.bowlingContextWickets ?? 0) + balls * teammateWicketRate;
 
       const currentBestWkts = parseInt(entry.bestBowling.split("/")[0]) || 0;
       const currentBestRuns = parseInt(entry.bestBowling.split("/")[1]) || 999;
@@ -506,6 +530,26 @@ function deriveIplSeasonStatsRecord(
         }
       });
 
+      for (const innings of fixture.simulation.innings) {
+        const hasDeliveries = innings.oversDetail.length > 0;
+        const phaseRuns = hasDeliveries ? bowlingPhaseExpectedRuns(innings.oversDetail) : undefined;
+        for (const bowler of innings.bowling) {
+          const entry = stats[bowler.id];
+          if (!entry) continue;
+          const expectedRuns = phaseRuns?.get(bowler.id) ?? bowler.phaseExpectedRuns;
+          if (expectedRuns !== undefined) {
+            entry.bowlingExpectedRuns = (entry.bowlingExpectedRuns ?? 0) + expectedRuns;
+            entry.bowlingPhaseBalls = (entry.bowlingPhaseBalls ?? 0) + bowler.balls;
+          }
+          if (hasDeliveries || bowler.dotBalls !== undefined) {
+            entry.developmentDotBallSample = (entry.developmentDotBallSample ?? 0) + bowler.balls;
+            entry.developmentDotBalls ??= 0;
+          }
+          if (!hasDeliveries && bowler.dotBalls !== undefined) {
+            entry.developmentDotBalls = (entry.developmentDotBalls ?? 0) + bowler.dotBalls;
+          }
+        }
+      }
       const exactMvpEvents = extractMvpEventStats(fixture.simulation);
       Object.entries(exactMvpEvents).forEach(([playerId, events]) => {
         const playerName = players?.[playerId]?.name ?? playerId;
@@ -518,6 +562,7 @@ function deriveIplSeasonStatsRecord(
           entry.sixes = (entry.sixes ?? 0) + events.sixes - (fixture.scorecard?.inningsA.batting.find(b => b.id === playerId)?.sixes ?? 0) - (fixture.scorecard?.inningsB.batting.find(b => b.id === playerId)?.sixes ?? 0);
         }
         entry.dotBalls = (entry.dotBalls ?? 0) + events.dotBalls;
+        entry.developmentDotBalls = (entry.developmentDotBalls ?? 0) + events.dotBalls;
         entry.catches = (entry.catches ?? 0) + events.catches;
         entry.stumpings = (entry.stumpings ?? 0) + events.stumpings;
         entry.runOuts = (entry.runOuts ?? 0) + events.runOuts;
@@ -657,6 +702,14 @@ function fixturesForCareerHistory(fixtures: Match[], timelineTeamId?: string, pl
       archivedResultText: fixture.simulation?.resultText ?? fixture.archivedResultText,
       stadiumId: fixture.simulation?.conditions?.stadiumId,
       battingFirstTeamId: fixture.simulation?.battingFirstTeamId,
+      minorRecordWeather: fixture.simulation?.conditions?.weather,
+      minorRecordPotmId: fixture.simulation?.playerOfTheMatchId,
+      minorRecordHatTricks: fixture.simulation?.innings.reduce<Record<string, number>>((counts, innings) => {
+        const wickets = innings.bowlingHatTricks ?? countBowlingHatTricks(innings.oversDetail.flatMap((over) => over.deliveries));
+        for (const [id, count] of Object.entries(wickets)) counts[id] = (counts[id] ?? 0) + count;
+        return counts;
+      }, {}),
+      minorRecordLineups: fixture.stage === "final" ? fixture.simulation?.lineups : undefined,
       pitchStats: players ? summarizePitchMatch(fixture, players) : undefined,
       timelineHighlights: timelineTeamId && (fixture.teamA === timelineTeamId || fixture.teamB === timelineTeamId)
         ? fixture.timelineHighlights ?? (fixture.simulation && summarizeTimelineMatch(fixture.simulation, timelineTeamId))
@@ -678,14 +731,21 @@ function buildRelationshipMatches(fixtures: Match[], players: Record<string, Pla
       const lineup = Object.values(fixture.simulation!.lineups).find((entry) => entry.teamId === teamId);
       const batting = fixture.simulation!.innings.find((innings) => innings.battingTeamId === teamId);
       const bowling = fixture.simulation!.innings.find((innings) => innings.bowlingTeamId === teamId);
-      const bowlerIds = bowling?.bowling.filter((entry) => entry.balls > 0).map((entry) => entry.id) ?? [];
+      const bowlers = bowling?.bowling.filter((entry) => entry.balls > 0) ?? [];
+      const openingIds = batting?.batting.filter((entry) => !entry.didNotBat).sort((a, b) => a.battingPosition - b.battingPosition).slice(0, 2).map((entry) => entry.id) ?? [];
+      const openingStand = openingIds.length === 2
+        ? batting?.partnerships?.find((stand) => stand.wicket === 1 && openingIds.every(id => stand.batterIds.includes(id)))
+        : undefined;
       return {
         teamId,
         playerIds: Array.from(new Set([...(lineup?.startingXI ?? []), ...(lineup?.finalXI ?? [])])),
-        openingIds: batting?.batting.filter((entry) => !entry.didNotBat).sort((a, b) => a.battingPosition - b.battingPosition).slice(0, 2).map((entry) => entry.id) ?? [],
-        bowlerIds,
-        paceIds: bowlerIds.filter((id) => players[id]?.role === "Pace Bowler"),
-        spinIds: bowlerIds.filter((id) => players[id]?.role === "Spin Bowler"),
+        openingIds,
+        openingStand: openingStand && { runs: openingStand.runs, balls: openingStand.balls },
+        bowlerIds: bowlers.map(entry => entry.id),
+        paceIds: bowlers.filter(({ id, family }) => family ? family === "pace" : players[id]?.role === "Pace Bowler").map(entry => entry.id),
+        spinIds: bowlers.filter(({ id, family }) => family ? family === "spin" : players[id]?.role === "Spin Bowler").map(entry => entry.id),
+        bowlingFigures: Object.fromEntries(bowlers.map(({ id, balls, runsConceded, wickets }) => [id, { balls, runsConceded, wickets }])),
+        won: fixture.winner === teamId,
         captainId: lineup?.captainId,
         roleMismatchIds: batting?.batting.filter((entry) => !entry.didNotBat && entry.battingPosition >= 4 && players[entry.id]?.isOpener).map((entry) => entry.id) ?? [],
       };
@@ -976,13 +1036,11 @@ function ClubSectionSummaryTile({
 }
 
 function PitchCuratorSummaryTile({
-  stadiumName,
   pitchName,
   pitchCount,
   scoreRange,
   onOpen,
 }: {
-  stadiumName: string;
   pitchName: string;
   pitchCount: number;
   scoreRange: string;
@@ -997,7 +1055,6 @@ function PitchCuratorSummaryTile({
       <div className="mb-3 flex items-start justify-between gap-3 border-b border-[#16130f]/10 pb-2">
         <div>
           <div className="font-anton text-[14px] uppercase text-text-primary">PITCH CURATOR</div>
-          <div className="mt-1 truncate font-space-mono text-[7px] font-bold uppercase text-text-secondary">{stadiumName}</div>
         </div>
         <span className="rounded-full bg-accent/15 px-2 py-1 font-space-mono text-[7px] font-bold uppercase text-accent">
           {pitchCount} pitches
@@ -1018,14 +1075,12 @@ function PitchCuratorSummaryTile({
 }
 
 function StadiumManagementSummaryTile({
-  stadiumName,
   capacity,
   straightMetres,
   wideMetres,
   outfieldSpeed,
   onOpen,
 }: {
-  stadiumName: string;
   capacity: number;
   straightMetres: number;
   wideMetres: number;
@@ -1046,9 +1101,6 @@ function StadiumManagementSummaryTile({
       <div className="mb-3 flex w-[48%] items-start gap-2 pb-2">
         <div className="min-w-0">
           <div className="font-anton text-[14px] uppercase text-text-primary">STADIUM MANAGEMENT</div>
-          <div className="mt-1 truncate font-space-mono text-[7px] font-bold uppercase text-text-secondary">
-            {stadiumName}
-          </div>
         </div>
       </div>
       <div className="w-[42%]">
@@ -1382,6 +1434,7 @@ function OverviewPageContent() {
   const [seasonStartBowlingAbilities, setSeasonStartBowlingAbilities] = useState<Record<string, number>>({});
   const [minorRecords, setMinorRecords] = useState<MinorRecord[]>(MINOR_RECORDS);
   const minorRecordsRef = useRef<MinorRecord[]>(MINOR_RECORDS);
+  const restoredDeliveryRecordsRef = useRef<string | null>(null);
   const minorRecordsPreviewRef = useRef<HTMLDivElement>(null);
   const [minorRecordsPreviewCapacity, setMinorRecordsPreviewCapacity] = useState(1);
   const [inbox, setInbox] = useState<CareerEmail[]>([]);
@@ -1409,18 +1462,46 @@ function OverviewPageContent() {
   }, [minorRecords]);
 
   const pureIplStats = useMemo(() => deriveIplSeasonStatsRecord(fixtures, players), [fixtures, players]);
+  const historicalRecordPlayers = useMemo(() => ({
+    ...Object.fromEntries(Object.values(retiredPlayerSnapshots).map((player) => [player.id, retiredSnapshotPlayer(player)])),
+    ...players,
+  }), [players, retiredPlayerSnapshots]);
+  const pastRecordFixtures = useMemo(() => collectArchivedMinorRecordFixtures(careerSeasonArchives, currentSeason), [careerSeasonArchives, currentSeason]);
+  const pastRecordAwards = useMemo(() => collectArchivedMinorRecordAwards(careerSeasonArchives, currentSeason), [careerSeasonArchives, currentSeason]);
+  const pastRecordHatTricks = useMemo(() => collectArchivedMinorRecordHatTricks(careerSeasonArchives, currentSeason), [careerSeasonArchives, currentSeason]);
   useEffect(() => {
     if (!isCareerLoaded || fixtures.length === 0) return;
     setMinorRecords((currentRecords) => reconcileCumulativeMinorRecords(
       reconcileFastestSeasonRunInningsRecords(currentRecords, fixtures, teams, currentSeason),
       fixtures,
       pureIplStats,
-      players,
+      historicalRecordPlayers,
       teams,
       currentSeason,
       auction?.saleHistory ?? [],
+      pastRecordAwards,
+      pastRecordHatTricks,
+      pastRecordFixtures,
     ));
-  }, [auction?.saleHistory, currentSeason, fixtures, isCareerLoaded, players, pureIplStats, teams]);
+  }, [auction?.saleHistory, currentSeason, fixtures, historicalRecordPlayers, isCareerLoaded, pastRecordAwards, pastRecordFixtures, pastRecordHatTricks, pureIplStats, teams]);
+
+  useEffect(() => {
+    if (!isCareerLoaded || restoredDeliveryRecordsRef.current === matchArchiveCareerId) return;
+    const savedFixtures = fixturesRef.current.filter((fixture) => fixture.played && fixture.scorecard);
+    if (!savedFixtures.length) return;
+    let cancelled = false;
+    // Recover delivery records from the active save before these larger
+    // match files are removed at rollover.
+    void loadMatchSimulations(matchArchiveCareerId, savedFixtures.map(({ id }) => id)).then((simulations) => {
+      if (cancelled) return;
+      restoredDeliveryRecordsRef.current = matchArchiveCareerId;
+      if (!Object.keys(simulations).length) return;
+      const completeFixtures = savedFixtures.map((fixture) => ({ ...fixture, simulation: simulations[fixture.id] ?? fixture.simulation }));
+      const { players: recordPlayers, teams: recordTeams } = useGameStore.getState();
+      setMinorRecords((records) => replaySeasonDeliveryMinorRecords(records, completeFixtures, recordTeams, currentSeason, recordPlayers));
+    }).catch((error) => console.error("Unable to restore delivery records:", error));
+    return () => { cancelled = true; };
+  }, [currentSeason, isCareerLoaded, matchArchiveCareerId]);
 
   useEffect(() => {
     const preview = minorRecordsPreviewRef.current;
@@ -1873,7 +1954,8 @@ function OverviewPageContent() {
       dayMatches,
       hasAuction: dateString === auctionDateString,
       hasRetention: dateString === retentionDateString,
-      hasUserMatch: dayMatches.some((match) => match.teamA === userTeamId || match.teamB === userTeamId),
+      hasUserMatch: dayMatches.some((match) =>
+        (match.teamA === userTeamId || match.teamB === userTeamId) && !getMatchDisplayName(match, teams).isPlayoffTbd),
       isAnnouncement: dateString === formattedAnnouncementDate,
       isTradeWindowOpening: dateString === calendarTradeWindow?.startsOn,
       isTradeWindowClosing: dateString === calendarTradeWindow?.endsOn,
@@ -1946,8 +2028,35 @@ function OverviewPageContent() {
   // Load and save state from LocalStorage
   useEffect(() => {
     setIsCareerLoaded(false);
+    const { minorRecordArchive, careerSeasonArchives, retiredPlayerSnapshots, saveMinorRecordArchive } = useGameStore.getState();
     const careerStorageKey = careerSnapshotStorageKey(saveId, userTeamId);
     const saved = readCareerSnapshot(localStorage, saveId, userTeamId)?.serialized;
+    let liveSeasonEvidence: Parameters<typeof recoverMinorRecordArchive>[5];
+    const pastArchives = careerSeasonArchives.filter((archive) => archive.season < currentSeason);
+    const backfillRecords = pastArchives.length > 0 && (
+      minorRecordArchive?.backfillVersion !== MINOR_RECORD_BACKFILL_VERSION
+      || minorRecordArchive.throughSeason < Math.max(...pastArchives.map((archive) => archive.season))
+    );
+    let archivedRecords = applyMinorRecordBaselineUpdates(minorRecordArchive?.records ?? []);
+    if (backfillRecords) {
+      try {
+        const activeSnapshot = saved ? parseCareerSnapshot(saved) : undefined;
+        const activeFixtures: Match[] = Number(activeSnapshot?.season) === currentSeason ? activeSnapshot?.fixtures ?? [] : [];
+        liveSeasonEvidence = {
+          playerStats: deriveIplSeasonStatsRecord(activeFixtures, players),
+          playerMatchLogs: buildPlayerSeasonMatchLogs(activeFixtures),
+        };
+      } catch {
+        // Unreadable live data cannot establish earlier career totals.
+      }
+      const recovered = recoverMinorRecordArchive(pastArchives, teams, players, retiredPlayerSnapshots, currentSeason, liveSeasonEvidence);
+      archivedRecords = mergeMinorRecordArchives(archivedRecords, recovered);
+    }
+    const persistRecoveredRecords = () => {
+      if (!backfillRecords) return;
+      const throughSeason = Math.max(minorRecordArchive?.throughSeason ?? 0, ...pastArchives.map((archive) => archive.season));
+      saveMinorRecordArchive(throughSeason, archivedRecords);
+    };
     if (saved) {
       try {
         const parsed = parseCareerSnapshot(saved);
@@ -1966,6 +2075,9 @@ function OverviewPageContent() {
           : Number.isFinite(Number(parsed.season))
             ? Number(parsed.season)
             : NaN;
+        const savedRecords = Array.isArray(parsed.minorRecords) && parsed.minorRecords.length
+          ? applyMinorRecordBaselineUpdates(parsed.minorRecords)
+          : null;
 
         // Season statistics are deliberately isolated by year. A career save
         // left behind by the previous season must never seed the new cap race.
@@ -1973,9 +2085,14 @@ function OverviewPageContent() {
           (Number.isFinite(savedSeason) && savedSeason !== currentSeason)
           || (Number.isFinite(Number(parsed.season)) && Number(parsed.season) !== currentSeason)
         ) {
+          if (savedRecords && savedSeason < currentSeason && savedSeason >= (minorRecordArchive?.throughSeason ?? 0)) {
+            archivedRecords = mergeMinorRecordArchives(savedRecords, archivedRecords);
+            saveMinorRecordArchive(Math.max(savedSeason, ...pastArchives.map((archive) => archive.season)), archivedRecords);
+          } else persistRecoveredRecords();
           localStorage.removeItem(careerStorageKey);
           localStorage.removeItem(legacyCareerSnapshotStorageKey(userTeamId));
-          initCareer();
+          careerSaveStateRef.current = null;
+          initCareer(archivedRecords);
           setIsCareerLoaded(true);
           return;
         }
@@ -2098,12 +2215,20 @@ function OverviewPageContent() {
           parsed.seasonStartBowlingAbilities = loadedSeasonStartBowlingAbilities;
           writeCareerSnapshot(localStorage, careerStorageKey, parsed);
         }
-        const loadedRecords = reconcileFastestSeasonRunInningsRecords(applyMinorRecordBaselineUpdates(
-          Array.isArray(parsed.minorRecords) && parsed.minorRecords.length > 0
-            ? parsed.minorRecords
-            : MINOR_RECORDS,
-        ), parsed.fixtures ?? [], teams, currentSeason);
+        persistRecoveredRecords();
+        const recordSeed = savedRecords ? mergeMinorRecordArchives(savedRecords, archivedRecords) : archivedRecords;
+        const recordFixtures: Match[] = parsed.fixtures ?? [];
+        const activeRecords = [...recordFixtures].filter((fixture) => fixture.played && fixture.scorecard)
+          .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? "") || a.matchNumber - b.matchNumber)
+          .reduce((records, fixture) => trackMinorRecordsOnMatchComplete(
+            fixture, records, teams, currentSeason, undefined, { players },
+          ).updatedRecords, recordSeed);
+        const loadedRecords = reconcileFastestSeasonRunInningsRecords(
+          updateAllTimeBattingSeasonRecords(activeRecords, parsed.playerStats ?? {}, teams, currentSeason),
+          recordFixtures, teams, currentSeason,
+        );
         parsed.minorRecords = loadedRecords;
+        minorRecordsRef.current = loadedRecords;
         setMinorRecords(loadedRecords);
         // Historical views use compact league/knockout summaries; full
         // scorecards and delivery archives are only needed for the active
@@ -2310,7 +2435,8 @@ function OverviewPageContent() {
     } else {
       // Initialize Career
       careerSaveStateRef.current = null;
-      initCareer();
+      persistRecoveredRecords();
+      initCareer(archivedRecords);
     }
     setIsCareerLoaded(true);
   }, [userTeamId, saveId]);
@@ -2334,6 +2460,7 @@ function OverviewPageContent() {
       fixtures,
       standings,
       playerStats,
+      minorRecords: minorRecordsRef.current,
       seasonStartBattingAbilities,
       seasonStartBattingAbilitiesSeason: currentSeason,
       seasonStartBowlingAbilities,
@@ -2535,6 +2662,7 @@ function OverviewPageContent() {
       standings,
       playerStats: iplStatsMap,
       playerMatchLogs: buildPlayerSeasonMatchLogs(fixtures),
+      minorRecordAuctionSales: auction?.saleHistory.map(({ playerId, teamId, price }) => ({ playerId, teamId, price })),
       relationshipMatches: buildRelationshipMatches(fixtures, players),
       reputationAchievements: buildCareerReputationAchievements(fixtures, playerStats, seasonAwards, players),
       leagueRecords: computeDynamicLeagueRecords(
@@ -2561,7 +2689,7 @@ function OverviewPageContent() {
 
 
   // Initialize all career details
-  const initCareer = () => {
+  const initCareer = (archivedRecords: MinorRecord[]) => {
     if (!userTeam) return;
     const squad = userTeam.squad
       .map((id) => players[id])
@@ -2627,7 +2755,8 @@ function OverviewPageContent() {
     setPlayerStats({});
     setSeasonStartBattingAbilities(initialSeasonStartBattingAbilities);
     setSeasonStartBowlingAbilities(initialSeasonStartBowlingAbilities);
-    setMinorRecords(MINOR_RECORDS);
+    minorRecordsRef.current = archivedRecords;
+    setMinorRecords(archivedRecords);
     setRetentionDeadline(nextRetentionDeadline);
     setBattingFirstXI(initialBattingFirstXI);
     setBowlingFirstXI(initialBowlingFirstXI);
@@ -2646,7 +2775,7 @@ function OverviewPageContent() {
       seasonStartBattingAbilitiesSeason: currentSeason,
       seasonStartBowlingAbilities: initialSeasonStartBowlingAbilities,
       seasonStartBowlingAbilitiesSeason: currentSeason,
-      minorRecords: MINOR_RECORDS,
+      minorRecords: archivedRecords,
       retentionDeadline: nextRetentionDeadline,
       battingFirstXI: initialBattingFirstXI,
       bowlingFirstXI: initialBowlingFirstXI,
@@ -3514,6 +3643,7 @@ function OverviewPageContent() {
         wickets: entry.wickets,
         runsConceded: entry.runsConceded,
         maidens: entry.maidens,
+        dotBalls: entry.dotBalls,
         wides: entry.wides,
         noBalls: entry.noBalls,
       })),
@@ -4027,7 +4157,8 @@ ${getInjuryReturnLabel(injury, getSeasonFinalDate())}${replacementEligible
       nextPlayerStats,
       teams,
       currentSeason,
-    ), nextFixtures, nextPlayerStats, players, teams, currentSeason, auction?.saleHistory ?? []);
+    ), nextFixtures, nextPlayerStats, historicalRecordPlayers, teams, currentSeason, auction?.saleHistory ?? [],
+      pastRecordAwards, pastRecordHatTricks);
     let nextInbox = inbox;
     if (recordCheck.brokenRecordNotices.length > 0 || nextMinorRecords !== recordCheck.updatedRecords) {
       minorRecordsRef.current = nextMinorRecords;
@@ -4404,7 +4535,8 @@ This record has been officially verified and added to the IPL Minor Records arch
         nextPlayerStats,
         teams,
         currentSeason,
-      ), nextFixtures, nextPlayerStats, players, teams, currentSeason, auction?.saleHistory ?? []);
+      ), nextFixtures, nextPlayerStats, historicalRecordPlayers, teams, currentSeason, auction?.saleHistory ?? [],
+        pastRecordAwards, pastRecordHatTricks);
       if (recordCheck.brokenRecordNotices.length > 0) {
         allNotices.push(...recordCheck.brokenRecordNotices);
       }
@@ -4673,6 +4805,7 @@ This record has been officially verified and added to the IPL Minor Records arch
         standings,
         playerStats: statsRecord,
         playerMatchLogs: buildPlayerSeasonMatchLogs(fixturesRef.current),
+        minorRecordAuctionSales: auction?.saleHistory.map(({ playerId, teamId, price }) => ({ playerId, teamId, price })),
         relationshipMatches: buildRelationshipMatches(fixturesRef.current, players),
         reputationAchievements: buildCareerReputationAchievements(fixturesRef.current, statsRecord, seasonAwards, players),
         leagueRecords: computeDynamicLeagueRecords(
@@ -4701,6 +4834,15 @@ This record has been officially verified and added to the IPL Minor Records arch
     };
     // The completed totals are safely archived above; live totals now belong
     // to the new season and must start from zero before advancing the season.
+    const finalRecords = reconcileCumulativeMinorRecords(
+      reconcileFastestSeasonRunInningsRecords(
+        updateAllTimeBattingSeasonRecords(minorRecordsRef.current, statsRecord, teams, currentSeason),
+        fixturesRef.current, teams, currentSeason,
+      ),
+      fixturesRef.current, statsRecord, historicalRecordPlayers, teams, currentSeason, auction?.saleHistory ?? [],
+      pastRecordAwards, pastRecordHatTricks, pastRecordFixtures,
+    );
+    useGameStore.getState().saveMinorRecordArchive(currentSeason, finalRecords);
     playerStatsRef.current = {};
     setPlayerStats({});
     careerSaveStateRef.current = null;
@@ -5552,6 +5694,9 @@ This record has been officially verified and added to the IPL Minor Records arch
         const history = currentEntry ? upsertPlayerContractHistory(mergedHistory, currentEntry) : mergedHistory;
         return protectCompletedSeasonTeamsFromTrades(history, detailedPlayer.id, tradeRecords);
       })()
+    : [];
+  const teamHistoryTimeline = detailedPlayer
+    ? buildPlayerTeamHistoryTimeline(detailedPlayerHistory, detailedPlayer.id, tradeRecords)
     : [];
   const iplSeasonStats = useMemo(() => {
     const inSeason = (fixture: Match) => !fixture.date || Number(fixture.date.slice(0, 4)) === currentSeason;
@@ -6756,7 +6901,8 @@ This record has been officially verified and added to the IPL Minor Records arch
                       {dayMatches.length > 0 && (
                         <div className="w-full space-y-0.5">
                           {dayMatches.slice(0, 2).map((match) => {
-                            const isUserGame = match.teamA === userTeamId || match.teamB === userTeamId;
+                            const display = getMatchDisplayName(match, teams);
+                            const isUserGame = !display.isPlayoffTbd && (match.teamA === userTeamId || match.teamB === userTeamId);
                             const opponentId = match.teamA === userTeamId ? match.teamB : match.teamA;
                             const opponent = teams[opponentId];
 
@@ -6767,9 +6913,9 @@ This record has been officially verified and added to the IPL Minor Records arch
                                   ${isUserGame ? "text-white" : "border border-border/40 bg-[#16130f]/5 text-text-primary"}`}
                                 style={isUserGame && userTeam ? { backgroundColor: userTeam.primaryColor, color: userTeam.secondaryColor } : undefined}
                               >
-                                {isUserGame
+                                {isUserGame && !getKnockoutStageLabel(match)
                                   ? `${match.played ? (match.winner === userTeamId ? "W" : "L") : "Playing"} · vs ${opponent?.shortName ?? opponentId}`
-                                  : `${teams[match.teamA]?.shortName ?? match.teamA} v ${teams[match.teamB]?.shortName ?? match.teamB}`}
+                                  : display.label}
                               </div>
                             );
                           })}
@@ -6811,9 +6957,9 @@ This record has been officially verified and added to the IPL Minor Records arch
           ---------------------------------------------------------------------- */}
       <section className="season-content-column app-theme-background flex-grow flex flex-col overflow-hidden bg-bg">
         {/* Top Sub-navigation Bar */}
-        <header className="app-subnav border-b-2 border-hairline bg-surface shrink-0 px-8 py-3 flex items-center justify-between">
-          <div className="app-subnav-tabs min-w-0 flex-1 overflow-x-auto py-1">
-            <div className="flex w-max min-w-full gap-1">
+        <header className={`app-subnav border-b-2 border-hairline bg-surface shrink-0 px-8 py-3 flex items-center justify-between${activeTab === "club" ? " app-subnav-wrap flex-wrap gap-x-1" : ""}`}>
+          <div className={`app-subnav-tabs min-w-0 flex-1 py-1${activeTab === "club" ? " max-sm:basis-full" : " overflow-x-auto"}`}>
+            <div className={`flex gap-1${activeTab === "club" ? " flex-wrap" : " w-max min-w-full"}`}>
             {activeSubTabs.map((subtab) => {
               const isActive = activeSubTab === subtab;
               return (
@@ -6822,7 +6968,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                   data-subtab={subtab}
                   data-active={isActive ? "true" : "false"}
                   onClick={() => setActiveSubTab(subtab)}
-                  className={`app-subnav-link px-4 py-1.5 text-[10px] font-space-mono font-bold tracking-widest uppercase border-[1.5px] rounded transition-all duration-150 active:scale-95
+                  className={`app-subnav-link ${activeTab === "club" ? "whitespace-nowrap px-[11px] min-[1400px]:px-3.5" : "px-4"} py-1.5 text-[10px] font-space-mono font-bold tracking-widest uppercase border-[1.5px] rounded transition-all duration-150 active:scale-95
                     ${isActive 
                       ? "bg-[var(--ink)] text-bg border-[var(--ink)]" 
                       : "bg-surface text-text-secondary border-transparent hover:bg-[#16130f]/5"}`}
@@ -6884,7 +7030,7 @@ This record has been officially verified and added to the IPL Minor Records arch
         </header>
 
         {/* Dynamic Detail Body Screen */}
-        <div data-season-section={activeTab} data-season-view={activeSubTab} className={`season-page-content flex min-h-0 flex-1 flex-col ${activeTab === "history" ? "compact-history" : ""} ${activeSubTab === "board" ? "overflow-hidden" : activeSubTab === "overview"
+        <div data-season-section={activeTab} data-season-view={activeSubTab} className={`season-page-content flex min-h-0 flex-1 flex-col ${activeTab === "history" ? "compact-history" : ""} ${activeTab === "history" && activeSubTab === "leaguehalloffame" ? "overflow-hidden !p-0" : activeSubTab === "board" ? "overflow-hidden" : activeSubTab === "overview"
           ? "overflow-y-auto p-8"
           : activeTab === "history" || (activeTab === "league" && activeSubTab === "minorrecords")
             ? "overflow-y-auto p-8"
@@ -6923,7 +7069,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                         </div>
                       ) : inboxThreads.slice(0, 5).map((thread) => {
                         const daysAgo = daysBetweenDateKeys(thread.latest.date.slice(0, 10), currentDate);
-                        const relativeDate = daysAgo === 0 ? "Today" : daysAgo === 1 ? "Yesterday" : daysAgo > 1 ? `${daysAgo} days ago` : formatDisplayDate(thread.latest.date).replace(/-/g, "/");
+                        const relativeDate = daysAgo === 0 ? "Today" : daysAgo === 1 ? "Yesterday" : daysAgo > 1 ? `${daysAgo} days ago` : formatDisplayDate(thread.latest.date);
                         return (
                         <div
                           key={thread.threadId}
@@ -6940,13 +7086,13 @@ This record has been officially verified and added to the IPL Minor Records arch
                         >
                               <div className="break-words text-[11px] font-extrabold uppercase leading-tight text-text-primary">{thread.latest.sender}</div>
                               <div className="flex min-w-0 items-center gap-2">
-                                <div className={`min-w-0 break-words text-[11px] leading-snug text-text-primary ${thread.unreadCount > 0 ? "font-extrabold" : "font-semibold"}`}>{thread.latest.subject}</div>
+                                <div className={`min-w-0 break-words text-[11px] leading-snug text-text-primary ${thread.unreadCount > 0 ? "font-extrabold" : "font-semibold"}`}>{formatDateKeysInText(thread.latest.subject)}</div>
                                 {thread.messages.length > 1 && (
                                   <span className="ml-auto shrink-0 rounded-full bg-black/[0.055] px-1.5 py-0.5 font-space-mono text-[8px] text-text-secondary dark:bg-white/[0.07]">{thread.messages.length}</span>
                                 )}
                               </div>
-                              <div className="break-words text-[10px] leading-snug text-text-secondary">{thread.latest.preview}</div>
-                              <time dateTime={thread.latest.date} title={formatDisplayDate(thread.latest.date).replace(/-/g, "/")} className="shrink-0 font-space-mono text-[8px] leading-snug text-text-secondary/80">{relativeDate}</time>
+                              <div className="break-words text-[10px] leading-snug text-text-secondary">{formatDateKeysInText(thread.latest.preview)}</div>
+                              <time dateTime={thread.latest.date} title={formatDisplayDate(thread.latest.date)} className="shrink-0 font-space-mono text-[8px] leading-snug text-text-secondary/80">{relativeDate}</time>
                         </div>
                       ); })}
                     </FittedInboxPreviews>
@@ -7120,7 +7266,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                               key={`mini-${dateString}`}
                               className={`relative min-h-0 rounded-sm border p-1 font-space-mono text-[9px] font-bold leading-none text-text-primary ${surfaceClass} ${ringClass}`}
                               title={[
-                                dateString,
+                                formatDisplayDate(dateString),
                                 isCurrentDay ? "Current in-game day" : "",
                                 dayData.hasAuction ? "Auction Day" : "",
                                 dayData.hasRetention ? "Retention Deadline" : "",
@@ -7137,17 +7283,16 @@ This record has been officially verified and added to the IPL Minor Records arch
                               {dayData.dayMatches.length > 0 && (
                                 <div className="absolute inset-x-0.5 bottom-0.5 top-[14px] flex flex-col justify-end gap-px overflow-hidden">
                                   {dayData.dayMatches.slice(0, 2).map((match) => {
-                                    const isTbdA = !match.teamA || match.teamA === PLAYOFF_TBD_TEAM_ID || match.teamA.includes("TBD");
-                                    const isTbdB = !match.teamB || match.teamB === PLAYOFF_TBD_TEAM_ID || match.teamB.includes("TBD");
                                     const display = getMatchDisplayName(match, teams);
-                                    const isUserGame = (match.teamA === userTeamId || match.teamB === userTeamId) && !isTbdA && !isTbdB;
+                                    const isPlayoff = Boolean(getKnockoutStageLabel(match));
+                                    const isUserGame = match.teamA === userTeamId || match.teamB === userTeamId;
                                     const opponentId = match.teamA === userTeamId ? match.teamB : match.teamA;
                                     const opponent = teams[opponentId];
                                     const teamALabel = !match.teamA || match.teamA === PLAYOFF_TBD_TEAM_ID ? "TBD" : teams[match.teamA]?.shortName ?? match.teamA;
                                     const teamBLabel = !match.teamB || match.teamB === PLAYOFF_TBD_TEAM_ID ? "TBD" : teams[match.teamB]?.shortName ?? match.teamB;
                                     const fixtureTextClass = `${teamALabel.length + teamBLabel.length > 6 ? "text-[6px]" : "text-[8px]"} whitespace-nowrap`;
 
-                                    if (isTbdA && isTbdB && display.isPlayoffTbd) {
+                                    if (display.isPlayoffTbd) {
                                       return (
                                         <div
                                           key={`mini-fixture-${match.id}`}
@@ -7169,7 +7314,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                                           className="whitespace-nowrap rounded-[2px] border border-white/20 px-1 py-0.5 shadow-sm"
                                           style={opponent ? { backgroundColor: opponent.primaryColor, color: opponent.secondaryColor } : undefined}
                                         >
-                                          vs {opponent?.shortName ?? opponentId}
+                                          {isPlayoff ? display.label : `vs ${opponent?.shortName ?? opponentId}`}
                                         </span>
                                       </div>
                                     ) : (
@@ -7180,7 +7325,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                                       >
                                         <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: teams[match.teamA]?.primaryColor ?? "#777777" }} />
                                         <span className="whitespace-nowrap">{teamALabel}</span>
-                                        <span className="shrink-0 text-text-secondary">v</span>
+                                        <span className="shrink-0 text-text-secondary">{isPlayoff ? "vs" : "v"}</span>
                                         <span className="whitespace-nowrap">{teamBLabel}</span>
                                         <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: teams[match.teamB]?.primaryColor ?? "#777777" }} />
                                       </div>
@@ -7482,12 +7627,12 @@ This record has been officially verified and added to the IPL Minor Records arch
                                   <span className={`min-w-0 flex-1 truncate font-space-mono text-[9px] uppercase tracking-wide ${thread.unreadCount > 0 ? "font-extrabold text-text-primary" : "font-bold text-text-secondary"}`}>
                                     {thread.latest.sender}
                                   </span>
-                                  <span className="shrink-0 font-space-mono text-[8px] text-text-secondary/80">{formatDisplayDate(thread.latest.date).replace(/-/g, "/")}</span>
+                                  <span className="shrink-0 font-space-mono text-[8px] text-text-secondary/80">{formatDisplayDate(thread.latest.date)}</span>
                                 </span>
                                 <span className={`mt-1 block truncate text-[12px] leading-snug text-text-primary ${thread.unreadCount > 0 ? "font-extrabold" : "font-semibold"}`}>
-                                  {thread.latest.subject}
+                                  {formatDateKeysInText(thread.latest.subject)}
                                 </span>
-                                <span className="mt-1 block truncate text-[10px] leading-snug text-text-secondary">{thread.latest.preview}</span>
+                                <span className="mt-1 block truncate text-[10px] leading-snug text-text-secondary">{formatDateKeysInText(thread.latest.preview)}</span>
                                 <span className="mt-2 flex items-center gap-1.5">
                                   <span className="rounded-full border border-border/80 bg-bg/60 px-2 py-0.5 font-space-mono text-[7px] font-bold uppercase tracking-wide text-text-secondary">
                                     {thread.latest.category}
@@ -7521,7 +7666,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                             </span>
                             <div className="min-w-0">
                               <div className="font-space-mono text-[8px] font-bold uppercase tracking-[0.16em] text-text-secondary">Conversation</div>
-                              <div className="mt-0.5 truncate text-[11px] font-semibold text-text-primary">{selectedThread.latest.subject}</div>
+                              <div className="mt-0.5 truncate text-[11px] font-semibold text-text-primary">{formatDateKeysInText(selectedThread.latest.subject)}</div>
                             </div>
                           </div>
                           <span className="shrink-0 rounded-full border border-border bg-bg/70 px-2.5 py-1 font-space-mono text-[8px] font-bold text-text-secondary">
@@ -7548,10 +7693,10 @@ This record has been officially verified and added to the IPL Minor Records arch
                                       dateTime={msg.date}
                                       className="shrink-0 rounded-md border border-border/80 bg-surface px-2.5 py-1.5 text-right font-space-mono text-[8px] font-bold uppercase tracking-wide text-text-secondary"
                                     >
-                                      {formatDisplayDate(msg.date).replace(/-/g, "/")}
+                                      {formatDisplayDate(msg.date)}
                                     </time>
                                   </div>
-                                  <h2 className="mt-5 max-w-4xl font-anton text-[25px] uppercase leading-tight tracking-[0.015em] text-text-primary">{msg.subject}</h2>
+                                  <h2 className="mt-5 max-w-4xl font-anton text-[25px] uppercase leading-tight tracking-[0.015em] text-text-primary">{formatDateKeysInText(msg.subject)}</h2>
                                   <div className="mt-3 flex flex-wrap items-center gap-2">
                                     <span className="rounded-full border border-border bg-surface px-2.5 py-1 font-space-mono text-[7px] font-bold uppercase tracking-wider text-text-secondary">{msg.category}</span>
                                     {msg.priority !== "normal" && (
@@ -7566,7 +7711,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                                     )}
                                   </div>
                                 </header>
-                                <div className="max-w-4xl whitespace-pre-line px-6 py-6 font-barlow text-[14px] leading-7 text-text-secondary">{msg.body}</div>
+                                <div className="max-w-4xl whitespace-pre-line px-6 py-6 font-barlow text-[14px] leading-7 text-text-secondary">{formatDateKeysInText(msg.body)}</div>
                               </article>
                             ))}
                           </div>
@@ -7850,7 +7995,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                                 </div>
                               )}
                               {isTradeWindowOpening && (
-                                <div className="rounded border border-success/20 bg-success/5 p-3"><span className="rounded bg-success px-2 py-0.5 font-space-mono text-[9px] font-bold uppercase text-white">Trade Window Opens</span><p className="mt-2 text-xs text-text-secondary">The trade window is now open. Clubs can configure and complete player trades until {calendarTradeWindow?.endsOn}.</p></div>
+                                <div className="rounded border border-success/20 bg-success/5 p-3"><span className="rounded bg-success px-2 py-0.5 font-space-mono text-[9px] font-bold uppercase text-white">Trade Window Opens</span><p className="mt-2 text-xs text-text-secondary">The trade window is now open. Clubs can configure and complete player trades until {formatDisplayDate(calendarTradeWindow?.endsOn)}.</p></div>
                               )}
                               {isTradeWindowClosing && (
                                 <div className="rounded border border-warning/20 bg-warning/5 p-3"><span className="rounded bg-warning px-2 py-0.5 font-space-mono text-[9px] font-bold uppercase text-white">Trade Window Closes</span><p className="mt-2 text-xs text-text-secondary">The trade window closes today. This is the final day to complete player trades this season.</p></div>
@@ -7910,16 +8055,13 @@ This record has been officially verified and added to the IPL Minor Records arch
                               </div>
                             )}
                             {isTradeWindowOpening && (
-                              <div className="rounded border border-success/20 bg-success/5 p-3"><span className="rounded bg-success px-2 py-0.5 font-space-mono text-[9px] font-bold uppercase text-white">Trade Window Opens</span><p className="mt-2 text-xs text-text-secondary">The trade window is now open. Clubs can configure and complete player trades until {calendarTradeWindow?.endsOn}.</p></div>
+                              <div className="rounded border border-success/20 bg-success/5 p-3"><span className="rounded bg-success px-2 py-0.5 font-space-mono text-[9px] font-bold uppercase text-white">Trade Window Opens</span><p className="mt-2 text-xs text-text-secondary">The trade window is now open. Clubs can configure and complete player trades until {formatDisplayDate(calendarTradeWindow?.endsOn)}.</p></div>
                             )}
                             {isTradeWindowClosing && (
                               <div className="rounded border border-warning/20 bg-warning/5 p-3"><span className="rounded bg-warning px-2 py-0.5 font-space-mono text-[9px] font-bold uppercase text-white">Trade Window Closes</span><p className="mt-2 text-xs text-text-secondary">The trade window closes today. This is the final day to complete player trades this season.</p></div>
                             )}
                             {dayMatches.map((m) => {
                               const isUserGame = m.teamA === userTeamId || m.teamB === userTeamId;
-                              const affectedPlayers = availabilityPeriods.filter(period => period.season === currentCalendarMonth.year)
-                                .map(period => players[period.playerId])
-                                .filter(player => player && (player.currentTeamId === m.teamA || player.currentTeamId === m.teamB));
                               const knockoutLabel = getKnockoutStageLabel(m);
                               const teamAName = teams[m.teamA]?.name
                                 ?? (m.teamA === PLAYOFF_TBD_TEAM_ID ? "To be determined" : m.teamA);
@@ -7963,12 +8105,6 @@ This record has been officially verified and added to the IPL Minor Records arch
                                       <span className="truncate text-right">{teamBName}</span>
                                     </div>
                                   </div>
-                                  {!m.played && affectedPlayers.map(player => getIplAvailability(player.id, currentCalendarMonth.year, dateString, availabilityPeriods) && (
-                                    <div key={player.id} className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-                                      <span>{player.name}</span>
-                                      <MatchAvailabilityMarker playerId={player.id} season={currentCalendarMonth.year} date={dateString} details />
-                                    </div>
-                                  ))}
                                   {m.played && m.scoreA && m.scoreB && (
                                     <div className="mt-3 pt-2 border-t border-border/40 flex justify-between items-center text-xs font-space-mono">
                                       <span className="text-text-secondary">Result:</span>
@@ -8073,7 +8209,6 @@ This record has been officially verified and added to the IPL Minor Records arch
                   )}
                   {userHomeStadium && (
                     <StadiumManagementSummaryTile
-                      stadiumName={userHomeStadium.name}
                       capacity={stadiumBuilderCapacity ?? userHomeStadium.capacity}
                       straightMetres={userBoundaryDimensions.straightMetres}
                       wideMetres={userBoundaryDimensions.wideMetres}
@@ -8082,7 +8217,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                     />
                   )}
                   {userHomeStadium && userSelectedPitch && (
-                    <PitchCuratorSummaryTile stadiumName={userHomeStadium.name} pitchName={userSelectedPitch.name} pitchCount={userHomeStadium.pitches.length + userCustomPitches.length} scoreRange={`${userSelectedPitch.expectedFirstInningsScore.min}–${userSelectedPitch.expectedFirstInningsScore.max}`} onOpen={() => setActiveSubTab("pitchcurator")} />
+                    <PitchCuratorSummaryTile pitchName={userSelectedPitch.name} pitchCount={userHomeStadium.pitches.length + userCustomPitches.length} scoreRange={`${userSelectedPitch.expectedFirstInningsScore.min}–${userSelectedPitch.expectedFirstInningsScore.max}`} onOpen={() => setActiveSubTab("pitchcurator")} />
                   )}
                   </div>
                   </div>
@@ -9072,6 +9207,16 @@ This record has been officially verified and added to the IPL Minor Records arch
                   captainId={teamLeadership.captainId}
                   viceCaptainId={teamLeadership.viceCaptainId}
                   onChange={handleTacticsChange}
+                  onAutoSelectTactics={() => {
+                    const conditions = nextUserFixture ? getMatchConditions(nextUserFixture) ?? undefined : undefined;
+                    const plans = buildTeamMatchPlans(userTeamId, undefined, conditions, nextUserFixture, false);
+                    const pitch = conditions?.pitch ?? userSelectedPitch;
+                    const approach = userTeam && pitch
+                      ? createIntelligentAiTactics(userTeam, pitch, careerStaff)
+                      : createTeamTactics(teamTactics.preset);
+                    const opposition = nextOpponentId ? getSelectableTeamSquad(nextOpponentId, nextUserFixture?.date) : [];
+                    handleTacticsChange(autoSelectMatchTactics(plans, players, approach, opposition));
+                  }}
                   onOpenPlayingXI={() => setActiveSubTab("playingxi")}
                   onOpenPlayer={setDetailedPlayerId}
                   coachRecommendation={userTeam && userSelectedPitch && userHeadCoach ? {
@@ -9116,7 +9261,9 @@ This record has been officially verified and added to the IPL Minor Records arch
               )}
               {/* Scouting Overview tab */}
               {activeSubTab === "overview" && (
-                <div className="grid h-[calc(100vh-200px)] min-h-[500px] grid-cols-12 grid-rows-[minmax(0,1.35fr)_minmax(0,0.8fr)_minmax(0,0.7fr)] gap-4 overflow-hidden">
+                <div className={`grid h-[calc(100vh-200px)] min-h-[500px] grid-cols-12 gap-4 overflow-hidden ${shortlist.length > 0
+                  ? "grid-rows-[minmax(0,1.35fr)_minmax(0,0.8fr)_minmax(10.5rem,0.7fr)]"
+                  : "grid-rows-[minmax(0,1.35fr)_minmax(0,0.8fr)_minmax(0,0.7fr)]"}`}>
                   {/* Database search */}
                   <div onClick={() => setActiveSubTab("search")} className="col-span-7 flex min-h-0 cursor-pointer flex-col overflow-hidden rounded-lg border-2 border-border bg-surface p-5 transition-colors hover:border-accent">
                     <h4 className="font-anton text-[14px] uppercase border-b border-[#16130f]/10 pb-2 mb-3 shrink-0">GLOBAL SEARCH</h4>
@@ -9208,7 +9355,8 @@ This record has been officially verified and added to the IPL Minor Records arch
                             const progress = Math.min(100, Math.max(0, ((totalDays - remainingDays) / totalDays) * 100));
                             const assignmentLabel = assignment.kind === "deep-scout" ? "In-depth player scout" : option?.label ?? "Scouting assignment";
                             const formattedDueDate = formatDisplayDate(assignment.completesOn);
-                            return <div key={slot} className="flex min-w-0 flex-col rounded border border-border bg-bg/40 px-2.5 py-2"><div className="flex items-center justify-between gap-1 font-space-mono text-[7px] font-bold uppercase"><span className="truncate text-accent">Slot {slot} · {assignment.market === "india" ? "India" : "International"}</span><span className="shrink-0 text-text-primary">{remainingDays}d</span></div><div className="mt-1 font-anton text-[12px] uppercase leading-tight text-text-primary">{targetPlayer?.name ?? region?.name ?? assignment.regionId}</div><div className="mt-1 font-space-mono text-[7px] font-bold uppercase leading-tight text-text-secondary">{assignmentLabel}</div><div className="mt-2 flex min-w-0 items-center justify-between gap-1 font-space-mono text-[7px] uppercase text-text-secondary"><span>{region?.depth ?? "Player"} depth</span><span>{option?.reportCount ?? 1} report{option?.reportCount === 1 ? "" : "s"}</span></div><div className="mt-auto"><div className="mb-1 flex items-center justify-between gap-1 font-space-mono text-[7px] uppercase text-text-secondary"><span>{totalDays} days</span><span className="whitespace-nowrap">Due {formattedDueDate}</span></div><div className="h-1 shrink-0 overflow-hidden rounded bg-border"><div className="h-full bg-accent" style={{ width: `${progress}%` }} /></div></div></div>;
+                            const reportCount = option?.reportCount ?? 1;
+                            return <div key={slot} className="flex min-w-0 flex-col rounded border border-border bg-bg/40 px-2.5 py-2"><div className="flex items-center justify-between gap-1 font-space-mono text-[7px] font-bold uppercase"><span className="truncate text-accent">Slot {slot} · {assignment.market === "india" ? "India" : "International"}</span><span className="shrink-0 text-text-primary">{remainingDays}d</span></div><div className="mt-1 font-anton text-[12px] uppercase leading-tight text-text-primary">{targetPlayer?.name ?? region?.name ?? assignment.regionId}</div><div className="mt-1 font-space-mono text-[7px] font-bold uppercase leading-tight text-text-secondary">{assignmentLabel}</div><div className="mt-2 min-w-0 font-space-mono text-[7px] uppercase text-text-secondary"><span className="block">{region?.depth ?? "Player"} depth</span><span className="block">{reportCount} report{reportCount === 1 ? "" : "s"}</span></div><div className="mt-auto"><div className="mb-1 flex items-center justify-between gap-1 font-space-mono text-[7px] uppercase text-text-secondary"><span>{totalDays} days</span><span className="whitespace-nowrap">Due {formattedDueDate}</span></div><div className="h-1 shrink-0 overflow-hidden rounded bg-border"><div className="h-full bg-accent" style={{ width: `${progress}%` }} /></div></div></div>;
                           })}
                         </div>
                       </div>
@@ -9239,7 +9387,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                         <div>NEXT: <span className="font-bold uppercase text-text-primary">{currentSeason + 1} {getAuctionTypeForSeason(currentSeason + 1)} auction</span></div>
                           </div>
                         </div>
-                        <div ref={shortlistCardsRef} className="grid min-w-0 flex-1 items-stretch gap-2 overflow-hidden border-l border-[#16130f]/10 py-1 pl-4" style={{ gridTemplateColumns: `repeat(${shortlistPageSize}, minmax(0, 1fr))` }}>
+                        <div ref={shortlistCardsRef} className="grid min-w-0 flex-1 items-stretch gap-2 overflow-hidden border-l border-[#16130f]/10 pl-4" style={{ gridTemplateColumns: `repeat(${shortlistPageSize}, minmax(0, 1fr))` }}>
                           {shortlist.map((playerId) => players[playerId] ?? (retiredPlayerSnapshots[playerId] ? retiredSnapshotPlayer(retiredPlayerSnapshots[playerId]) : null) ?? Object.values(players).find((c) => String(c.id) === String(playerId))).filter((player): player is Player => Boolean(player)).slice(0, shortlistPageSize).map((player) => {
                             const ability = player.role === "Pace Bowler" || player.role === "Spin Bowler"
                               ? player.currentBowling
@@ -9269,19 +9417,19 @@ This record has been officially verified and added to the IPL Minor Records arch
                             return (
                               <div
                                 key={player.id}
-                                className="flex h-full min-h-0 min-w-0 flex-col justify-between rounded border border-border bg-bg/40 px-3 py-2.5"
+                                className="flex min-h-0 min-w-0 flex-col justify-between overflow-hidden rounded border border-border bg-bg/40 px-3 py-1.5"
                               >
                                 <div className="min-w-0">
-                                  <div className="flex flex-wrap items-baseline gap-x-2 font-barlow text-[12px] font-bold leading-tight text-text-primary"><span>{player.name}</span><span className="font-space-mono text-[9px] font-normal text-text-secondary">{player.age}yo</span></div>
-                                  <div className="mt-1 font-space-mono text-[7px] font-bold uppercase leading-tight text-text-secondary">{player.role} · {club?.shortName ?? ((auction?.season === currentSeason && auction.unsoldPlayerIds.includes(player.id)) || (player.careerState?.unsoldAuctionStreak ?? 0) > 0 ? "Unsold" : "NEW!")}</div>
-                                  <div className="mt-1 font-space-mono text-[7px] uppercase text-text-secondary">
+                                  <div className="flex min-w-0 items-baseline gap-x-2 font-barlow text-[12px] font-bold leading-tight text-text-primary"><span className="truncate" title={player.name}>{player.name}</span><span className="shrink-0 font-space-mono text-[9px] font-normal text-text-secondary">{player.age}yo</span></div>
+                                  <div className="mt-0.5 font-space-mono text-[7px] font-bold uppercase leading-tight text-text-secondary">{player.role} · {club?.shortName ?? ((auction?.season === currentSeason && auction.unsoldPlayerIds.includes(player.id)) || (player.careerState?.unsoldAuctionStreak ?? 0) > 0 ? "Unsold" : "NEW!")}</div>
+                                  <div className="mt-0.5 font-space-mono text-[7px] uppercase leading-tight text-text-secondary">
                                     {player.nationality === "Overseas" ? "Overseas" : "Indian"} · {player.isCapped ? "Capped" : "Uncapped"}
                                   </div>
-                                  <div className="mt-1 whitespace-nowrap font-space-mono text-[6px] font-bold uppercase text-text-secondary">
+                                  <div className="mt-0.5 whitespace-nowrap font-space-mono text-[6px] font-bold uppercase leading-tight text-text-secondary">
                                     {likelyRetained ? <span className="inline-flex items-center gap-1">Likely retained<span aria-hidden="true" className="inline-flex h-3 w-3 shrink-0 items-center justify-center rounded-full bg-success text-white"><Check size={8} strokeWidth={3} /></span></span> : `Value - ₹${(estimatedValue!.low / 100).toFixed(2)}–${(estimatedValue!.high / 100).toFixed(2)} Cr`}
                                   </div>
                                 </div>
-                                <div className="-mx-1 mt-2 grid w-[calc(100%+0.5rem)] grid-cols-2 items-end border-t border-[#16130f]/10 pt-2">
+                                <div className="mt-1 grid shrink-0 grid-cols-2 items-end border-t border-[#16130f]/10 pt-1">
                                   <div className="flex min-w-0 flex-col items-start justify-self-start text-left">
                                     <div className="font-anton text-[15px] leading-none text-accent">{abilityDisplay}</div>
                                     <div className="mt-0.5 font-space-mono text-[6px] font-bold uppercase text-text-secondary">Ability</div>
@@ -9638,7 +9786,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                                       } : undefined}
                                     >
                                       <div className="truncate font-space-mono text-[11px] font-medium uppercase text-text-secondary">
-                                        {fixtureDate ? formatDisplayDate(fixtureDate).replaceAll("-", "/") : "Date TBD"}
+                                        {fixtureDate ? formatDisplayDate(fixtureDate) : "Date TBD"}
                                         {" · "}{fixture.time ?? "Time TBD"}{" · "}Match {fixture.matchNumber}
                                       </div>
                                       <div className="my-1.5 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 font-anton text-[16px] uppercase leading-none text-text-primary">
@@ -9673,7 +9821,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                       ) : (
                         <div className="font-space-mono text-[9px] text-text-secondary space-y-2">
                           <span className="font-bold text-accent uppercase block font-space-mono text-[10px] bg-accent/10 py-0.5 px-1.5 rounded w-max">Announcing soon</span>
-                          <p className="font-barlow text-xs text-text-secondary">Fixtures will be announced on {userFriendlyAnnouncementDate.replaceAll("-", "/")}.</p>
+                          <p className="font-barlow text-xs text-text-secondary">Fixtures will be announced on {userFriendlyAnnouncementDate}.</p>
                         </div>
                       )}
                     </div>
@@ -10233,6 +10381,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                   currentDate={currentDate}
                   currentSeason={currentSeason}
                   finalDate={getSeasonFinalDate()}
+                  previousFinalDate={(careerSeasonArchives.find((archive) => archive.season === currentSeason - 1)?.fixtures as Array<{ stage?: string; date?: string }> | undefined)?.find((fixture) => fixture.stage === "final")?.date}
                   auctionType={getAuctionTypeForSeason(currentSeason + 1)}
                   userTeamId={userTeamId}
                   players={players}
@@ -10242,6 +10391,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                   leadershipByTeam={{ ...aiTeamLeadership, [userTeamId]: teamLeadership }}
                   onOpenPlayer={setDetailedPlayerId}
                   tradeRecords={tradeRecords}
+                  tradeHistoryPlayers={scoutingPlayerPool}
                   negotiationCooldowns={tradeNegotiationCooldowns}
                   injuredPlayerIds={tradeInjuryIds}
                   seasonStats={archivedTradeStats}
@@ -10362,7 +10512,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                   .map(([teamId, titles]) => ({ team: getLeagueHistoryTeam(teamId), titles }));
 
                 return (
-                  <div className="grid h-[calc(100vh-200px)] min-h-[500px] grid-cols-1 gap-4 overflow-visible xl:grid-cols-12 xl:grid-rows-[repeat(18,minmax(0,1fr))] xl:overflow-hidden">
+                  <div className="league-overview grid h-[calc(100vh-200px)] min-h-[500px] grid-cols-1 gap-4 overflow-visible xl:grid-cols-12 xl:grid-rows-[repeat(18,minmax(0,1fr))] xl:overflow-hidden">
                     <button
                       type="button"
                       onClick={() => setActiveSubTab("staff")}
@@ -10377,7 +10527,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                         <ArrowUpRight size={15} className="text-accent transition-transform" />
                       </div>
                       <div className="league-personnel-body relative mt-2 grid min-h-0 flex-1 grid-cols-[8.5rem_minmax(0,1fr)] gap-3">
-                        <div className="league-personnel-stats flex min-w-0 flex-col justify-center gap-2 border-r border-border/60 pr-3">
+                        <div className="league-personnel-stats flex min-w-0 flex-col justify-center gap-2 border-r border-border/60 league-overview-divider pr-3">
                           <div className="league-personnel-stat flex min-w-0 items-center gap-2"><p className="league-personnel-value shrink-0 font-anton text-2xl leading-none text-text-primary">{rivalContracts.length}</p><p className="league-personnel-label font-space-mono text-[8px] font-bold uppercase leading-tight text-text-secondary">Rival staff<br />in post</p></div>
                           <div className="league-personnel-stat flex min-w-0 items-center gap-2"><p className="league-personnel-value shrink-0 font-anton text-2xl leading-none text-text-primary">{rivalStaffEvents.length}</p><p className="league-personnel-label font-space-mono text-[8px] font-bold uppercase leading-tight text-text-secondary">Moves this<br />season</p></div>
                         </div>
@@ -10411,7 +10561,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                         <ArrowUpRight size={15} className="text-accent transition-transform" />
                       </div>
                       <div className="league-injury-body relative mt-2 grid min-h-0 flex-1 grid-cols-[7.4rem_minmax(0,1fr)] gap-3">
-                        <div className="flex min-w-0 flex-col justify-center gap-1 border-r border-border/60 pr-3">
+                        <div className="flex min-w-0 flex-col justify-center gap-1 border-r border-border/60 league-overview-divider pr-3">
                           <div className="flex items-center gap-2"><p className="font-anton text-3xl leading-none text-text-primary">{leagueInjuries.length}</p><p className="font-space-mono text-[8px] font-bold uppercase leading-tight text-text-secondary">Active<br />{leagueInjuries.length === 1 ? "case" : "cases"}</p></div>
                           <p className="font-space-mono text-[8px] font-bold uppercase leading-tight text-danger">{majorInjuries.length} major</p>
                           <p className="font-space-mono text-[8px] uppercase leading-tight text-text-secondary">{injuredClubs} {injuredClubs === 1 ? "club" : "clubs"} affected</p>
@@ -10429,7 +10579,12 @@ This record has been officially verified and added to the IPL Minor Records arch
                               <div className="flex min-w-0 items-baseline justify-between gap-2"><span className="min-w-0 truncate text-[12px] font-semibold leading-tight text-text-primary">{injury.playerName}</span><span className={`shrink-0 font-space-mono text-[8px] font-bold uppercase leading-tight ${recovered ? "text-success" : injury.category === "major" ? "text-danger" : "text-amber-700 dark:text-amber-300"}`}>{status}</span></div>
                               <div className="flex min-w-0 items-baseline justify-between gap-2 font-space-mono text-[8px] leading-tight text-text-secondary"><span className="min-w-0 truncate"><span className="font-bold text-accent">{club}</span> · {injury.conditionName}</span><span className="shrink-0">{dateLabel}</span></div>
                             </div>;
-                          }) : <p className="text-[11px] leading-tight text-success">No active injuries or recoveries in the past two weeks.</p>}
+                          }) : (
+                            <>
+                              <p className="league-personnel-events-heading shrink-0 font-space-mono text-[7px] font-bold uppercase tracking-wider text-text-secondary">Latest changes</p>
+                              <p className="league-personnel-empty text-[10px] leading-tight text-text-secondary">No recent injury updates.</p>
+                            </>
+                          )}
                         </div>
                       </div>
                     </button>
@@ -10491,13 +10646,13 @@ This record has been officially verified and added to the IPL Minor Records arch
                           {featuredRecords.slice(0, Math.min(6, minorRecordsPreviewCapacity)).map((record) => (
                             <div
                               key={record.id}
-                              className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border/70 bg-bg/80 p-2 shadow-sm only:grid only:grid-cols-[auto_minmax(0,1fr)] only:grid-rows-[auto_1fr] only:gap-x-3"
+                              className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border/70 league-overview-divider bg-bg/80 p-2 shadow-sm only:grid only:grid-cols-[auto_minmax(0,1fr)] only:grid-rows-[auto_1fr] only:gap-x-3"
                             >
                               <p className="font-anton text-2xl leading-none text-warning [overflow-wrap:anywhere] only:row-span-2 only:self-center only:text-3xl">{record.value}</p>
                               <p className="mt-1 min-w-0 [overflow-wrap:anywhere] text-[9px] font-semibold leading-3 text-text-primary only:mt-0">{record.title}</p>
-                              <div className="mt-auto border-t border-border/40 pt-1 only:mt-1">
+                              <div className="mt-auto border-t border-border/40 league-overview-divider pt-1 only:mt-1">
                                 <p className="min-w-0 whitespace-normal text-[9px] font-semibold leading-3 text-text-primary [overflow-wrap:anywhere]">{record.holder}</p>
-                                <p className="mt-0.5 font-space-mono text-[7px] font-bold uppercase text-text-secondary">{hasCareerRecordBreaks ? `Broken ${record.lastBrokenOn}` : `Record year ${record.season}`}</p>
+                                <p className="mt-0.5 font-space-mono text-[7px] font-bold uppercase text-text-secondary">{hasCareerRecordBreaks ? `Broken ${formatDisplayDate(record.lastBrokenOn)}` : `Record year ${record.season}`}</p>
                               </div>
                             </div>
                           ))}
@@ -10520,14 +10675,14 @@ This record has been officially verified and added to the IPL Minor Records arch
                         <ArrowUpRight size={15} className="text-warning transition-transform" />
                       </div>
                       <div className="relative mt-2 flex min-h-0 flex-1 flex-col gap-1.5">
-                        <div className="flex h-7 shrink-0 items-center gap-2 rounded-md border border-warning/20 bg-warning/[0.06] px-2">
+                        <div className="flex h-7 shrink-0 items-center gap-2 rounded-md border border-warning/20 league-overview-divider bg-warning/[0.06] px-2">
                           <span className="flex size-5 shrink-0 items-center justify-center rounded font-anton text-[7px]" style={{ backgroundColor: latestChampion?.primaryColor ?? "#b7791f", color: latestChampion?.secondaryColor ?? "#fff" }}>{latestChampion?.shortName ?? "—"}</span>
                           <span className="min-w-0 flex-1 truncate text-[9px] font-semibold text-text-primary">{latestChampion?.name ?? "Awaiting result"}</span>
                           <span className="shrink-0 font-space-mono text-[6px] font-bold uppercase text-warning">Champion · {latestLegacySeason?.season ?? "—"}</span>
                         </div>
                         <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-bg/65">
-                          <div className="flex h-6 shrink-0 items-center justify-between border-b border-border/70 px-2.5"><span className="font-space-mono text-[7px] font-bold uppercase tracking-[0.16em] text-text-secondary">Top dynasties</span><span className="font-space-mono text-[6px] font-bold uppercase text-warning">All-time</span></div>
-                          {leadingLegacyTeams.map(({ team, titles }, index) => <div key={team.id} className="grid min-h-0 flex-1 grid-cols-[20px_24px_minmax(0,1fr)_auto] items-center gap-2 border-b border-border/50 px-2 last:border-b-0"><span className={`font-anton text-xs ${index === 0 ? "text-warning" : "text-text-secondary"}`}>0{index + 1}</span><span className="flex size-6 items-center justify-center rounded font-anton text-[7px]" style={{ backgroundColor: team.primaryColor, color: team.secondaryColor }}>{team.shortName}</span><span className="truncate text-[9px] font-semibold text-text-primary">{team.name}</span><span className="flex items-baseline gap-1"><b className="font-anton text-lg leading-none text-warning">{titles}</b><small className="font-space-mono text-[5px] font-bold uppercase text-text-secondary">titles</small></span></div>)}
+                          <div className="flex h-6 shrink-0 items-center justify-between border-b border-border/70 league-overview-divider px-2.5"><span className="font-space-mono text-[7px] font-bold uppercase tracking-[0.16em] text-text-secondary">Top dynasties</span><span className="font-space-mono text-[6px] font-bold uppercase text-warning">All-time</span></div>
+                          {leadingLegacyTeams.map(({ team, titles }, index) => <div key={team.id} className="grid min-h-0 flex-1 grid-cols-[20px_24px_minmax(0,1fr)_auto] items-center gap-2 border-b border-border/50 league-overview-divider px-2 last:border-b-0"><span className={`font-anton text-xs ${index === 0 ? "text-warning" : "text-text-secondary"}`}>0{index + 1}</span><span className="flex size-6 items-center justify-center rounded font-anton text-[7px]" style={{ backgroundColor: team.primaryColor, color: team.secondaryColor }}>{team.shortName}</span><span className="truncate text-[9px] font-semibold text-text-primary">{team.name}</span><span className="flex items-baseline gap-1"><b className="font-anton text-lg leading-none text-warning">{titles}</b><small className="font-space-mono text-[5px] font-bold uppercase text-text-secondary">titles</small></span></div>)}
                         </div>
                       </div>
                       <div className="relative mt-1.5 flex shrink-0 items-center justify-between border-t border-border pt-1.5"><span className="font-space-mono text-[6px] font-bold uppercase text-text-secondary">Teams · Players · Coaches</span><span className="inline-flex items-center gap-1 font-space-mono text-[7px] font-bold uppercase tracking-wider text-warning">Explore <ChevronRight size={11} /></span></div>
@@ -11278,24 +11433,21 @@ This record has been officially verified and added to the IPL Minor Records arch
                     <span className="text-right">Method</span>
                   </div>
                   <div>
-                    {[...detailedPlayerHistory]
-                      .filter(entry => entry.teamId && entry.teamId !== "UNSOLD")
-                      .sort((a, b) => Number(b.season) - Number(a.season))
-                      .map(entry => {
-                        const trade = tradeRecords.find(record => record.season === Number(entry.season) && [...record.outgoingPlayerIds, ...record.incomingPlayerIds].includes(detailedPlayer.id));
-                        const movedFromId = trade?.outgoingPlayerIds.includes(detailedPlayer.id) ? trade.fromTeamId : trade?.toTeamId;
-                        const movedToId = trade?.outgoingPlayerIds.includes(detailedPlayer.id) ? trade.toTeamId : trade?.fromTeamId;
-                        const exchangeIds = trade?.outgoingPlayerIds.includes(detailedPlayer.id) ? trade.incomingPlayerIds : trade?.outgoingPlayerIds;
-                        return <Fragment key={`${entry.season}-${entry.teamId}`}>
-                        {trade && <div className="my-2 border-y border-accent/40 bg-accent/10 px-3 py-2 font-space-mono text-[8px] font-bold uppercase text-text-primary">{detailedPlayer.name} was traded from {teams[movedFromId ?? ""]?.shortName ?? movedFromId} to {teams[movedToId ?? ""]?.shortName ?? movedToId} in exchange for {(exchangeIds ?? []).map(id => players[id]?.name ?? id).join(" + ")}</div>}
-                        <div className="grid min-h-9 grid-cols-[4rem_minmax(0,1fr)_5rem_4rem] items-center gap-3 border-b border-border/60 text-[10px]">
+                    {teamHistoryTimeline.map(item => {
+                        if (item.kind === "trade") {
+                          return <div key={item.id} className="my-2 border-y border-accent/40 bg-accent/10 px-3 py-2 font-space-mono text-[8px] font-bold uppercase text-text-primary">{detailedPlayer.name} was traded from {teams[item.fromTeamId]?.shortName ?? item.fromTeamId} to {teams[item.toTeamId]?.shortName ?? item.toTeamId}{item.exchangeIds.length > 0 && ` in exchange for ${item.exchangeIds.map(id => players[id]?.name ?? id).join(" + ")}`}</div>;
+                        }
+                        const { entry } = item;
+                        const replacementNote = getInjuryReplacementHistoryNote(entry, detailedPlayer.id, injuryReplacementRecords, players, retiredPlayerSnapshots);
+                        return <div key={`${entry.season}-${entry.teamId}`} className="grid min-h-9 grid-cols-[4rem_minmax(0,1fr)_5rem_4rem] items-center gap-x-3 gap-y-0.5 border-b border-border/60 text-[10px]">
                           <span className="font-space-mono text-text-secondary">{entry.season}</span>
                           <span className="truncate font-semibold text-text-primary">{teams[entry.teamId]?.name ?? entry.teamId}</span>
                           <span className="text-right font-space-mono text-text-primary">{entry.price > 0 ? formatPrice(entry.price) : "—"}</span>
-                          <span className="text-right font-space-mono text-[8px] font-bold uppercase text-text-secondary">{entry.isInjuryReplacement ? "Injury replacement" : entry.isRtm ? "RTM" : "Signed"}</span>
-                        </div></Fragment>;
+                          <span className="text-right font-space-mono text-[8px] font-bold uppercase text-text-secondary">{entry.isRtm && !replacementNote ? "RTM" : "Signed"}</span>
+                          {replacementNote && <p className="col-span-full pb-1 font-space-mono text-[8px] font-bold uppercase text-text-primary">{replacementNote}</p>}
+                        </div>;
                       })}
-                    {detailedPlayerHistory.every(entry => !entry.teamId || entry.teamId === "UNSOLD") && (
+                    {teamHistoryTimeline.length === 0 && (
                       <p className="py-5 text-center text-xs text-text-secondary">No team history recorded.</p>
                     )}
                   </div>

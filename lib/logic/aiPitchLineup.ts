@@ -1,6 +1,6 @@
 import type { CuratorPitch } from "@/lib/data/pitchCurator";
 import type { Player } from "@/lib/types";
-import { hasBaseBalance, isAiBowlingOption, isImpactPlayerWithinOverseasLimit, orderStartingXI, selectBattingFirstOutgoingBatter, type AiLineupMode } from "./aiLineupSelector";
+import { battingDepthTarget, countsForBattingDepth, hasBaseBalance, isAiBowlingOption, isImpactPlayerWithinOverseasLimit, orderStartingXI, reconcileBowlingFirstImpactPlan, selectBattingFirstOutgoingBatter, type AiLineupMode } from "./aiLineupSelector";
 
 /** Apply venue preferences without dropping leaders or invalidating the XI. */
 export function tuneAiLineupForPitch(input: {
@@ -18,7 +18,15 @@ export function tuneAiLineupForPitch(input: {
   let impactSubs = [...input.impactSubs];
   if (!style) return { startingXI, impactSubs };
   const byId = new Map(squad.map(player => [player.id, player]));
+  const minimumDepth = Math.min(battingDepthTarget(mode), squad.filter(p => startingXI.includes(p.id) && countsForBattingDepth(p)).length);
   const isStyle = (p: Player | undefined) => Boolean(p && p.currentBowling >= 68 && (p.bowlingStyle === style || p.role === (style === "Spinner" ? "Spin Bowler" : "Pace Bowler")));
+  const chaseDepth = (ids: string[], subs: string[]) => {
+    const pairing = reconcileBowlingFirstImpactPlan(squad, ids, subs, protectedIds);
+    const batters = ids.filter(id => id !== pairing.outgoingPlayerId);
+    if (pairing.impactPlayerId) batters.push(pairing.impactPlayerId);
+    return batters.filter(id => { const p = byId.get(id); return p && countsForBattingDepth(p); }).length;
+  };
+  let minimumChaseDepth: number | undefined;
   const target = style === "Spinner" ? 2 : 3;
   while (startingXI.filter(id => isStyle(byId.get(id))).length < target) {
     const incoming = squad.filter(p => !startingXI.includes(p.id) && isStyle(p)).sort((a, b) => b.currentBowling - a.currentBowling);
@@ -29,7 +37,7 @@ export function tuneAiLineupForPitch(input: {
         .sort((a, b) => Number(b.index >= 7) - Number(a.index >= 7) || a.player!.currentBowling - b.player!.currentBowling);
       for (const option of outgoing) {
         const trial = startingXI.map(id => id === option.player!.id ? candidate : byId.get(id)).filter((p): p is Player => Boolean(p));
-        if (!hasBaseBalance(trial, mode)) continue;
+        if (trial.filter(countsForBattingDepth).length < minimumDepth || !hasBaseBalance(trial, mode)) continue;
         const openingPair = trial.slice(0, 2);
         const ordered = orderStartingXI(trial, openingPair, mode, undefined, protectedIds);
         if (!hasBaseBalance(ordered, mode) || Array.from(protectedIds).some(id => startingXI.includes(id) && !ordered.some(p => p.id === id))) continue;
@@ -40,9 +48,14 @@ export function tuneAiLineupForPitch(input: {
             const sub = byId.get(id);
             return sub && isAiBowlingOption(sub) && isImpactPlayerWithinOverseasLimit(ordered, sub);
           });
-          if (!outgoingBatter || !bowlingCover) continue;
+          if (!outgoingBatter || isAiBowlingOption(outgoingBatter) || !bowlingCover) continue;
         }
-        replacement = { xi: ordered.map(p => p.id), incoming: candidate.id, outgoing: option.player!.id };
+        const orderedIds = ordered.map(p => p.id);
+        if (mode === "bowlingFirst" && impactSubs.length) {
+          minimumChaseDepth ??= Math.min(8, chaseDepth(startingXI, impactSubs));
+          if (chaseDepth(orderedIds, trialSubs) < minimumChaseDepth) continue;
+        }
+        replacement = { xi: orderedIds, incoming: candidate.id, outgoing: option.player!.id };
         break;
       }
       if (replacement) break;

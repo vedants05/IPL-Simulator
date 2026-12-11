@@ -11,8 +11,8 @@ const fixture: PlayerAnalysisFixture = {
       { id: "anchor", runs: 60, balls: 60, fours: 3, sixes: 0, dismissal: "not out" },
       { id: "duck", runs: 0, balls: 0, dismissal: "run out" },
       { id: "dnb", runs: 0, balls: 0, dismissal: "did not bat" },
-    ], bowling: [{ id: "bowler", balls: 70, runsConceded: 100, wickets: 2 }] },
-    inningsB: { batting: [{ id: "bowler", runs: 5, balls: 7, dismissal: "bowled" }], bowling: [{ id: "quick", balls: 7, runsConceded: 5, wickets: 1 }] },
+    ], bowling: [{ id: "bowler", balls: 70, runsConceded: 100, wickets: 2, dotBalls: 31 }] },
+    inningsB: { batting: [{ id: "bowler", runs: 5, balls: 7, dismissal: "bowled" }], bowling: [{ id: "quick", balls: 7, runsConceded: 5, wickets: 1, dotBalls: 0 }] },
   },
 };
 const fielding = { quick: { id: "quick", name: "Quick", teamId: "A", matches: 1, catches: 2, stumpings: 0, runOuts: 1 } };
@@ -34,6 +34,10 @@ assert.equal(bowlRows[0].entry.id, "quick", "lower economy ranks first");
 assert.ok(!rankSeasonEntries(data.players, metric("strikeRate")).some(r => r.entry.id === "quick"), "small-sample SR is excluded by default");
 assert.ok(!rankSeasonEntries(data.players, metric("bowlAverage")).some(r => r.entry.id === "quick"), "bowling average respects wickets and balls minimum");
 assert.equal(data.detailedMatches, 0);
+assert.deepEqual(rankSeasonEntries(data.players, metric("dotBalls")).map(({ entry, value }) => [entry.id, value]), [["bowler", 31], ["quick", 0]]);
+assert.equal(metric("dotBalls").value(teamA), 0, "a recorded zero remains a valid total");
+assert.equal(metric("dotBalls").value(data.teams.find(t => t.id === "B")!), 31, "team totals include recorded bowler dots once");
+assert.equal(metric("dotBalls").value(data.players.find(p => p.id === "anchor")!), null, "missing dot counts must not read as zero");
 assert.equal(rankSeasonEntries(data.players, metric("powerplayStrikeRate")).length, 0, "missing deliveries must not fabricate phase rates");
 assert.equal(new Set(SEASON_RANKING_METRICS.map(m => `${m.discipline}:${m.key}`)).size, SEASON_RANKING_METRICS.length);
 for (const category of ["batting", "bowling", "fielding"]) assert.ok(SEASON_RANKING_METRICS.filter(m => m.discipline === category).length >= 8);

@@ -18,9 +18,9 @@ export function getMiniRetentionDeduction(team: Team, season: number): number {
   return hasOfficialOpeningRetentions(team, season) ? team.openingRetentionDeduction ?? 0 : 0;
 }
 
-export function getOfficialMiniAuctionKeeps(team: Team, season: number): string[] | undefined {
+export function getOfficialMiniAuctionKeeps(team: Team, season: number, players: Record<string, Player>): string[] | undefined {
   if (!hasOfficialOpeningRetentions(team, season)) return undefined;
-  return OPENING_RETENTIONS[team.id]?.kept.map(([id]) => id);
+  return OPENING_RETENTIONS[team.id]?.kept.flatMap(([id]) => players[id]?.isIplRetired ? [] : [id]);
 }
 
 export interface MiniRetentionValidation {
@@ -122,6 +122,7 @@ export function validateMiniAuctionRetentions(input: { team: Team; keptIds: stri
   uniqueIds.forEach((playerId) => {
     const player = players[playerId];
     if (!player) errors.push(`Missing player record: ${playerId}.`);
+    else if (player.isIplRetired) errors.push(`${player.name} has retired from the IPL.`);
     else if (!team.squad.includes(playerId)) errors.push(`${player.name} is not part of the existing squad.`);
     else if (player.currentTeamId !== team.id) errors.push(`${player.name} is not contracted to ${team.name}.`);
     else if (player.setForRelease) errors.push(`${player.name} is explicitly set for release.`);

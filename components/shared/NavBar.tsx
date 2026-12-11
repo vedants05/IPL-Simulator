@@ -287,7 +287,7 @@ export default function NavBar() {
           </div>
           {!isAuctionPage && (
             <span className="app-sidebar-date">
-              {formatDisplayDate(currentDate).replace(/-/g, "/")}
+              {formatDisplayDate(currentDate)}
             </span>
           )}
           <GameSearch seasonAvailable={seasonPagesUnlocked} />
@@ -377,7 +377,7 @@ export default function NavBar() {
               ))}
             </div>
             <div id="modern-settings-slot" className="modern-layout-slot" />
-            <span className="app-navbar-date tracking-wider" style={{ color: "var(--chrome-nav-muted)" }}>{formatDisplayDate(currentDate).replace(/-/g, "/")}</span>
+            <span className="app-navbar-date tracking-wider" style={{ color: "var(--chrome-nav-muted)" }}>{formatDisplayDate(currentDate)}</span>
           </>
         )}
         {isAuctionPage && auction && auction.phase === "live" && (
@@ -386,6 +386,7 @@ export default function NavBar() {
             <div className="relative flex items-center">
               <button
                 onClick={handleSkipPress}
+                disabled={Boolean(auction.rtm)}
                 className="shrink-0 whitespace-nowrap px-3 rounded font-space-mono font-bold text-[10px] tracking-wider uppercase transition-all duration-150 flex items-center justify-center gap-1.5 h-[28px] cursor-pointer hover:bg-[#1d55c4] hover:text-white hover:scale-105 active:scale-95"
                 style={{
                   border: "1.5px solid var(--ink)",
@@ -460,6 +461,7 @@ export default function NavBar() {
               <div className="relative flex items-center">
                 <button
                   onClick={handleSkipAccelPress}
+                  disabled={Boolean(auction.rtm)}
                   className="shrink-0 whitespace-nowrap px-3 rounded font-space-mono font-bold text-[10px] tracking-wider uppercase transition-all duration-150 flex items-center justify-center gap-1.5 h-[28px] cursor-pointer hover:bg-[#1d55c4] hover:text-white hover:scale-105 active:scale-95"
                   style={{
                     border: "1.5px solid var(--ink)",
@@ -545,7 +547,7 @@ export default function NavBar() {
             <div className="relative flex items-center">
               <button
                 onClick={handleSkipAllPress}
-                disabled={isSkippingAll}
+                disabled={isSkippingAll || Boolean(auction.rtm)}
                 className="shrink-0 whitespace-nowrap px-3 rounded font-space-mono font-bold text-[10px] tracking-wider uppercase transition-all duration-150 flex items-center justify-center gap-1.5 h-[28px] cursor-pointer hover:bg-danger hover:text-white hover:scale-105 active:scale-95"
                 style={{
                   border: "1.5px solid var(--ink)",

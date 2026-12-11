@@ -7,6 +7,7 @@ import { INDIAN_REGEN_STATE_DISTRIBUTION } from "@/lib/data/indianStateRegenName
 import { HEAD_SHAPES } from "@/lib/logic/faceHeadShapes";
 import DeveloperFaceReview from "./DeveloperFaceReview";
 import RegenFacePortrait from "./RegenFacePortrait";
+import FacePhotoImport from "./FacePhotoImport";
 
 const LABELS: Record<FaceFeature, string> = { head: "Head shape", skin: "Skin tone", hairColour: "Hair colour", browColour: "Eyebrow colour", beardColour: "Facial hair colour", eyes: "Eye design", nose: "Nose design", ears: "Ear design", mouth: "Mouth design", brows: "Eyebrows", hair: "Hairstyle", beard: "Facial hair", accessory: "Accessories" };
 const NOTES: Record<FaceFeature, string> = { head: "Features follow the contours of the selected head shape.", skin: "Changes skin colour while preserving hair, clothing, accessories and the background.", hairColour: "Choose the top colour and root colour separately. Matching brows and facial hair follow the roots.", browColour: "Match hair keeps eyebrows coordinated automatically. Choose any colour to override it.", beardColour: "Match hair keeps facial hair coordinated automatically. Choose any colour to override it.", eyes: "Swap the painted eye region, keeping natural eyelids and shadows.", nose: "Swap the painted bridge and nose tip.", ears: "Adjust the ears on the selected head without adding another head outline.", mouth: "Choose the shape and fullness of the lips.", brows: "Swap the painted eyebrow region.", hair: "112 hairstyles, plus a bald option. Each style fits the selected head.", beard: "Preview each beard and moustache on your selected head.", accessory: "Illustrated eyewear and earrings." };
@@ -33,13 +34,16 @@ const CROPS: Partial<Record<FaceFeature, { scale: number; x: number; y: number }
   nose: { scale: 2, x: -50, y: -166 }, mouth: { scale: 2, x: -50, y: -218 },
   ears: { scale: 1.5, x: 9, y: -97 }, hair: { scale: 1, x: 0, y: 0 },
 };
-function FeatureThumbnail({ feature, index, face }: { feature: FaceFeature; index: number; face: FaceRecipe }) {
+function FeatureThumbnail({ feature, index, face, age }: { feature: FaceFeature; index: number; face: FaceRecipe; age: number }) {
   if (feature === "browColour" || feature === "beardColour") return index === 0 ? <div className="flex h-14 items-center justify-center bg-accent/10 text-accent">Match hair</div> : <div className="h-14 w-full" style={{ backgroundColor: HAIR_COLOURS[index - 1] }} />;
   if (feature === "hairColour") return <div className="h-14 w-full" style={{ background: `linear-gradient(135deg, ${HAIR_COLOURS[index]}, ${HAIR_COLOURS[index]}aa, ${HAIR_COLOURS[index]})` }} />;
-  return <FeaturePortrait feature={feature} recipe={{ ...face, [feature]: index }} />;
+  const recipe = feature === "head" || feature === "eyes"
+    ? { ...face, [feature]: index, hair: FACE_OPTIONS.hair.indexOf("Bald"), beard: 0, accessory: 0 }
+    : { ...face, [feature]: index };
+  return <FeaturePortrait feature={feature} recipe={recipe} age={age} />;
 }
 
-function FeaturePortrait({ feature, recipe }: { feature: FaceFeature; recipe: FaceRecipe }) {
+function FeaturePortrait({ feature, recipe, age }: { feature: FaceFeature; recipe: FaceRecipe; age: number }) {
   const frame = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -51,12 +55,12 @@ function FeaturePortrait({ feature, recipe }: { feature: FaceFeature; recipe: Fa
   const crop = feature === "beard" ? { scale: 1.5, x: -25, y: -143 } : CROPS[feature];
   return <div ref={frame} aria-hidden="true" className={`relative overflow-hidden bg-[#858585] ${crop ? "aspect-[2]" : "aspect-square"}`}>
     {visible && <div className="absolute aspect-square" style={{ width: `${(crop?.scale ?? 1) * 100}%`, left: `${crop?.x ?? 0}%`, top: `${crop?.y ?? 0}%` }}>
-      <RegenFacePortrait recipe={recipe} />
+      <RegenFacePortrait recipe={recipe} age={age} />
     </div>}
   </div>;
 }
 
-export default function DeveloperFaceCreation() {
+export default function DeveloperFaceCreation({ focusPhotoImport = false }: { focusPhotoImport?: boolean }) {
   const [reviewing, setReviewing] = useState(false);
   const [face, setFace] = useState<FaceRecipe>({ ...DEFAULT_FACE });
   const [pools, setPools] = useState<FacePools>(defaultFacePools);
@@ -132,7 +136,10 @@ export default function DeveloperFaceCreation() {
     setFace({ ...recipe, hair: recipe.hair === RETIRED_SHORT_BANTU_KNOTS ? SHORT_BANTU_KNOTS_REPLACEMENT : recipe.hair }); setCountry(nation); setGenerationAge(String(reviewAge)); setReviewing(false);
   }}/>;
   return <div className="min-h-0 flex-1 overflow-y-auto pr-1">
-    <button className="mb-2 rounded border border-accent px-3 py-2 text-xs font-bold text-accent" onClick={() => setReviewing(true)}>Open portrait review</button>
+    <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+      <FacePhotoImport face={face} onFace={(recipe) => { setFace(recipe); setMessage(""); }} allowRecipe autoFocus={focusPhotoImport} />
+      <button type="button" className="rounded border border-accent px-3 py-2 text-xs font-bold text-accent" onClick={() => setReviewing(true)}>Open portrait review</button>
+    </div>
     <p className="mb-3 text-xs leading-relaxed text-text-secondary">A 2D portrait studio using illustrated facial artwork. Choose individual features or define a range for Create face. Features align to the selected head, with softly matched skin seams.</p>
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)]">
       <div className="lg:sticky lg:top-0">
@@ -232,7 +239,7 @@ export default function DeveloperFaceCreation() {
           const name = FACE_OPTIONS[feature][index];
           if (!name.toLowerCase().includes(optionSearch.toLowerCase())) return null;
           return <button type="button" key={index} onClick={() => choose(index)} aria-pressed={rangeMode ? pools[feature].includes(index) : face[feature] === index} className={`relative overflow-hidden rounded-lg border-2 text-left text-xs transition-colors ${face[feature] === index ? "border-accent bg-accent/10" : "border-border hover:border-accent"} ${rangeMode && !pools[feature].includes(index) ? "opacity-40" : ""}`}>
-            <FeatureThumbnail feature={feature} index={index} face={face} />
+            <FeatureThumbnail feature={feature} index={index} face={face} age={previewAge} />
             <span className="block px-2 py-2">{name}</span>
             {rangeMode && <span aria-hidden="true" className="absolute right-1 top-1 rounded bg-black/70 px-1 text-white">{pools[feature].includes(index) ? "✓" : "−"}</span>}
           </button>;

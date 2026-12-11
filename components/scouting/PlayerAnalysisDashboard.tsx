@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDisplayDate } from "@/lib/logic/displayDate";
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Maximize2, Pencil, Trash2 } from "lucide-react";
 import { PlayerAnalysisContent } from "./PlayerAnalysisBuilder";
@@ -143,7 +144,7 @@ function MatchScoreLabel({ label, opponent, date }: { label: string; opponent?: 
     void document.fonts.ready.then(fit);
     return () => { active = false; observer.disconnect(); };
   }, [label, opponent]);
-  return <span ref={cellRef} className={`relative min-w-0 ${opponent ? "h-5" : "h-3"}`} title={`${date}: ${label}${opponent ? ` vs ${opponent}` : ""}`}>
+  return <span ref={cellRef} className={`relative min-w-0 ${opponent ? "h-5" : "h-3"}`} title={`${formatDisplayDate(date)}: ${label}${opponent ? ` vs ${opponent}` : ""}`}>
     <span className="block h-3 overflow-hidden leading-3"><span ref={scoreRef} className="inline-block whitespace-nowrap" style={{ fontSize: 8 }}>{label}</span></span>
     {opponent && <span className="absolute inset-x-0 top-3 block h-[8px] overflow-hidden pt-px font-normal leading-[7px] text-text-secondary"><span ref={opponentRef} className="inline-block whitespace-nowrap" style={{ fontSize: 6 }}>vs {opponent}</span></span>}
   </span>;
@@ -162,7 +163,7 @@ function TrendTile({ props, keyName }: { props: Props; keyName: string }) {
             {entries.map((entry, index) => {
               const barHeight = 100 * (worstRank - entry.rank + 1) / worstRank;
               const opponent = props.teams[entry.opponentTeamId ?? ""]?.shortName;
-              return <rect key={entry.id} x={index * 100 + 18} y={100 - barHeight} width={64} height={barHeight} fill={performanceBarColour(entry.rank, worstRank)}><title>{`${entry.date}: ${entry.label}${opponent ? ` vs ${opponent}` : ""}`}</title></rect>;
+              return <rect key={entry.id} x={index * 100 + 18} y={100 - barHeight} width={64} height={barHeight} fill={performanceBarColour(entry.rank, worstRank)}><title>{`${formatDisplayDate(entry.date)}: ${entry.label}${opponent ? ` vs ${opponent}` : ""}`}</title></rect>;
             })}
           </svg>
         </div>

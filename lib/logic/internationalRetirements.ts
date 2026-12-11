@@ -1,4 +1,5 @@
 import type { T20IRetirement } from '../types';
+import { formatDisplayDate } from './displayDate';
 
 export interface T20IRetirementStatus { isT20IRetired?: boolean; t20iRetirement?: T20IRetirement }
 export function isT20IRetiredOn(player: T20IRetirementStatus, date: string): boolean {
@@ -36,5 +37,5 @@ export function retirementRoll(seed: string, id: string, season: number): number
 export function t20iRetirementDescription(player: T20IRetirementStatus): string {
   const record = player.t20iRetirement;
   const reason = record?.reason === 'selection' ? 'Stepped away after time outside the national side.' : record?.reason === 'age' ? 'Retired at the end of an international career.' : '';
-  return `Retired from T20 internationals${record?.effectiveOn ? ` on ${record.effectiveOn}` : ''}. ${reason} Available for franchise cricket.`.replace(/ +/g, ' ');
+  return `Retired from T20 internationals${record?.effectiveOn ? ` on ${formatDisplayDate(record.effectiveOn)}` : ''}. ${reason} Available for franchise cricket.`.replace(/ +/g, ' ');
 }

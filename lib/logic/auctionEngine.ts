@@ -1,6 +1,7 @@
 import { Player, Team, SegmentFocus, type AuctionType } from "@/lib/types";
 import { getNextBidAmount, canTeamBidOnPlayer, canTeamAffordBid, getCappedRetentionSlabsForCount } from "./auctionRules";
 import {
+  domesticBattingNeeds, domesticBattingPriority, isIndianSpecialistBatter, isFullTimeKeeper,
   getAuctionBattingRating,
   getAuctionBowlingRating,
   getAuctionPotentialRating,
@@ -9,6 +10,7 @@ import {
   getRawAuctionRating,
   isPlayerAuctionEligible,
 } from "./auctionMarket";
+import { buildAiMatchLineups, canPlayerBatAtPosition, countsForBattingDepth, isAiBowlingOption, type AiMatchLineups } from "./aiLineupSelector";
 import { worldRules } from "./worldRules";
 
 // ---------------------------------------------------------------------------
@@ -74,10 +76,6 @@ export function isKeeper(p: Player): boolean {
   return !!(p.isWicketkeeper || p.isPartTimeWk || p.role === "WK-Batsman");
 }
 
-function isFullTimeKeeper(p: Player): boolean {
-  return !!((p.isWicketkeeper || p.role === "WK-Batsman") && !p.isPartTimeWk);
-}
-
 function isFinisherType(p: Player): boolean {
   return !!(p.isFinisher || ((p.battingAggression ?? 0) >= 85 && !p.isOpener && getAuctionBattingRating(p) >= 65));
 }
@@ -86,11 +84,6 @@ function isBattingAllRounder(p: Player): boolean {
   return p.role === "All-Rounder"
     && getAuctionBattingRating(p) >= 78
     && getAuctionBattingRating(p) >= getAuctionBowlingRating(p) + 7;
-}
-
-function isIndianBattingOption(p: Player): boolean {
-  return p.nationality === "Indian"
-    && (p.role === "Batsman" || p.role === "WK-Batsman" || isBattingAllRounder(p));
 }
 
 function allRounderPrimarySkillQuality(p: Player): number {
@@ -278,6 +271,7 @@ interface SquadComp {
   overseasMiddleOrderCount: number;
 
   // Added Indian specific hard minimum counters
+  domesticNeeds: ReturnType<typeof domesticBattingNeeds>;
   indianBatters74: number;
   indianBatters77: number;
   indianBowlers: number;
@@ -296,11 +290,12 @@ function getBattingSlotsCoverage(squad: Player[]): {
   assignment: Record<string, string>;
   uncovered: string[];
 } {
-  const players = squad.filter(p => ratingOf(p) >= 75).sort((a, b) => ratingOf(b) - ratingOf(a));
+  const players = squad.filter(p => countsForBattingDepth(p) && p.currentBatting >= 75).sort((a, b) => b.currentBatting - a.currentBatting);
   const slots = ["opener1", "opener2", "slot3", "slot4", "slot5", "slot6", "slot7", "slot8"];
 
   const isEligible = (p: Player, slot: string): boolean => {
     if (slot === "opener1" || slot === "opener2") return !!p.isOpener;
+    if (p.onlyOpensOrBenched) return false;
     if (slot === "slot3") return !!p.hasBattedAt3;
     if (slot === "slot4") return !!p.hasBattedAt4;
     if (slot === "slot5") return !!p.hasBattedAt5;
@@ -320,12 +315,6 @@ function getBattingSlotsCoverage(squad: Player[]): {
       if (isEligible(player, slot) && !visited.has(slot)) {
         visited.add(slot);
         const currentMatch = match[slot];
-        if (currentMatch) {
-          const currentMatchPlayer = players.find(p => p.id === currentMatch);
-          if (currentMatchPlayer && ratingOf(currentMatchPlayer) > 80) {
-            continue; // Exception: do not displace players rated > 80
-          }
-        }
         if (!currentMatch || findPath(currentMatch, visited)) {
           match[slot] = playerId;
           return true;
@@ -403,8 +392,8 @@ export function getSquadComp(squad: Player[]): SquadComp {
     }
   }
 
-  const indianBatters74 = squad.filter(p => isIndianBattingOption(p) && getAuctionBattingRating(p) > 74).length;
-  const indianBatters77 = squad.filter(p => isIndianBattingOption(p) && getAuctionBattingRating(p) > 77).length;
+  const indianBatters74 = squad.filter(p => isIndianSpecialistBatter(p) && p.currentBatting > 74).length;
+  const indianBatters77 = squad.filter(p => isIndianSpecialistBatter(p) && p.currentBatting > 77).length;
   const indianBowlers = squad.filter(p => p.nationality === "Indian" && (p.role === "Pace Bowler" || p.role === "Spin Bowler")).length;
 
   return {
@@ -437,6 +426,7 @@ export function getSquadComp(squad: Player[]): SquadComp {
     overseasMiddleOrderCount,
     elitePacersCount: squad.filter(p => p.role === "Pace Bowler" && ratingOf(p) >= 80).length,
     
+    domesticNeeds: domesticBattingNeeds(squad),
     indianBatters74,
     indianBatters77,
     indianBowlers,
@@ -465,6 +455,7 @@ let _teamQuirks: Record<string, TeamQuirks> = {};
 export function resetAuctionQuirks() {
   _teamQuirks = {};
   _teamPlans = {};
+  auctionLineups.clear();
 }
 
 export function getQuirks(team: Team): TeamQuirks {
@@ -688,12 +679,13 @@ export function computePlayerFit(
   }
 
   // Indian specific hard minimum targets (5 batters > 74, 3 batters > 77, 4 bowlers)
-  const isIndBatter = isIndianBattingOption(player);
+  const isIndBatter = isIndianSpecialistBatter(player);
   if (isIndBatter) {
-    if (rating > 77 && (comp.indianBatters77 ?? 0) < 3) {
+    fit += domesticBattingPriority(player, comp.domesticNeeds) * 0.65;
+    if (player.currentBatting > 77 && (comp.indianBatters77 ?? 0) < 3) {
       fit += u(1.80, 2.60);
     }
-    if (rating > 74 && (comp.indianBatters74 ?? 0) < 5) {
+    if (player.currentBatting > 74 && (comp.indianBatters74 ?? 0) < 5) {
       fit += rating >= 78 ? u(0.85, 1.25) : u(0.35, 0.65);
     }
   }
@@ -763,8 +755,8 @@ function doesPlayerFillNeed(player: Player, comp: SquadComp): boolean {
   if (player.isCoreBatter && rating >= 75 && (comp.coreBatters75 ?? 0) < 4) return true;
 
   if (isBat) {
-    if (player.nationality === "Indian" && rating > 77 && (comp.indianBatters77 ?? 0) < 3) return true;
-    if (player.nationality === "Indian" && rating > 74 && (comp.indianBatters74 ?? 0) < 5) return true;
+    if (isIndianSpecialistBatter(player) && player.currentBatting > 77 && (comp.indianBatters77 ?? 0) < 3) return true;
+    if (isIndianSpecialistBatter(player) && player.currentBatting > 74 && (comp.indianBatters74 ?? 0) < 5) return true;
   }
 
   if (isBowler) {
@@ -849,7 +841,7 @@ function intrinsicValue(
 
   let premium = 0.55 + fit * 0.46;
   const rating = ratingOf(player);
-  const isIndBatter = isIndianBattingOption(player);
+  const isIndBatter = isIndianSpecialistBatter(player);
   const needsOpeners = player.isOpener && ((comp.openers ?? 0) < 3 || (rating >= 75 && (comp.openers75 ?? 0) < 2));
   const needsCoreBatters = player.isCoreBatter && rating >= 75 && (comp.coreBatters75 ?? 0) < 4;
   const needsPacers = player.role === "Pace Bowler" && getAuctionBowlingRating(player) >= 78 && (comp.pacers78 ?? 0) < 3;
@@ -858,8 +850,8 @@ function intrinsicValue(
   const needsAnyWK = isKeeper(player) && (comp.keepers ?? 0) < 2;
   const needsQualityWK = isKeeper(player) && ratingOf(player) >= 77 && (comp.qualityKeepers ?? 0) === 0;
   const needsWKs76 = isFullTimeKeeper(player) && rating >= 76 && (comp.wks76 ?? 0) < 2;
-  const needsIndianBatter77 = isIndBatter && rating >= 77 && (comp.indianBatters77 ?? 0) < 3;
-  const needsIndianBatter74 = isIndBatter && rating >= 74 && (comp.indianBatters74 ?? 0) < 5;
+  const needsIndianBatter77 = isIndBatter && player.currentBatting > 77 && (comp.indianBatters77 ?? 0) < 3;
+  const needsIndianBatter74 = isIndBatter && player.currentBatting > 74 && (comp.indianBatters74 ?? 0) < 5;
   const needsIndianBowler = player.nationality === "Indian" && (player.role === "Pace Bowler" || player.role === "Spin Bowler") && (comp.indianBowlers ?? 0) < 4;
   
   const isPremiumCappedAR = player.role === "All-Rounder" && rating >= 80 && player.isCapped;
@@ -1017,9 +1009,9 @@ export function getTeamPlan(team: Team, allPlayers: Record<string, Player>): Tea
   }
 
   // Wicketkeeper Shortlist Guarantee: If the team lacks a premium (80+) keeper, force shortlist at least one
-  const hasPremiumKeeper = squad.some(p => isKeeper(p) && ratingOf(p) >= 80);
+  const hasPremiumKeeper = squad.some(p => isFullTimeKeeper(p) && ratingOf(p) >= 80);
   if (!hasPremiumKeeper) {
-    const bestPoolKeeper = scored.find(s => isKeeper(s.p) && ratingOf(s.p) >= 80);
+    const bestPoolKeeper = scored.find(s => isFullTimeKeeper(s.p) && ratingOf(s.p) >= 80);
     if (bestPoolKeeper && !maxBid[bestPoolKeeper.p.id]) {
       maxBid[bestPoolKeeper.p.id] = Math.round(bestPoolKeeper.val * 1.30);
     }
@@ -1117,6 +1109,51 @@ function applyQualityCeiling(raw: number, base: number, quality: number, player?
 // ---------------------------------------------------------------------------
 // Core valuation — everything stochastic, locked in once via the cache
 // ---------------------------------------------------------------------------
+// Rebuild the projected XIs after a purchase, not for every bid on the same squad.
+const auctionLineups = new Map<string, { squad: Player[]; rules: string; plans: AiMatchLineups }>();
+function projectedAuctionFit(team: Team, squad: Player[], candidate: Player): number {
+  if (squad.length < 12 || !countsForBattingDepth(candidate) || candidate.currentBatting < 75) return 0;
+  const rules = [worldRules().maxOverseasInXI, worldRules().impactPlayerEnabled, team.captainContinuityId, team.viceCaptainContinuityId].join("|");
+  let cached = auctionLineups.get(team.id);
+  if (!cached || cached.rules !== rules || cached.squad.length !== squad.length || squad.some((p, i) => p !== cached!.squad[i])) {
+    const plans = buildAiMatchLineups(squad, { captainId: team.captainContinuityId, viceCaptainId: team.viceCaptainContinuityId });
+    cached = { squad, rules, plans };
+    auctionLineups.set(team.id, cached);
+  }
+  const byId = new Map(squad.map(p => [p.id, p]));
+  let bestGain = 0;
+  for (const mode of ["battingFirst", "bowlingFirst"] as const) {
+    const plan = cached.plans[mode];
+    if (plan.validationIssues?.length || plan.startingXI.length !== 11) continue;
+    const xi = plan.startingXI.map(id => byId.get(id)!);
+    const used = [...xi, ...(plan.impactPlayerId ? [byId.get(plan.impactPlayerId)!] : [])];
+    const overseas = used.filter(p => p.nationality === "Overseas").length;
+    const fielders = mode === "battingFirst" ? used.filter(p => p.id !== plan.likelyOutgoingPlayerId) : xi;
+    const batting = [...xi];
+    if (mode === "bowlingFirst" && plan.impactPlayerId && plan.likelyOutgoingPlayerId) {
+      batting.splice(xi.findIndex(p => p.id === plan.likelyOutgoingPlayerId), 1);
+      batting.splice((plan.impactBattingPosition ?? 11) - 1, 0, byId.get(plan.impactPlayerId)!);
+    }
+    const attack = fielders.filter(isAiBowlingOption);
+    for (let index = 0; index < Math.min(8, batting.length); index++) {
+      const incumbent = batting[index];
+      if (incumbent.id === plan.captainId || incumbent.id === plan.viceCaptainId || incumbent.reputation === 10) continue;
+      if (candidate.nationality === "Overseas" && incumbent.nationality !== "Overseas" && overseas >= worldRules().maxOverseasInXI) continue;
+      if (!canPlayerBatAtPosition(candidate, index + 1)) continue;
+      if (fielders.includes(incumbent)) {
+        if (isFullTimeKeeper(incumbent) && !isFullTimeKeeper(candidate) && fielders.filter(isFullTimeKeeper).length <= 1) continue;
+        if (attack.includes(incumbent)) {
+          if (attack.length <= 5 && !isAiBowlingOption(candidate)) continue;
+          if ((!isAiBowlingOption(candidate) || candidate.bowlingStyle !== incumbent.bowlingStyle)
+            && !attack.some(p => p !== incumbent && p.bowlingStyle === incumbent.bowlingStyle)) continue;
+        }
+      }
+      bestGain = Math.max(bestGain, candidate.currentBatting - incumbent.currentBatting);
+    }
+  }
+  return Math.min(1.5, bestGain / 10);
+}
+
 export function computeTeamValuation(
   player: Player,
   team: Team,
@@ -1189,7 +1226,8 @@ export function computeTeamValuation(
     // superstar make an incomplete projected XI look balanced.
     return values.reduce((sum, value) => sum + value, 0) / count;
   };
-  const projectedBattingCore = averageTop(squad, getAuctionBattingRating, 7);
+  const projectedBattingCore = averageTop(squad.filter(countsForBattingDepth), getAuctionBattingRating, 8);
+  fit += projectedAuctionFit(team, squad, player);
   const projectedBowlingCore = averageTop(squad, getAuctionBowlingRating, 5);
   if (projectedBattingCore < 82.25 && getAuctionBattingRating(player) >= 76) {
     fit += clamp((82.25 - projectedBattingCore) / 5.5, 0.15, 0.85);
@@ -1219,7 +1257,7 @@ export function computeTeamValuation(
 
   // Emergency Shortlist Bypass: If a team has critical role deficits,
   // treat them as a planned target to bypass the unplanned price penalty
-  const isIndBatter = isIndianBattingOption(player);
+  const isIndBatter = isIndianSpecialistBatter(player);
   const isEmergencyWK = (isKeeper(player) && (comp.keepers ?? 0) < 2) || (isKeeper(player) && ratingOf(player) >= 77 && (comp.qualityKeepers ?? 0) === 0);
   const isEmergencyOverseasDepth = (
     player.nationality === "Overseas"
@@ -1227,9 +1265,8 @@ export function computeTeamValuation(
     && comp.total < plan.targetSquad
   );
   const isEmergencyIndBowler = player.nationality === "Indian" && (player.role === "Pace Bowler" || player.role === "Spin Bowler") && (comp.indianBowlers ?? 0) < 4;
-  const isEmergencyIndBatter = isIndBatter && ((ratingOf(player) > 77 && (comp.indianBatters77 ?? 0) < 3) || (ratingOf(player) > 74 && (comp.indianBatters74 ?? 0) < 5));
-  const indianBattingOptions = squad.filter(isIndianBattingOption).length;
-  const fillsHardIndianBattingMinimum = isIndBatter && indianBattingOptions < 5;
+  const isEmergencyIndBatter = domesticBattingPriority(player, comp.domesticNeeds) > 0;
+  const fillsHardIndianBattingMinimum = isIndBatter && comp.domesticNeeds.specialists > 0;
   const specialistBatters = squad.filter(candidate =>
     candidate.role === "Batsman" || candidate.role === "WK-Batsman"
   ).length;
@@ -1242,9 +1279,9 @@ export function computeTeamValuation(
     (isKeeper(player) && (comp.keepers ?? 0) < 1)
   );
   
-  const isEmergency = isEmergencyWK || isEmergencyOverseasDepth || fillsHardIndianBattingMinimum || (ctx?.isAcceleratedPhase
+  const isEmergency = isEmergencyWK || isEmergencyOverseasDepth || fillsHardIndianBattingMinimum || isEmergencyIndBatter || (ctx?.isAcceleratedPhase
     ? fillsAccelerated5Plus5Need
-    : isEmergencyIndBowler || isEmergencyIndBatter);
+    : isEmergencyIndBowler);
   if (planned === undefined && isEmergency) {
     planned = Math.round(intrinsicValue(player, team, comp, quirks, fit, avgPerSlot) * 1.15);
   }
@@ -1796,23 +1833,29 @@ export function canAIBidAtAmount(
     team,
     nextBid,
     allPlayers,
-    (ctx.isAcceleratedPhase || isPriorityOpeningBid) ? "accelerated-5-plus-5" : "original"
+    (ctx.isAcceleratedPhase || isPriorityOpeningBid) ? "accelerated-5-plus-5" : "original", player
   )) return reject("reserve");
 
   const squad = team.squad
     .map(id => allPlayers[id])
     .filter((player): player is Player => Boolean(player) && isPlayerAuctionEligible(player));
   const comp = getSquadComp(squad);
-  const indianSpecialistBatters = squad.filter(candidate =>
-    candidate.nationality === "Indian" &&
-    (candidate.role === "Batsman" || candidate.role === "WK-Batsman")
-  ).length;
-  const indianBattersStillNeeded = Math.max(0, 5 - indianSpecialistBatters);
+  const indianBattersStillNeeded = comp.domesticNeeds.specialists;
   const openSquadSlots = team.maxSquadSize - team.squad.length;
-  const isIndianSpecialistBatter = player.nationality === "Indian" &&
-    (player.role === "Batsman" || player.role === "WK-Batsman");
-  if (indianBattersStillNeeded >= openSquadSlots && !isIndianSpecialistBatter) {
+  if (indianBattersStillNeeded >= openSquadSlots && !isIndianSpecialistBatter(player)) {
     return reject("squad-rule");
+  }
+  // Earmark the cheapest available starting-quality domestic bat before
+  // spending on optional depth. Release the reserve when the market dries up.
+  if (nextBid > 100 && !domesticBattingPriority(player, comp.domesticNeeds)
+    && squad.length >= 8 && comp.domesticNeeds.starters > 0 && !doesPlayerFillNeed(player, comp)) {
+    let reserve = Infinity;
+    for (const id of ctx.remainingPlayerIds ?? []) {
+      const bat = allPlayers[id];
+      if (!bat || bat.currentTeamId || !isIndianSpecialistBatter(bat) || bat.currentBatting < 75) continue;
+      reserve = Math.min(reserve, Math.max(bat.basePrice, bat.currentBatting >= 80 ? 300 : 150));
+    }
+    if (Number.isFinite(reserve) && team.remainingPurse - nextBid < planningReserve + reserve - 50) return reject("reserve");
   }
   const plan = getTeamPlan(team, allPlayers);
   const targetPlacesRemaining = Math.max(0, plan.targetSquad - comp.total);
@@ -1901,7 +1944,8 @@ export function canAIBidAtAmount(
       const otherKeepersCount = remainingKeepers.filter(p => p.id !== player.id).length;
       const noOtherRealisticKeepers = otherKeepersCount <= 2 || teamKeeperCount === 0;
 
-      if (isBenchedOpenerOnly || !noOtherRealisticKeepers) {
+      const canBatInMiddle = player.hasBattedAt3 || player.hasBattedAt4 || player.hasBattedAt5 || player.hasBattedAt6 || player.hasBattedAt7;
+      if (isBenchedOpenerOnly || (!noOtherRealisticKeepers && !canBatInMiddle && !domesticBattingPriority(player, comp.domesticNeeds))) {
         return reject("opener-fit");
       }
     }

@@ -1,5 +1,5 @@
 import { Player, Team, AuctionSet } from "@/lib/types";
-import { getAuctionBowlingRating, getAuctionRating } from "./auctionMarket";
+import { domesticBattingNeeds, getAuctionBowlingRating, getAuctionRating } from "./auctionMarket";
 import { getPlayerSeasonHistory } from "./playerHistory";
 
 import { getCappedRetentionSlabsForCount, worldRules } from "./worldRules";
@@ -285,7 +285,8 @@ export function canTeamAffordBid(
   team: Team,
   bidAmount: number,
   players?: Record<string, Player>,
-  compositionMode: "original" | "accelerated-5-plus-5" = "original"
+  compositionMode: "original" | "accelerated-5-plus-5" = "original",
+  purchase?: Player
 ): boolean {
   // Purse Reserve Rule: must keep at least 30 Lakhs for each remaining slot to reach the minimum players
   // AND satisfy the 5 specialist bowler requirement, 2 spinners, 2 keepers, 4 Indian bowlers, and 5 Indian batters > 74 (with 3 > 77).
@@ -293,26 +294,31 @@ export function canTeamAffordBid(
   let slotsNeeded = Math.max(0, minSquad - team.squad.length - 1);
   if (players) {
     const squadPlayers = team.squad.map(id => players[id]).filter(Boolean);
+    if (purchase && !team.squad.includes(purchase.id)) squadPlayers.push(purchase);
+    const buying = purchase ? 1 : 0;
+    const domesticNeeds = domesticBattingNeeds(squadPlayers);
     const bowlersCount = squadPlayers.filter(p => p.role === "Pace Bowler" || p.role === "Spin Bowler").length;
     const keepersCount = squadPlayers.filter(isKeeper).length;
 
     if (compositionMode === "accelerated-5-plus-5") {
       // Accelerated auction: only protect enough purse to finish a legal squad
       // with 5 specialist bowlers, 5 specialist batters (WKs included), and 1 WK.
-      // There are deliberately no rating, Indian-player, or spinner requirements.
+      // AI purchases also reserve room for the remaining domestic batting core.
       const specialistBattersCount = squadPlayers.filter(
         p => p.role === "Batsman" || p.role === "WK-Batsman"
       ).length;
       const bowlerSlotsNeeded = Math.max(0, 5 - bowlersCount);
       const batterKeeperSlotsNeeded = Math.max(
         Math.max(0, 5 - specialistBattersCount),
-        Math.max(0, 1 - keepersCount)
+        Math.max(0, 1 - keepersCount),
+        purchase ? domesticNeeds.starters : 0,
+        purchase ? domesticNeeds.core : 0
       );
       const compositionSlotsNeeded = bowlerSlotsNeeded + batterKeeperSlotsNeeded;
       const protectedSlotsAfterPurchase = Math.max(
         0,
         minSquad - team.squad.length - 1,
-        compositionSlotsNeeded - 1
+        compositionSlotsNeeded - (1 - buying)
       );
 
       return team.remainingPurse - bidAmount >= protectedSlotsAfterPurchase * 50;
@@ -322,18 +328,7 @@ export function canTeamAffordBid(
     const spinnersCount = squadPlayers.filter(p => p.role === "Spin Bowler").length;
     const qualitySpinOptionsCount = squadPlayers.filter(p => isSpinBowlingPlayer(p) && getAuctionBowlingRating(p) > 74).length;
     
-    const isIndianBatter = (p: Player) => p.nationality === "Indian" && (p.role === "Batsman" || p.role === "WK-Batsman");
-    const ratingOf = getAuctionRating;
-    
     const indianBowlersCount = squadPlayers.filter(p => p.nationality === "Indian" && (p.role === "Pace Bowler" || p.role === "Spin Bowler")).length;
-    const indianBatters74Count = squadPlayers.filter(p => isIndianBatter(p) && ratingOf(p) > 74).length;
-    const indianBatters77Count = squadPlayers.filter(p => isIndianBatter(p) && ratingOf(p) > 77).length;
-    const qualifiedIndianBowlersCount = squadPlayers.filter(p =>
-      p.nationality === "Indian" &&
-      (p.role === "Pace Bowler" || p.role === "Spin Bowler") &&
-      ratingOf(p) > 73
-    ).length;
-    const qualifiedIndianBattersCount = squadPlayers.filter(p => isIndianBatter(p) && ratingOf(p) > 73).length;
 
     const needsBowlers = Math.max(0, 5 - bowlersCount);
     const needsKeepers = keepersCount < 2 ? 2 - keepersCount : 0;
@@ -341,15 +336,12 @@ export function canTeamAffordBid(
     const needsSpinners = Math.max(0, 2 - spinnersCount);
     const needsQualitySpinOptions = Math.max(0, 2 - qualitySpinOptionsCount);
     const needsIndianBowlers = Math.max(0, 4 - indianBowlersCount);
-    const needsIndianBatters77 = Math.max(0, 3 - indianBatters77Count);
-    const needsIndianBatters74 = Math.max(0, 5 - indianBatters74Count);
-    
-    const totalIndianBattersSlotsNeeded = Math.max(needsIndianBatters74, needsIndianBatters77);
+    const totalIndianBattersSlotsNeeded = Math.max(domesticNeeds.starters, domesticNeeds.core);
     const bowlerSlotsNeeded = Math.max(needsBowlers, needsSpinners, needsQualitySpinOptions, needsIndianBowlers);
     const batterKeeperSlotsNeeded = Math.max(needsKeepers, needsFullTimeKeeper, totalIndianBattersSlotsNeeded);
 
     const roleSlotsNeeded = bowlerSlotsNeeded + batterKeeperSlotsNeeded;
-    slotsNeeded = Math.max(0, minSquad - team.squad.length, roleSlotsNeeded) - 1;
+    slotsNeeded = Math.max(0, minSquad - team.squad.length - 1, roleSlotsNeeded - (1 - buying));
   }
   const reservePerSlot = (team.squad.length >= 16) ? 50 : 50; // Required reserve is 50L per slot
   const fillerSlotsNeeded = Math.max(0, minSquad - team.squad.length - 1);
@@ -386,17 +378,12 @@ export function getSquadConstraintWarnings(team: Team, players: Record<string, P
     warnings.push(`Need at least 4 Indian out-and-out bowlers (have ${indianBowlersCount})`);
   }
 
-  const isIndianBatter = (p: Player) => p.nationality === "Indian" && (p.role === "Batsman" || p.role === "WK-Batsman");
-  const ratingOf = getAuctionRating;
-
-  const indianBatters74Count = squadPlayers.filter(p => isIndianBatter(p) && ratingOf(p) > 74).length;
-  if (indianBatters74Count < 5) {
-    warnings.push(`Need at least 5 Indian batters/WKs rated >74 (have ${indianBatters74Count})`);
+  const batting = domesticBattingNeeds(squadPlayers);
+  if (batting.starters > 0) {
+    warnings.push(`Need at least 5 Indian batters/WKs rated >74 (have ${5 - batting.starters})`);
   }
-
-  const indianBatters77Count = squadPlayers.filter(p => isIndianBatter(p) && ratingOf(p) > 77).length;
-  if (indianBatters77Count < 3) {
-    warnings.push(`Need at least 3 Indian batters/WKs rated >77 (have ${indianBatters77Count})`);
+  if (batting.core > 0) {
+    warnings.push(`Need at least 3 Indian batters/WKs rated >77 (have ${3 - batting.core})`);
   }
 
   if (team.squad.length < team.minSquadSize) {

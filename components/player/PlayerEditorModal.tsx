@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDisplayDate } from "@/lib/logic/displayDate";
 import React, { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Lock, RotateCcw, Unlock, X } from "lucide-react";
@@ -12,6 +13,8 @@ import { INJURY_CATALOGUE } from "@/lib/logic/injuries";
 import { getPlayerSeasonHistory } from "@/lib/logic/playerHistory";
 import { formatPrice } from "@/lib/logic/auctionRules";
 import type { BattingStyle, BowlingType, BowlingUsage, Nationality, PaceSpeedBand, Player, Potential, Role, SpinStyle } from "@/lib/types";
+import { playerFaceRecipe, type FaceRecipe } from "@/lib/logic/regenFace";
+import { PlayerPortraitEditor } from "./PlayerPortraitEditor";
 
 const ROLES: Role[] = ["Batsman", "WK-Batsman", "All-Rounder", "Pace Bowler", "Spin Bowler"];
 const POTENTIALS: Potential[] = ["Established", "Promising", "World Class", "Wonderkid"];
@@ -295,6 +298,7 @@ interface PlayerEditorModalProps {
 export function PlayerEditorModal({ player, onClose }: PlayerEditorModalProps) {
   const { enabled: editorEnabled } = useEditorAccess();
   const applyPlayerEdit = useGameStore((state) => state.applyPlayerEdit);
+  const setPlayerPortrait = useGameStore((state) => state.setPlayerPortrait);
   const resetPlayerToDatabase = useGameStore((state) => state.resetPlayerToDatabase);
   const setPlayerInjury = useGameStore((state) => state.setPlayerInjury);
   const setPlayerContractPrice = useGameStore((state) => state.setPlayerContractPrice);
@@ -315,6 +319,9 @@ export function PlayerEditorModal({ player, onClose }: PlayerEditorModalProps) {
   const isGeneratedPlayer = player.careerState?.origin === "generated";
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [isResetting, setIsResetting] = useState(false);
+  const originalFace = playerFaceRecipe(player);
+  const [draftFace, setDraftFace] = useState<FaceRecipe | null | undefined>(undefined);
+  const portrait = draftFace === undefined ? originalFace : draftFace;
 
   const [draft, setDraft] = useState<Draft>(() => buildDraft(
     player,
@@ -360,6 +367,7 @@ export function PlayerEditorModal({ player, onClose }: PlayerEditorModalProps) {
     const previousFrozen = Object.keys(frozenAttributes ?? {}).sort().join(",");
     const frozenChanged = previousFrozen !== [...draft.frozen].sort().join(",");
     if (Object.keys(patch).length > 0 || frozenChanged) applyPlayerEdit(player.id, patch, draft.frozen);
+    if (draftFace !== undefined) setPlayerPortrait(player.id, draftFace);
 
     const previousDaysOut = activeInjury ? daysBetween(currentDate, activeInjury.actualReturnDate) : null;
     const nextDaysOut = Number(draft.injuryDaysOut);
@@ -491,6 +499,10 @@ export function PlayerEditorModal({ player, onClose }: PlayerEditorModalProps) {
         </div>
 
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-surface p-3">
+          <details className="rounded border border-border bg-bg p-3">
+            <summary className="cursor-pointer font-space-mono text-[10px] font-bold uppercase text-text-primary">Player portrait</summary>
+            <div className="mt-3"><PlayerPortraitEditor player={{ id: player.id, age: Number(draft.age) || player.age }} face={portrait} onChange={setDraftFace} /></div>
+          </details>
           <section className="rounded border border-border bg-bg p-3">
             <SectionTitle>Profile</SectionTitle>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -678,7 +690,7 @@ export function PlayerEditorModal({ player, onClose }: PlayerEditorModalProps) {
               </Field>
               <div className="flex items-end pb-1 font-space-mono text-[7px] uppercase text-text-secondary">
                 {activeInjury
-                  ? `Now: ${activeInjury.conditionName}, back ${activeInjury.actualReturnDate}`
+                  ? `Now: ${activeInjury.conditionName}, back ${formatDisplayDate(activeInjury.actualReturnDate)}`
                   : "Currently fit"}
               </div>
             </div>

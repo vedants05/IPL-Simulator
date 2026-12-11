@@ -1,5 +1,6 @@
 import { EXTRA_HAIRSTYLES } from "./faceHairCollection";
 import { HEAD_SHAPES } from "./faceHeadShapes";
+import { EYE_DESIGNS } from "./faceEyeDesigns";
 import { skinToneForSwatch, type SkinTone, type SkinToneRange } from "./faceSkinTone";
 
 export const RETIRED_SHORT_BANTU_KNOTS = 72;
@@ -16,7 +17,7 @@ export const FACE_OPTIONS = {
   hairColour: ["Natural", "Jet black", "Soft black", "Espresso", "Dark brown", "Chocolate", "Chestnut", "Light brown", "Ash brown", "Dark blond", "Golden blond", "Sandy blond", "Platinum blond", "Auburn", "Copper", "Ginger", "Salt and pepper", "Steel grey", "Silver", "White"],
   browColour: ["Match hair", "Natural", "Jet black", "Soft black", "Espresso", "Dark brown", "Chocolate", "Chestnut", "Light brown", "Ash brown", "Dark blond", "Golden blond", "Sandy blond", "Platinum blond", "Auburn", "Copper", "Ginger", "Salt and pepper", "Steel grey", "Silver", "White"],
   beardColour: ["Match hair", "Natural", "Jet black", "Soft black", "Espresso", "Dark brown", "Chocolate", "Chestnut", "Light brown", "Ash brown", "Dark blond", "Golden blond", "Sandy blond", "Platinum blond", "Auburn", "Copper", "Ginger", "Salt and pepper", "Steel grey", "Silver", "White"],
-  eyes: ["Almond", "Rounded", "Deep set", "Hooded", "Upturned", "Narrow", "Wide", "Soft almond"],
+  eyes: EYE_DESIGNS.map(design => design.name),
   nose: ["Straight", "Broad rounded", "Strong bridge", "Long narrow", "Slim", "Defined tip", "Wide bridge", "Soft rounded"],
   ears: ["Average", "Small rounded", "Wide", "Long", "Prominent", "Attached lobes", "Close set", "Soft lobes"],
   mouth: ["Balanced", "Full lower lip", "Wide", "Small", "Defined bow", "Full lips", "Soft full", "Thin upper lip"],
@@ -324,6 +325,20 @@ export function isFaceRecipe(value: unknown): value is FaceRecipe {
     return typeof index === "number" && Number.isInteger(index) && index >= 0 && index < FACE_OPTIONS[key].length;
   });
 }
+
+export function playerFaceRecipe(player: { faceRecipe?: FaceRecipe | null; careerState?: { faceRecipe?: FaceRecipe } }): FaceRecipe | undefined {
+  const recipe = player.faceRecipe === undefined ? player.careerState?.faceRecipe : player.faceRecipe;
+  return isFaceRecipe(recipe) ? recipe : undefined;
+}
+
+export function copyFaceRecipe(recipe: FaceRecipe): FaceRecipe {
+  const copy = { ...DEFAULT_FACE };
+  for (const feature of FACE_FEATURES) copy[feature] = recipe[feature];
+  if (recipe.rootColour !== undefined) copy.rootColour = recipe.rootColour;
+  if (recipe.variation !== undefined) copy.variation = recipe.variation;
+  if (recipe.skinTone) copy.skinTone = { depth: recipe.skinTone.depth, undertone: recipe.skinTone.undertone };
+  return copy;
+}
 // Art direction for fictional squads. All profiles retain the national range.
 const INDIAN_PORTRAIT_PROFILES = [
   { states: ["Punjab", "Haryana", "Delhi", "Jammu & Kashmir", "Himachal Pradesh", "Uttarakhand"],
@@ -333,10 +348,19 @@ const INDIAN_PORTRAIT_PROFILES = [
   { states: ["Karnataka", "Kerala", "Tamil Nadu", "Andhra Pradesh", "Telangana"],
     depth: [.8, .9, 1.05, 1.22, 1.25], styles: ["Wavy crop", "Curly crop", "Low taper curls"], beard: [1, 2, 4] },
   { states: ["West Bengal", "Odisha", "Jharkhand"],
-    depth: [.9, 1, 1.16, 1.17, 1.05], styles: ["Comb over", "Curly crop", "French crop"], beard: [0, 1, 2] },
+    depth: [.9, 1, 1.16, 1.17, 1.05], styles: ["Comb over", "Curly crop", "French crop"], beard: [0, 1, 2], eyes: [0, 8, 10, 11] },
   { states: ["Assam", "Tripura", "Meghalaya", "Nagaland", "Manipur", "Mizoram", "Sikkim", "Arunachal Pradesh"],
-    depth: [1.14, 1.19, 1.05, .95, .85], styles: ["Straight fringe", "Two block cut", "Side part"], beard: [0, 1] },
+    depth: [1.14, 1.19, 1.05, .95, .85], styles: ["Straight fringe", "Two block cut", "Side part"], beard: [0, 1], eyes: [8, 9, 10, 11] },
 ];
+
+// Overlapping style preferences for fictional squads. Every design remains available.
+const FAMILY_EYE_PREFERENCES: Record<PortraitFamily, readonly number[]> = {
+  fairWavy: [1, 2, 11, 12, 13],
+  mediumStraight: [7, 8, 9, 10, 11],
+  brownWavy: [0, 3, 4, 8, 12],
+  deepCoiled: [0, 1, 6, 7, 12],
+  varied: [],
+};
 export interface FaceDrawDetails { group: string; texture: string; hairChance: number }
 export function randomFace(pools: FacePools, previous: FaceRecipe, random = Math.random, age = DEFAULT_FACE_GENERATION_AGE, country?: string, skinRange?: SkinToneRange, explain?: (details: FaceDrawDetails) => void): FaceRecipe {
   const next = { ...previous };
@@ -362,8 +386,13 @@ export function randomFace(pools: FacePools, previous: FaceRecipe, random = Math
       choices = valid.flatMap(index => HEAD_SHAPES[index].occasional ? [index] : [index, index]);
     }
     if (donor !== undefined && valid.length === FACE_OPTIONS[key].length &&
-      (key === "eyes" || key === "brows" || key === "nose" || key === "mouth")) {
+      (key === "brows" || key === "nose" || key === "mouth")) {
       choices = [...valid, donor, donor, donor];
+    }
+    if (key === "eyes" && valid.length === FACE_OPTIONS.eyes.length) {
+      const preferences = stateProfile && stateProfile.eyes || (family ? FAMILY_EYE_PREFERENCES[family] : []);
+      choices = valid.flatMap(index => Array<number>(2 + (index === donor ? 1 : 0)
+        + (preferences.includes(index) ? 4 : 0)).fill(index));
     }
     if (key === "accessory" && valid.includes(0) && valid.length === selectableFaceOptionIndices(key).length) {
       // Default portraits rarely wear eyewear. Keep manually limited pools equally selectable.

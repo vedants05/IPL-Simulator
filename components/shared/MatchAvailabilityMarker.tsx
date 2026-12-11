@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { CalendarDays, Clock3 } from "lucide-react";
-import { formatLongDisplayDate } from "@/lib/logic/displayDate";
+import { formatLongDatesInText } from "@/lib/logic/displayDate";
 import { useGameStore } from "@/lib/store/gameStore";
 import { getLeagueSeasonStartDate } from "@/lib/logic/leagueSchedule";
 import { getIplAvailability, iplAvailabilityWindow, isIplAuctionWithdrawn } from "@/lib/logic/matchAvailability";
@@ -39,8 +39,7 @@ export function MatchAvailabilityMarker({ playerId, season, date, auction = fals
     : auction && period.endsOn && (!period.startsOn || period.startsOn === getLeagueSeasonStartDate(season)) ? "Late arrival"
     : auction && period.startsOn && period.endsOn ? "Partial absence"
     : "Unavailable";
-  const windowLabel = iplAvailabilityWindow(period).replace(/\b\d{4}-\d{2}-\d{2}\b/g, dateKey =>
-    formatLongDisplayDate(new Date(`${dateKey}T12:00:00`)) || dateKey);
+  const windowLabel = formatLongDatesInText(iplAvailabilityWindow(period));
   const description = `${period.reason} · ${windowLabel}`;
   const show = (anchor: HTMLElement) => {
     const bounds = anchor.getBoundingClientRect();

@@ -2,7 +2,7 @@
 
 
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { ArrowRight, CheckCircle2, SlidersHorizontal, Sparkles, Target, TriangleAlert } from "lucide-react";
 
@@ -56,6 +56,7 @@ interface Props {
   bowlingFirstImpactSubs: string[];
 
   onChange: (tactics: TeamTactics) => void;
+  onAutoSelectTactics: () => void;
 
   onOpenPlayingXI: () => void;
   onOpenPlayer: (playerId: string) => void;
@@ -79,7 +80,9 @@ function CricketBallIcon({ size = 14 }: { size?: number }) {
 export default function TeamTacticsPlanner(props: Props) {
   const developerToolsEnabled = useDeveloperToolsEnabled();
 
-  const { tactics, players, onChange, onOpenPlayingXI, onOpenPlayer, coachRecommendation } = props;
+  const { tactics, players, onChange, onAutoSelectTactics, onOpenPlayingXI, onOpenPlayer, coachRecommendation } = props;
+  const autoSelectDialog = useRef<HTMLDialogElement>(null);
+  const [autoSelectStatus, setAutoSelectStatus] = useState("");
 
   const [tab, setTab] = useState<"batting" | "bowling" | "decisions" | "opposition" | "oppositionTactics">("bowling");
 
@@ -212,7 +215,22 @@ export default function TeamTacticsPlanner(props: Props) {
 
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1">
 
-      <div className="flex items-center gap-2"><SlidersHorizontal size={15} className="text-accent" /><h2 className="font-anton text-base uppercase">Team tactics</h2></div>
+      <div className="flex flex-wrap items-center gap-2">
+        <SlidersHorizontal size={15} className="text-accent" />
+        <h2 className="font-anton text-base uppercase">Team tactics</h2>
+        <button type="button" aria-haspopup="dialog" className={`${buttonStyle} ml-1`} onClick={event => {
+          const dialog = autoSelectDialog.current;
+          if (!dialog) return;
+          const anchor = event.currentTarget.getBoundingClientRect();
+          dialog.style.top = `${anchor.bottom + 8}px`;
+          dialog.style.left = `clamp(8px, ${anchor.left}px, max(8px, calc(100vw - 16rem - 8px)))`;
+          setAutoSelectStatus("");
+          dialog.showModal();
+        }}>
+          <Sparkles size={12} className="mr-1 inline" /> Auto-select all tactics
+        </button>
+        <span role="status" className="sr-only">{autoSelectStatus}</span>
+      </div>
 
       <div className="flex flex-wrap items-center gap-2">{(tab === "batting" || tab === "bowling") && <button type="button" className={buttonStyle} onClick={() => {
         const other = scenario === "battingFirst" ? "bowlingFirst" : "battingFirst";
@@ -226,6 +244,39 @@ export default function TeamTacticsPlanner(props: Props) {
       </div><button className={buttonStyle} onClick={onOpenPlayingXI}>Edit XI <ArrowRight size={12} className="ml-1 inline" /></button></div>
 
     </header>
+
+    <dialog ref={autoSelectDialog} aria-labelledby="confirm-auto-tactics-title" aria-describedby="confirm-auto-tactics-description"
+      className="fixed inset-auto m-0 w-64 max-w-[calc(100vw-1rem)] rounded border-2 border-[var(--ink)] bg-surface p-4 text-left font-space-mono text-[var(--ink)] shadow-xl backdrop:bg-transparent open:animate-in open:fade-in open:slide-in-from-top-2 duration-150"
+      onClick={event => {
+        if (event.target !== event.currentTarget) return;
+        const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+          event.currentTarget.close();
+        }
+      }}>
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-1.5">
+          <h3 id="confirm-auto-tactics-title" className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-danger">
+            <TriangleAlert size={12} aria-hidden="true" /> Auto-select all tactics?
+          </h3>
+          <p className="text-[10px] font-bold leading-normal">
+            Replace your <span className="underline decoration-wavy decoration-[#1d55c4]">Bat First and Bowl First</span> plans?
+          </p>
+          <p id="confirm-auto-tactics-description" className="text-[9px] font-medium leading-normal opacity-85">
+            This saves new batting plans, bowling rotations and match decisions. It can also add matchups for your next opponent.
+          </p>
+        </div>
+        <form method="dialog" className="flex gap-2">
+          <button type="button" className="flex h-[26px] flex-1 cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--ink)] bg-danger text-[9px] font-bold uppercase tracking-wider text-white transition-all hover:bg-red-600 active:scale-95" onClick={() => {
+            onAutoSelectTactics();
+            setSuggestionIncomplete(false);
+            setAutoSelectStatus("Tactics saved for Bat First and Bowl First.");
+            autoSelectDialog.current?.close();
+          }}>Confirm</button>
+          <button type="submit" autoFocus className="flex h-[26px] flex-1 cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--ink)] bg-transparent text-[9px] font-bold uppercase tracking-wider transition-all hover:bg-black/5 active:scale-95">Cancel</button>
+        </form>
+      </div>
+    </dialog>
 
     <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-surface px-3">
 
