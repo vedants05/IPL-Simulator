@@ -8,6 +8,7 @@ import { useGameStore, getActiveSeasonYear } from "@/lib/store/gameStore";
 import { useShallow } from "zustand/react/shallow";
 import RetentionPhase from "./retention";
 import PlayerCard from "@/components/auction/PlayerCard";
+import RecruitmentReview from "@/components/auction/RecruitmentReview";
 import BidPanel from "@/components/auction/BidPanel";
 import BidHistory from "@/components/auction/BidHistory";
 import TeamPurseList from "@/components/auction/TeamPurseList";
@@ -2028,6 +2029,8 @@ function AuctionComplete() {
             </button>
           )}
         </div>
+
+        <RecruitmentReview auction={auction} teams={ordered} players={players} user={userTeamId} />
 
         {/* Dashboard Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10">

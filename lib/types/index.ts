@@ -439,6 +439,7 @@ export interface RtmFlow {
 }
 
 export interface AuctionState {
+  recruitment?: import("../logic/auctionRecruitment").Boards;
   type: AuctionType;
   season: number;
   phase: AuctionPhase;

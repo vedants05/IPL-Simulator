@@ -109,10 +109,6 @@ export function getAuctionPotentialRating(player: Player): number {
 export function isPlayerAuctionEligible(player: Player): boolean {
   if (player.isIplRetired) return false;
   if (calibrationMode === "legacy") return true;
-  if (
-    player.age >= 40
-    && Math.max(player.currentBatting ?? 0, player.currentBowling ?? 0) < 80
-  ) return false;
   return getRawAuctionRating(player) >= 67;
 }
 
@@ -194,6 +190,7 @@ function normalizedMetricByPlayer(
 export function applyAuctionMarketRatings(
   players: Record<string, Player>,
   baseline: AuctionMarketProfile,
+  openingAuction = false,
 ): Record<string, Player> {
   const byRole = Object.fromEntries(ROLE_GROUPS.map((role) => [role, [] as Player[]])) as Record<AuctionRoleGroup, Player[]>;
   Object.values(players).forEach((player) => byRole[getAuctionRoleGroup(player)].push(player));
@@ -208,11 +205,14 @@ export function applyAuctionMarketRatings(
     const bowling = normalizedMetricByPlayer(rolePlayers, (player) => player.currentBowling ?? 0, profile.bowling);
     const potential = normalizedMetricByPlayer(rolePlayers, getRawAuctionPotential, profile.potential);
     rolePlayers.forEach((player) => {
+      const cap = openingAuction && player.careerState?.origin === "generated";
+      const rating = (value: number | undefined) =>
+        cap && value !== undefined ? Math.min(71, value) : value;
       output[player.id] = {
         ...player,
-        auctionRating: overall.get(player.id),
-        auctionBattingRating: batting.get(player.id),
-        auctionBowlingRating: bowling.get(player.id),
+        auctionRating: rating(overall.get(player.id)),
+        auctionBattingRating: rating(batting.get(player.id)),
+        auctionBowlingRating: rating(bowling.get(player.id)),
         auctionPotentialRating: potential.get(player.id),
       };
     });

@@ -478,20 +478,31 @@ export function reviewAIMiniAuctionRetentions(team: Team, players: Record<string
     const unused = previous && previous.matches <= 2 && availableLastYear && blocked;
     const expensive = evaluation.components.salaryValue <= -4;
     const salary = getMiniAuctionContractPrice(player, team.id, season);
-    const affordableAlternative = expensive && Object.values(players).some(other => other.currentTeamId === null
+    // Allow for competition above reserve and the cost of losing the first choice.
+    const replacementCost = (other: Player) => {
+      const skill = Math.max(other.currentBatting,other.currentBowling);
+      return Math.max(other.basePrice, 50 + Math.max(0,skill-70)**2 * 2.5) * 1.2;
+    };
+    const continuity = !expensive && !severe && (protectedProspect ||
+      (previous && previous.matches >= 6) || (salary <= 100 && rating >= 72 && !blocked));
+    const alternatives = expensive ? Object.values(players).filter(other => other.currentTeamId === null
       && (player.nationality === "Overseas" || other.nationality !== "Overseas")
       && !isIplAuctionWithdrawn(other.id, season, availabilityPeriods)
       && roles.length > 0 && roles.every(category => category.qualifies(other))
-      && Math.max(other.currentBatting, other.currentBowling) >= rating - 4 && other.basePrice < salary);
+      && Math.max(other.currentBatting, other.currentBowling) >= rating - 4 && replacementCost(other) < salary) : [];
+    // A single cheap substitute is a fragile plan, especially for regulars.
+    const failureCost = (previous && previous.matches >= 6 ? .65 : .35) / Math.max(1,alternatives.length);
+    const affordableAlternative = alternatives.some(other=>replacementCost(other)*(1+failureCost)<salary);
     const reason = player.setForRelease ? "Marked for release."
       : committed ? undefined
       : isIplAuctionWithdrawn(player.id, season, availabilityPeriods) ? "Confirmed to miss the entire upcoming IPL season."
       : struggledInBothSeasons ? `Struggled across two seasons with regular opportunities. ${stalled ? "Their ability also barely improved. " : ""}Stronger options are ahead in their role.`
       : previous && severe && cover && (young ? availableLastYear && !protectedProspect : expensive || rating < 86)
         ? `${young ? "Struggled when given chances" : "Severely underperformed"} in ${previous.matches} appearances. The squad has cover in their role.`
+      : continuity ? undefined
       : unused && (!young || expensive) ? `Made ${previous.matches} appearances while available and remains behind stronger options in their role.`
       : partialAbsence && expensive && blocked && evaluation.value < 68 ? "A confirmed partial absence reduced the value of keeping an expensive reserve."
-      : affordableAlternative && blocked && evaluation.value < 65 ? "The role is covered and a comparable free agent has a lower starting price."
+      : affordableAlternative && blocked && evaluation.value < 65 ? "The role is covered and a comparable free agent has a lower expected acquisition cost."
       : !evaluation.shouldKeep ? "The club’s review found insufficient value for the salary and squad role."
       : undefined;
     if (reason) releases[player.id] = reason;

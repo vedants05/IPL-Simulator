@@ -3773,7 +3773,19 @@ export function prepareRetentionPlayerPool(input: {
       minimumPotential: CAREER_POLICY.minimumAuctionHighPotential,
     });
   }
-  expanded = applyAuctionMarketRatings(expanded, baseline);
+  // Apply after recruitment to avoid repeatedly filling the emerging-player quota.
+  if (input.season === input.initialSeason) {
+    for (const player of Object.values(expanded)) {
+      if (player.careerState?.origin !== "generated") continue;
+      expanded[player.id] = {
+        ...player,
+        currentBatting: Math.min(71, player.currentBatting),
+        currentBowling: Math.min(71, player.currentBowling),
+      };
+    }
+    generatedPlayers.forEach((player, index) => { generatedPlayers[index] = expanded[player.id]; });
+  }
+  expanded = applyAuctionMarketRatings(expanded, baseline, input.season === input.initialSeason);
   if (Object.keys(expanded).length > CAREER_POLICY.maximumPlayerPool) {
     const generatedIds = new Set(generatedPlayers.map((player) => player.id));
     const excess = Object.keys(expanded).length - CAREER_POLICY.maximumPlayerPool;

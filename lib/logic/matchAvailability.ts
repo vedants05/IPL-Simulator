@@ -65,6 +65,7 @@ export interface AvailabilityPeriod {
   startsOn?: string;
   endsOn?: string;
   reviewOn?: string;
+  nextEligibleSeason?: number;
   restriction?: string;
   detail?: string;
   injuryId?: string;
@@ -73,6 +74,46 @@ export interface AvailabilityPeriod {
 
 // Date-free windows cover the full IPL season, including the playoffs.
 export const IPL_AVAILABILITY: readonly AvailabilityPeriod[] = [
+  ...[
+    ["kamindu-mendis", "Lahore Qalandars"],
+    ["matthew-short", "Rawalpindi"],
+    ["lockie-ferguson", "Quetta Gladiators"],
+    ["michael-bracewell", "the PSL"],
+    ["jake-fraser-mcgurk", "the PSL"],
+    ["sikandar-raza", "Lahore Qalandars"],
+  ].map(([playerId, club]): AvailabilityPeriod => ({
+    id: `${playerId}-psl-2027`, playerId, season: 2027,
+    status: "confirmed", reason: "Season withdrawal",
+    detail: `Unavailable for IPL 2027 due to a commitment to ${club}.`,
+  })),
+  ...[2027, 2028, 2029].map((season): AvailabilityPeriod => ({
+    id: `kusal-mendis-psl-${season}`, playerId: "kusal-mendis", season,
+    reason: "Season withdrawal", status: "confirmed", nextEligibleSeason: 2030,
+    detail: "Kusal Mendis has committed to Peshawar Zalmi in the PSL for three seasons.",
+  })),
+  {
+    id: "duckett-2027", playerId: "ben-duckett", season: 2027,
+    status: "confirmed", reason: "Season withdrawal",
+    detail: "Ben Duckett is absent from the 2027 auction after withdrawing in 2026 to focus on England.",
+  },
+  {
+    id: "wiese-2027", playerId: "david-wiese", season: 2027,
+    status: "confirmed", reason: "Season withdrawal",
+    detail: "David Wiese withdrew from the 2027 auction.",
+  },
+  {
+    id: "bethell-2027",
+    playerId: "jacob-bethell",
+    season: 2027,
+    reason: "Rehabilitation",
+    status: "confirmed",
+    detail: "Jacob Bethell will miss the auction and the 2027 IPL season while recovering from surgery on his right knee.",
+  },
+  ...[2027, 2028, 2029].map((season): AvailabilityPeriod => ({
+    id: `nissanka-psl-${season}`, playerId: "pathum-nissanka", season,
+    reason: "Season withdrawal", status: "confirmed", nextEligibleSeason: 2030,
+    detail: "Pathum Nissanka is committed to Karachi Kings in the PSL for three seasons. He can enter the IPL auction again for 2030.",
+  })),
   {
     id: "brook-2027",
     playerId: "harry-brook",
@@ -107,6 +148,7 @@ export function isIplAuctionWithdrawn(playerId: string, season: number, periods 
 
 export function iplAvailabilityWindow(period: AvailabilityPeriod) {
   if (period.status === "cleared") return "Available for IPL selection";
+  if (period.nextEligibleSeason) return `Full ${period.season} IPL season · next eligible in ${period.nextEligibleSeason}`;
   if (period.status === "confirmed" && !period.startsOn && !period.endsOn) {
     return `Full ${period.season} IPL season · next eligible in ${period.season + 1}`;
   }

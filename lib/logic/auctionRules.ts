@@ -412,6 +412,7 @@ export function findRTMEligibleTeam(
   winnerTeamId: string,
   requiredPurse?: number,
   auctionSeason?: number,
+  players?: Record<string, Player>,
 ): string | null {
   const latestRecordedSeason = Math.max(
     ...player.iplHistory
@@ -424,11 +425,18 @@ export function findRTMEligibleTeam(
   const team = teams[previousSeason.teamId];
   if (!team) return null;
   if (team.rtmCardsUsed >= team.rtmCardsTotal) return null;
+  const protectedIds = new Set(team.retainedPlayers);
+  for (const id of team.squad) {
+    if (players?.[id]?.iplHistory.some(h => h.season === String(resolvedAuctionSeason) && h.isRtm && h.teamId === team.id)) protectedIds.add(id);
+  }
+  const capped = isPlayerCapped(player);
+  const limit = capped ? getMaxCappedRetentions() : getMaxUncappedRetentions();
+  if (Array.from(protectedIds).filter(id => !players?.[id] || isPlayerCapped(players[id]) === capped).length >= limit) return null;
   if (player.nationality === "Overseas" && team.overseasPlayersCurrent >= team.overseasPlayersMax) return null;
   if (team.squad.length >= team.maxSquadSize) return null;
   if (requiredPurse !== undefined && team.remainingPurse < requiredPurse) return null;
   if (requiredPurse !== undefined) {
-    const reserve = Math.max(0, team.minSquadSize - team.squad.length - 1) * 30;
+    const reserve = Math.max(0, team.minSquadSize - team.squad.length - 1) * 50;
     if (team.remainingPurse - requiredPurse < reserve) return null;
   }
   return previousSeason.teamId;

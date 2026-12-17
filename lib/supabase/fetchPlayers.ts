@@ -334,12 +334,15 @@ export function mapRowsToPlayers(data: any[]): Player[] {
   return players.map(correctNarineBattingPosition).map(correctNamanDhirBattingPosition);
 }
 
+import { correctOpeningPotential } from "../data/openingRatings";
+
 export function withOpeningRoster(players: Player[]): Player[] {
   const ids = new Set(players.map(player => player.id));
   const missing = OPENING_PLAYER_PROFILES.filter(profile => !ids.has(toSlug(profile.name)));
   return applyOpeningRetentionContracts(
     [...players, ...mapRowsToPlayers(missing)]
       .filter(player => !isRemovedPlayingProfile(player.id, player.name))
+      .map(correctOpeningPotential)
       .map(correctIplCareerStats)
       .map(correctNarineBattingPosition)
       .map(correctNamanDhirBattingPosition),

@@ -1,4 +1,6 @@
 "use client";
+import { buildBoards, readyForAuction } from "@/lib/logic/auctionRecruitment";
+import { applyOpeningAbility, correctOpeningPotential } from "@/lib/data/openingRatings";
 import { IPL_AVAILABILITY, isIplAuctionWithdrawn, iplAvailabilityWindow, isOffseasonInjuryCheckDate, type AvailabilityPeriod } from "@/lib/logic/matchAvailability";
 import { generateSeasonAvailability, reviewSeasonAvailability } from "@/lib/logic/seasonAvailabilityReview";
 import { internationalProgrammePreview, type InternationalCareerState } from "@/lib/logic/international";
@@ -718,7 +720,7 @@ const DATABASE_RESETTABLE_PLAYER_FIELDS: Array<keyof Player> = [
 ];
 
 function withEditedPlayer(
-  state: Pick<Store, "players" | "auctionMarketProfile" | "careerRetirementHistory" | "lastCareerRetirements" | "retiredPlayerSnapshots">,
+  state: Pick<Store, "players" | "auction" | "auctionMarketProfile" | "careerRetirementHistory" | "lastCareerRetirements" | "retiredPlayerSnapshots">,
   playerId: string,
   patch: Partial<Player>,
 ): Record<string, Player> {
@@ -740,6 +742,7 @@ function withEditedPlayer(
     ...applyAuctionMarketRatings(
       activePlayers,
       state.auctionMarketProfile ?? createAuctionMarketProfile(Object.values(activePlayers)),
+      state.auction?.season === INITIAL_ACTIVE_SEASON,
     ),
   };
 }
@@ -1211,6 +1214,18 @@ function removeResolvedAuctionTargets<T>(
 }
 
 const MAX_PERSISTED_AUTOMATIC_BIDS = 24;
+// Newest first. Preserve each bidder's final offer even on long simulated lots.
+function compactOffers(bids: BidEntry[]) {
+  if (bids.length <= MAX_PERSISTED_AUTOMATIC_BIDS) return bids;
+  const seen = new Set<string>();
+  const final = new Set<BidEntry>();
+  for (const bid of bids) {
+    if (!seen.has(bid.teamId)) final.add(bid);
+    seen.add(bid.teamId);
+  }
+  let spare = MAX_PERSISTED_AUTOMATIC_BIDS - final.size;
+  return bids.filter(bid => final.has(bid) || spare-- > 0);
+}
 
 const compactAuctions = new WeakMap<NonNullable<GameState["auction"]>, NonNullable<GameState["auction"]>>();
 function compactAuctionBidHistory(auction: GameState["auction"]): GameState["auction"] {
@@ -1220,9 +1235,9 @@ function compactAuctionBidHistory(auction: GameState["auction"]): GameState["auc
   const result = auction.biddingHistory.length <= MAX_PERSISTED_AUTOMATIC_BIDS && auction.saleHistory.every(sale => sale.bids.length <= MAX_PERSISTED_AUTOMATIC_BIDS)
     ? auction : {
       ...auction,
-      biddingHistory: auction.biddingHistory.slice(0, MAX_PERSISTED_AUTOMATIC_BIDS),
+      biddingHistory: compactOffers(auction.biddingHistory),
       saleHistory: auction.saleHistory.map(sale => sale.bids.length <= MAX_PERSISTED_AUTOMATIC_BIDS ? sale : {
-        ...sale, bids: sale.bids.slice(0, MAX_PERSISTED_AUTOMATIC_BIDS),
+        ...sale, bids: compactOffers(sale.bids),
       }),
     };
   compactAuctions.set(auction, result);
@@ -1294,7 +1309,7 @@ function canTeamBidDuringSkip(
       if (t.squad.length >= (t.maxSquadSize ?? worldRules().maxSquadSize)) return false;
       const { canBid } = canTeamBidOnPlayer(t, p, newPlayers, false);
       if (!canBid) return false;
-      if (!canTeamAffordBid(t, nextBid, newPlayers)) return false;
+      if (targetMaxBid !== undefined && !canTeamAffordBid(t, nextBid, newPlayers)) return false;
       if (t.remainingPurse - nextBid < protectedTargetReserve) return false;
       if (targetMaxBid !== undefined) {
         return nextBid <= targetMaxBid;
@@ -1435,6 +1450,8 @@ function getAIAcceleratedNominationsAndBackups(
     totalLots: auction.allPlayerIds.length,
     isAcceleratedPhase: true,
     auctionType: auction.type,
+    season: String(auction.season), recruitment: auction.recruitment,
+    unsold: auction.unsoldPlayerIds,
   };
 
   const scored = unsoldPlayerIds
@@ -1637,7 +1654,8 @@ export const useGameStore = create<Store>()(
 
         let playersMap: Record<string, Player> = {};
         fetchedPlayers.forEach((p: Player) => {
-          playersMap[p.id] = { ...p, currentTeamId: null, isRetained: false, retainedByTeamId: null };
+          const openingPlayer = applyOpeningAbility(p);
+          playersMap[p.id] = { ...openingPlayer, currentTeamId: null, isRetained: false, retainedByTeamId: null };
         });
 
         let teamsMap: Record<string, Team> = {};
@@ -2060,6 +2078,7 @@ export const useGameStore = create<Store>()(
         const refreshedMarketPlayers = withAdaptiveBasePrices(applyAuctionMarketRatings(
           refreshedPlayers,
           state.auctionMarketProfile ?? createAuctionMarketProfile(Object.values(refreshedPlayers)),
+          state.auction?.season === INITIAL_ACTIVE_SEASON,
         ));
         set({
           rosterRevision: update.etag ? { saveId, etag: update.etag } : undefined,
@@ -2300,6 +2319,7 @@ export const useGameStore = create<Store>()(
         const marketPlayers = withAdaptiveBasePrices(applyAuctionMarketRatings(
           activePlayers,
           auctionMarketProfile,
+          currentState.currentSeason === INITIAL_ACTIVE_SEASON,
         ));
         const players = Object.fromEntries(Object.entries(marketPlayers).map(([id, player]) => [
           id,
@@ -2402,6 +2422,7 @@ export const useGameStore = create<Store>()(
               rtmCardsUsed: 0,
             }];
           })) as Record<string, Team>;
+          resetAuctionQuirks();
           const allPlayerIds = getAvailableAuctionPlayerIds(updatedPlayers, updatedTeams, currentState.currentSeason, currentState.availabilityPeriods);
           const sets = buildAuctionSets(allPlayerIds.map((id) => updatedPlayers[id]).filter(Boolean));
           const teamPurses = buildInitialTeamPurses(updatedTeams);
@@ -2416,6 +2437,7 @@ export const useGameStore = create<Store>()(
             auction: state.auction ? {
               ...state.auction,
               phase: "live",
+              recruitment: buildBoards(updatedTeams, updatedPlayers, allPlayerIds, true, state.careerStaff),
               allPlayerIds,
               sets,
               teamPurses,
@@ -2584,6 +2606,7 @@ export const useGameStore = create<Store>()(
             ? {
                 ...state.auction,
                 phase: "live",
+              recruitment: buildBoards(updatedTeams, updatedPlayers, allPlayerIds, false, state.careerStaff),
                 allPlayerIds,
                 sets,
                 teamPurses,
@@ -2651,6 +2674,9 @@ export const useGameStore = create<Store>()(
             ? {
                 ...state.auction,
                 sets: activeSets,
+                recruitment: state.auction.recruitment && state.auction.recruitment[state.userTeamId] && !state.auction.recruitment[state.userTeamId].userTargets
+                  ? { ...state.auction.recruitment, [state.userTeamId]: { ...state.auction.recruitment[state.userTeamId], userTargets: { ...state.auctionTargets } } }
+                  : state.auction.recruitment,
                 currentSetIndex: next.setIndex,
                 currentPlayer: player,
                 currentBid: player.basePrice,
@@ -2674,16 +2700,13 @@ export const useGameStore = create<Store>()(
         if (!auction?.currentPlayer || auction.rtm || auction.soldFlash || auction.unsoldFlash || isIplAuctionWithdrawn(auction.currentPlayer.id, auction.season, get().availabilityPeriods)) return;
 
         const team = teams[teamId];
-        if (!team) return;
-
-        const { canBid } = canTeamBidOnPlayer(team, auction.currentPlayer, players, teamId !== get().userTeamId);
-        if (!canBid) return;
-        if (!canTeamAffordBid(
-          team,
-          amount,
-          players,
-          auction.isAcceleratedPhase ? "accelerated-5-plus-5" : "original"
-        )) return;
+        const expected = auction.currentHighBidderTeamId ? getNextBidAmount(auction.currentBid) : auction.currentBid;
+        if (!team || auction.phase !== "live" || teamId === auction.currentHighBidderTeamId || amount !== expected) return;
+        if (teamId === get().userTeamId) {
+          if (!canTeamBidOnPlayer(team, auction.currentPlayer, players, false).canBid ||
+              !canTeamAffordBid(team, amount, players, auction.isAcceleratedPhase ? "accelerated-5-plus-5" : "original")) return;
+        } else if (!canAIBidAtAmount(team, auction.currentPlayer, amount, auction.currentPlayer.id,
+          players, liveBidContext(auction, auction.currentPlayer.id))) return;
 
         const updates = processBid(amount, teamId, auction.biddingHistory);
 
@@ -2713,7 +2736,7 @@ export const useGameStore = create<Store>()(
         const player = auction.currentPlayer;
         const winner = teams[winnerTeamId];
         if (!winner) return;
-        const counterAmount = getAiRtmCounter(baseAmount, getRtmBidderValuation(auction, winner, players), winner.remainingPurse);
+        const counterAmount = getAiRtmCounter(baseAmount, getRtmBidderValuation(auction, winner, players), rtmBudget(winner));
         if (counterAmount > baseAmount) {
           set((s) => ({
             auction: s.auction?.rtm
@@ -2966,6 +2989,8 @@ export const useGameStore = create<Store>()(
             totalLots: auction.allPlayerIds.length,
             isAcceleratedPhase: true,
             auctionType: auction.type,
+            season: String(auction.season), recruitment: auction.recruitment,
+            unsold: auction.unsoldPlayerIds,
           };
           const valuation = getLotValuation(p.id, userTeam, p, players, ctx);
           
@@ -3068,7 +3093,7 @@ export const useGameStore = create<Store>()(
           const isCurrentLiveLot = isFirstProcessed && auction.currentPlayer?.id === player.id;
           if (!isFirstProcessed) currentLotIndex++;
           isFirstProcessed = false;
-          resetLotCache();
+          if (!isCurrentLiveLot) resetLotCache();
 
           const ctx: AuctionContext = {
             remainingPlayerIds: auction.allPlayerIds.filter(
@@ -3079,6 +3104,8 @@ export const useGameStore = create<Store>()(
             totalLots,
             isAcceleratedPhase: auction.isAcceleratedPhase,
             auctionType: auction.type,
+            season: String(auction.season), recruitment: auction.recruitment,
+            unsold: newUnsoldIds,
           };
 
           let currentBid = isCurrentLiveLot ? auction.currentBid : player.basePrice;
@@ -3123,10 +3150,10 @@ export const useGameStore = create<Store>()(
 
             currentBid = nextBid;
             highBidderTeamId = bidder.id;
-            biddingHistory = [
+            biddingHistory = compactOffers([
               { teamId: bidder.id, amount: nextBid, timestamp: Date.now() },
               ...biddingHistory,
-            ].slice(0, 24);
+            ]);
           }
 
           if (!highBidderTeamId) {
@@ -3144,7 +3171,7 @@ export const useGameStore = create<Store>()(
             let finalPrice = currentBid;
             let usedRtm = false;
 
-            const rtmTeamId = findRTMEligibleTeam(player, newTeams, highBidderTeamId, currentBid, auction.season);
+            const rtmTeamId = findRTMEligibleTeam(player, newTeams, highBidderTeamId, currentBid, auction.season, newPlayers);
 
             if (rtmTeamId) {
               const rtmTeam = newTeams[rtmTeamId];
@@ -3159,10 +3186,7 @@ export const useGameStore = create<Store>()(
                 const aiWinnerValuation = getCachedValuation(highBidderTeamId);
 
                 if (aiWinnerValuation > currentBid * 1.05 && winnerTeam.remainingPurse >= currentBid * 1.05) {
-                  let counterAmount = currentBid;
-                  const target = Math.min(aiWinnerValuation, Math.round(currentBid * 1.25));
-                  while (counterAmount < target) counterAmount = getNextBidAmount(counterAmount);
-                  if (counterAmount <= currentBid) counterAmount = getNextBidAmount(currentBid);
+                  const counterAmount = getAiRtmCounter(currentBid, aiWinnerValuation, rtmBudget(winnerTeam));
 
                   if (rtmCeiling >= counterAmount && canAffordTargetRtm(rtmTeam, counterAmount, newPlayers, rtmTeamId === userTeamId, targetPriority, protectedTargetReserve)) {
                     finalWinnerId = rtmTeamId;
@@ -3272,7 +3296,7 @@ export const useGameStore = create<Store>()(
         });
 
         if (auction.isAcceleratedPhase) {
-          ensureMinimumSquadSizes(newTeams, newPlayers);
+          ensureMinimumSquadSizes(newTeams, newPlayers, { allPlayerIds: auction.allPlayerIds, soldPlayerIds: newSoldIds, unsoldPlayerIds: newUnsoldIds, saleHistory: newSaleHistory });
           const updatedPurses: Record<string, { remaining: number; squadCount: number }> = {};
           Object.values(newTeams).forEach((t) => {
             updatedPurses[t.id] = { remaining: t.remainingPurse, squadCount: t.squad.length };
@@ -3386,7 +3410,7 @@ export const useGameStore = create<Store>()(
 
           const isCurrentLiveLot = isFirstProcessed && auction.currentPlayer?.id === player.id;
           isFirstProcessed = false;
-          resetLotCache();
+          if (!isCurrentLiveLot) resetLotCache();
 
           const ctx: AuctionContext = {
             remainingPlayerIds: auction.allPlayerIds.filter((id) => !resolvedPlayerIds.has(id) && id !== player.id),
@@ -3395,6 +3419,8 @@ export const useGameStore = create<Store>()(
             totalLots,
             isAcceleratedPhase: auction.isAcceleratedPhase,
             auctionType: auction.type,
+            season: String(auction.season), recruitment: auction.recruitment,
+            unsold: newUnsoldIds,
           };
 
           let currentBid = isCurrentLiveLot ? auction.currentBid : player.basePrice;
@@ -3430,10 +3456,10 @@ export const useGameStore = create<Store>()(
 
             currentBid = nextBid;
             highBidderTeamId = bidder.id;
-            biddingHistory = [
+            biddingHistory = compactOffers([
               { teamId: bidder.id, amount: nextBid, timestamp: Date.now() },
               ...biddingHistory,
-            ].slice(0, 24);
+            ]);
           }
 
           if (!highBidderTeamId) {
@@ -3452,7 +3478,7 @@ export const useGameStore = create<Store>()(
             let finalPrice = currentBid;
             let usedRtm = false;
 
-            const rtmTeamId = findRTMEligibleTeam(player, newTeams, highBidderTeamId, currentBid, auction.season);
+            const rtmTeamId = findRTMEligibleTeam(player, newTeams, highBidderTeamId, currentBid, auction.season, newPlayers);
 
             if (rtmTeamId) {
               const rtmTeam = newTeams[rtmTeamId];
@@ -3467,10 +3493,7 @@ export const useGameStore = create<Store>()(
                 const aiWinnerValuation = getCachedValuation(highBidderTeamId) || getLotValuation(player.id, winnerTeam, player, newPlayers, ctx);
 
                 if (aiWinnerValuation > currentBid * 1.05 && winnerTeam.remainingPurse >= currentBid * 1.05) {
-                  let counterAmount = currentBid;
-                  const target = Math.min(aiWinnerValuation, Math.round(currentBid * 1.25));
-                  while (counterAmount < target) counterAmount = getNextBidAmount(counterAmount);
-                  if (counterAmount <= currentBid) counterAmount = getNextBidAmount(currentBid);
+                  const counterAmount = getAiRtmCounter(currentBid, aiWinnerValuation, rtmBudget(winnerTeam));
 
                   if (rtmCeiling >= counterAmount && canAffordTargetRtm(rtmTeam, counterAmount, newPlayers, rtmTeamId === userTeamId, targetPriority, protectedTargetReserve)) {
                     finalWinnerId = rtmTeamId;
@@ -3595,6 +3618,8 @@ export const useGameStore = create<Store>()(
               isAcceleratedPhase: true,
               acceleratedPass: currentPass,
               auctionType: auction.type,
+              season: String(auction.season), recruitment: auction.recruitment,
+              unsold: newUnsoldIds,
             };
 
             let currentBid = player.basePrice;
@@ -3624,18 +3649,36 @@ export const useGameStore = create<Store>()(
 
               currentBid = nextBid;
               highBidderTeamId = bidder.id;
-              biddingHistory = [
+              biddingHistory = compactOffers([
                 { teamId: bidder.id, amount: nextBid, timestamp: Date.now() },
                 ...biddingHistory,
-              ].slice(0, 24);
+              ]);
             }
 
             if (!highBidderTeamId) {
               newUnsoldIds.push(player.id);
             } else {
+              const former = findRTMEligibleTeam(player, newTeams, highBidderTeamId, currentBid, auction.season, newPlayers);
+              let matched = false;
+              if (former && former !== userTeamId) {
+                const club = newTeams[former];
+                const ceiling = getLotValuation(player.id, club, player, newPlayers, ctx) *
+                  (1 + (club.dna.loyalty ?? 50)/400);
+                if (ceiling >= currentBid && canTeamAffordBid(club, currentBid, newPlayers)) {
+                  const leader = newTeams[highBidderTeamId];
+                  const counter = leader.id === userTeamId ? currentBid :
+                    getAiRtmCounter(currentBid, getLotValuation(player.id, leader, player, newPlayers, ctx), rtmBudget(leader));
+                  currentBid = counter;
+                  if (ceiling >= counter && canTeamAffordBid(club, counter, newPlayers)) {
+                    highBidderTeamId = former;
+                    matched = true;
+                  }
+                }
+              }
               const winnerTeam = newTeams[highBidderTeamId];
               newTeams[highBidderTeamId] = {
                 ...winnerTeam,
+                rtmCardsUsed: winnerTeam.rtmCardsUsed + Number(matched),
                 squad: [...winnerTeam.squad, player.id],
                 remainingPurse: winnerTeam.remainingPurse - currentBid,
                 spentAmount: winnerTeam.spentAmount + currentBid,
@@ -3650,7 +3693,7 @@ export const useGameStore = create<Store>()(
                 currentTeamId: highBidderTeamId,
                 iplHistory: [
                   ...player.iplHistory.filter((h) => h.season !== getActiveSeasonYear()),
-                  { teamId: highBidderTeamId, season: getActiveSeasonYear(), price: currentBid, isRtm: false },
+                  { teamId: highBidderTeamId, season: getActiveSeasonYear(), price: currentBid, isRtm: matched },
                 ],
               };
 
@@ -3674,8 +3717,8 @@ export const useGameStore = create<Store>()(
           currentPass++;
         }
 
-        // Fill remaining slots to target sizes
-        ensureMinimumSquadSizes(newTeams, newPlayers, true);
+        // Supplement only squads below the legal minimum.
+        ensureMinimumSquadSizes(newTeams, newPlayers, { allPlayerIds: auction.allPlayerIds, soldPlayerIds: newSoldIds, unsoldPlayerIds: newUnsoldIds, saleHistory: newSaleHistory });
 
         const updatedPurses: Record<string, { remaining: number; squadCount: number }> = {};
         Object.values(newTeams).forEach((t) => {
@@ -4001,7 +4044,7 @@ export const useGameStore = create<Store>()(
 
           const isCurrentLiveLot = isFirstProcessed && auction.currentPlayer?.id === player.id;
           isFirstProcessed = false;
-          resetLotCache();
+          if (!isCurrentLiveLot) resetLotCache();
 
           const ctx: AuctionContext = {
             remainingPlayerIds: auction.allPlayerIds.filter(
@@ -4012,6 +4055,8 @@ export const useGameStore = create<Store>()(
             totalLots,
             isAcceleratedPhase: auction.isAcceleratedPhase,
             auctionType: auction.type,
+            season: String(auction.season), recruitment: auction.recruitment,
+            unsold: newUnsoldIds,
           };
 
           let currentBid = isCurrentLiveLot ? auction.currentBid : player.basePrice;
@@ -4048,10 +4093,10 @@ export const useGameStore = create<Store>()(
 
             currentBid = nextBid;
             highBidderTeamId = bidder.id;
-            biddingHistory = [
+            biddingHistory = compactOffers([
               { teamId: bidder.id, amount: nextBid, timestamp: Date.now() },
               ...biddingHistory,
-            ].slice(0, 24);
+            ]);
           }
 
           if (!highBidderTeamId) {
@@ -4061,7 +4106,7 @@ export const useGameStore = create<Store>()(
             let finalPrice = currentBid;
             let usedRtm = false;
 
-            const eligibleRtmTeamId = findRTMEligibleTeam(player, newTeams, highBidderTeamId, currentBid, auction.season);
+            const eligibleRtmTeamId = findRTMEligibleTeam(player, newTeams, highBidderTeamId, currentBid, auction.season, newPlayers);
             const rtmTeamId = preserveUserPurse && eligibleRtmTeamId === userTeamId
               ? null
               : eligibleRtmTeamId;
@@ -4079,10 +4124,7 @@ export const useGameStore = create<Store>()(
                 const aiWinnerValuation = getCachedValuation(highBidderTeamId) || getLotValuation(player.id, winnerTeam, player, newPlayers, ctx);
 
                 if (aiWinnerValuation > currentBid * 1.05 && winnerTeam.remainingPurse >= currentBid * 1.05) {
-                  let counterAmount = currentBid;
-                  const target = Math.min(aiWinnerValuation, Math.round(currentBid * 1.25));
-                  while (counterAmount < target) counterAmount = getNextBidAmount(counterAmount);
-                  if (counterAmount <= currentBid) counterAmount = getNextBidAmount(currentBid);
+                  const counterAmount = getAiRtmCounter(currentBid, aiWinnerValuation, rtmBudget(winnerTeam));
 
                   if (rtmCeiling >= counterAmount && canAffordTargetRtm(rtmTeam, counterAmount, newPlayers, rtmTeamId === userTeamId, targetPriority, protectedTargetReserve)) {
                     finalWinnerId = rtmTeamId;
@@ -4263,7 +4305,7 @@ export const useGameStore = create<Store>()(
             },
           });
         } else {
-          ensureMinimumSquadSizes(newTeams, newPlayers);
+          ensureMinimumSquadSizes(newTeams, newPlayers, { allPlayerIds: auction.allPlayerIds, soldPlayerIds: newSoldIds, unsoldPlayerIds: newUnsoldIds, saleHistory: newSaleHistory });
           const updatedPurses: Record<string, { remaining: number; squadCount: number }> = {};
           Object.values(newTeams).forEach((t) => {
             updatedPurses[t.id] = { remaining: t.remainingPurse, squadCount: t.squad.length };
@@ -4282,7 +4324,7 @@ export const useGameStore = create<Store>()(
               currentLotIndex,
               currentPlayer: null,
               soldPlayerIds: newSoldIds,
-              unsoldPlayerIds: [],
+              unsoldPlayerIds: newUnsoldIds,
               saleHistory: newSaleHistory,
               teamPurses: updatedPurses,
               soldFlash: null,
@@ -6610,6 +6652,16 @@ export const useGameStore = create<Store>()(
           p.players ? { ...p.players } : current.players,
           migratedCurrentSeason - 1,
         );
+        const ghazanfar = migratedPlayers["allah-ghazanfar"];
+        if (ghazanfar && migratedCurrentSeason === INITIAL_ACTIVE_SEASON &&
+            p.playerOverrides?.[ghazanfar.id]?.potentialBowling === undefined &&
+            p.frozenPlayerAttributes?.[ghazanfar.id]?.potentialBowling === undefined) {
+          const corrected = correctOpeningPotential(ghazanfar);
+          migratedPlayers[ghazanfar.id] = corrected;
+          if (corrected !== ghazanfar && migratedAuction?.currentPlayer?.id === ghazanfar.id) {
+            migratedAuction.currentPlayer = corrected;
+          }
+        }
         const willJacks = migratedPlayers["will-jacks"];
         if (willJacks) {
           const corrected = correctWillJacksOpeningRole(willJacks);
@@ -6782,6 +6834,7 @@ export const useGameStore = create<Store>()(
         const marketPlayers = withAdaptiveBasePrices(applyAuctionMarketRatings(
           migratedPlayers,
           auctionMarketProfile,
+          sanitizedAuction?.season === INITIAL_ACTIVE_SEASON,
         ));
         const expectedRetentionAuctionType = sanitizedAuction?.phase === "retention"
           ? getAuctionTypeForSeason(sanitizedAuction.season)
@@ -6999,13 +7052,17 @@ function settleAuctionSale(playerId: string, teamId: string, price: number, isRt
   }, 2200);
 }
 
+function rtmBudget(team: Team) {
+  return team.remainingPurse - Math.max(0, team.minSquadSize - team.squad.length - 1) * 50;
+}
+
 function getAiRtmCounter(baseAmount: number, valuation: number, purse: number): number {
   if (valuation <= baseAmount * 1.05) return baseAmount;
   const target = Math.min(valuation, Math.round(baseAmount * 1.25));
   let counter = baseAmount;
   while (counter < target) {
     const next = getNextBidAmount(counter);
-    if (next > purse) break;
+    if (next > Math.min(purse, target)) break;
     counter = next;
   }
   return counter;
@@ -7021,8 +7078,25 @@ function getRtmBidderValuation(auction: AuctionState, team: Team, players: Recor
     totalLots: auction.allPlayerIds.length,
     isAcceleratedPhase: auction.isAcceleratedPhase,
     auctionType: auction.type,
-    season: String(auction.season),
+    season: String(auction.season), recruitment: auction.recruitment,
+    unsold: auction.unsoldPlayerIds,
   });
+}
+
+function liveBidContext(auction: NonNullable<GameState["auction"]>, playerId: string): AuctionContext {
+  const totalLots = auction.sets.reduce((sum, s) => sum + s.playerIds.length, 0);
+  return {
+    remainingPlayerIds: auction.allPlayerIds.filter(
+      id => !auction.soldPlayerIds.includes(id) && id !== playerId,
+    ),
+    soldPlayerIds: auction.soldPlayerIds,
+    currentLotIndex: auction.currentLotIndex,
+    totalLots,
+    isAcceleratedPhase: auction.isAcceleratedPhase,
+    auctionType: auction.type,
+    season: String(auction.season), recruitment: auction.recruitment,
+    unsold: auction.unsoldPlayerIds,
+  };
 }
 
 /**
@@ -7043,24 +7117,14 @@ function simulateRemainingBids(player: Player) {
   let highBidderTeamId = auction.currentHighBidderTeamId;
   let biddingHistory = [...auction.biddingHistory];
 
-  const totalLots = auction.sets.reduce((sum, s) => sum + s.playerIds.length, 0);
-  const ctx: AuctionContext = {
-    remainingPlayerIds: auction.allPlayerIds.filter(
-      id => !auction.soldPlayerIds.includes(id) && id !== player.id,
-    ),
-    soldPlayerIds: auction.soldPlayerIds,
-    currentLotIndex: auction.currentLotIndex,
-    totalLots,
-    isAcceleratedPhase: auction.isAcceleratedPhase,
-    auctionType: auction.type,
-  };
+  const ctx = liveBidContext(auction, player.id);
 
   let iterations = 0;
   const MAX_ITER = 300;
 
   while (iterations < MAX_ITER) {
     iterations++;
-    const nextBid = getNextBidAmount(currentBid);
+    const nextBid = highBidderTeamId ? getNextBidAmount(currentBid) : currentBid;
 
     const interested = Object.values(teams).filter(t => {
       if (t.id === userTeamId) return false;           // user decides for themselves
@@ -7133,7 +7197,7 @@ function hammerFall() {
 
   // The high bid stays provisional until the RTM decision is final.
   const soldAmount = auction.currentBid;
-  const rtmTeamId = findRTMEligibleTeam(player, teams, highBidder, soldAmount, auction.season);
+  const rtmTeamId = findRTMEligibleTeam(player, teams, highBidder, soldAmount, auction.season, players);
   if (!rtmTeamId) {
     settleAuctionSale(player.id, highBidder, soldAmount);
     return;
@@ -7165,7 +7229,7 @@ function hammerFall() {
     return;
   }
 
-  const counter = getAiRtmCounter(soldAmount, getRtmBidderValuation(auction, winningTeam, players), winningTeam.remainingPurse);
+  const counter = getAiRtmCounter(soldAmount, getRtmBidderValuation(auction, winningTeam, players), rtmBudget(winningTeam));
   const originalMatches = counter === soldAmount || (originalValuation >= counter && rtmTeam.remainingPurse >= counter);
   settleAuctionSale(player.id, originalMatches ? rtmTeamId : highBidder, counter, originalMatches);
 }
@@ -7272,14 +7336,20 @@ function advanceToNextLot() {
     // Auction complete
     const currentTeams = { ...useGameStore.getState().teams };
     const currentPlayers = { ...useGameStore.getState().players };
-    ensureMinimumSquadSizes(currentTeams, currentPlayers);
+    const settlement = {
+      allPlayerIds: auction.allPlayerIds, soldPlayerIds: [...auction.soldPlayerIds],
+      unsoldPlayerIds: [...auction.unsoldPlayerIds], saleHistory: [...auction.saleHistory],
+    };
+    ensureMinimumSquadSizes(currentTeams, currentPlayers, settlement);
+    const teamPurses = Object.fromEntries(Object.values(currentTeams).map(t =>
+      [t.id, { remaining: t.remainingPurse, squadCount: t.squad.length }]));
 
     useGameStore.setState((s) => ({
       teams: currentTeams,
       players: currentPlayers,
       auctionTargets: {},
       auctionTargetPriorities: {},
-      auction: s.auction ? { ...s.auction, ...clearedLot, phase: "completed", currentPlayer: null } : null,
+      auction: s.auction ? { ...s.auction, ...settlement, teamPurses, ...clearedLot, phase: "completed", currentPlayer: null } : null,
     }));
     useGameStore.getState().processCompletedAuctionCareer();
     return;
@@ -7358,18 +7428,7 @@ function scheduleAIBids(player: Player) {
     const hasBids = !!a.currentHighBidderTeamId;
     const nextBid = hasBids ? getNextBidAmount(a.currentBid) : a.currentBid;
 
-    // Build auction context for AI engine
-    const totalLots = a.sets.reduce((sum, s) => sum + s.playerIds.length, 0);
-    const ctx: AuctionContext = {
-      remainingPlayerIds: a.allPlayerIds.filter(
-        id => !a.soldPlayerIds.includes(id) && id !== player.id
-      ),
-      soldPlayerIds: a.soldPlayerIds,
-      currentLotIndex: a.currentLotIndex,
-      totalLots,
-      isAcceleratedPhase: a.isAcceleratedPhase,
-      auctionType: a.type,
-    };
+    const ctx = liveBidContext(a, player.id);
 
     // Collect AI teams that both CAN and WANT to bid
     const interested = Object.values(teams).filter((t) => {
@@ -7405,7 +7464,7 @@ let _lastAccelUnsoldCount = Infinity;
 function ensureMinimumSquadSizes(
   teams: Record<string, Team>,
   players: Record<string, Player>,
-  fillToTarget = false
+  ledger?: Pick<AuctionState, "allPlayerIds" | "soldPlayerIds" | "unsoldPlayerIds" | "saleHistory">
 ) {
   Object.values(teams).forEach((team) => {
     team.squad = Array.from(new Set(team.squad));
@@ -7419,7 +7478,7 @@ function ensureMinimumSquadSizes(
   const season = Number(getActiveSeasonYear());
   const isWK = (p: Player) => !!(p.isWicketkeeper || p.isPartTimeWk || p.role === "WK-Batsman");
   const isSpinBowlingPlayer = (p: Player) => p.role === "Spin Bowler" || /spin|orthodox/i.test(p.bowlingStyle ?? "");
-  const getMinSize = (t: Team) => fillToTarget ? (t.softSquadTarget ?? 24) : (t.minSquadSize ?? worldRules().minSquadSize);
+  const getMinSize = (t: Team) => (t.minSquadSize ?? worldRules().minSquadSize);
 
   const getBowlersCount = (t: Team) => t.squad.map(id => players[id]).filter(p => p && (p.role === "Pace Bowler" || p.role === "Spin Bowler")).length;
   const getKeepersCount = (t: Team) => t.squad.map(id => players[id]).filter(p => p && isWK(p)).length;
@@ -7427,28 +7486,14 @@ function ensureMinimumSquadSizes(
   const getQualitySpinOptionsCount = (t: Team) => t.squad.map(id => players[id]).filter(p => p && isSpinBowlingPlayer(p) && getAuctionBowlingRating(p) > 74).length;
   const getIndianBowlersCount = (t: Team) => t.squad.map(id => players[id]).filter(p => p && p.nationality === "Indian" && (p.role === "Pace Bowler" || p.role === "Spin Bowler")).length;
   const battingNeeds = (t: Team) => domesticBattingNeeds(t.squad.map(id => players[id]).filter(Boolean));
-  const needsDomesticBat = (t: Team) => {
-    if (t.id === userTeamId) return false;
-    const needs = battingNeeds(t);
-    return needs.starters > 0 || needs.core > 0;
-  };
-  
-  const shortTeams = Object.values(teams).filter(t => 
-    t.squad.length < getMinSize(t) || 
-    getBowlersCount(t) < 5 || 
-    getKeepersCount(t) < 2 || 
-    getSpinnersCount(t) < 2 ||
-    getQualitySpinOptionsCount(t) < 2 ||
-    getIndianBowlersCount(t) < 4 ||
-    needsDomesticBat(t)
-  );
+  const shortTeams = Object.values(teams).filter(t => t.squad.length < getMinSize(t));
   if (shortTeams.length === 0) return;
 
   const takenPlayerIds = new Set<string>();
   Object.values(teams).forEach(t => t.squad.forEach(id => takenPlayerIds.add(id)));
 
   const pool = Object.values(players).filter(
-    p => !p.isRetained
+    p => !p.isRetained && (!ledger || ledger.allPlayerIds.includes(p.id))
       && !takenPlayerIds.has(p.id)
       && p.currentTeamId === null
       && !isIplAuctionWithdrawn(p.id, season, useGameStore.getState().availabilityPeriods)
@@ -7458,13 +7503,7 @@ function ensureMinimumSquadSizes(
   for (const team of shortTeams) {
     while (
       team.squad.length < (team.maxSquadSize ?? worldRules().maxSquadSize) &&
-      (team.squad.length < getMinSize(team) || 
-       getBowlersCount(team) < 5 || 
-       getKeepersCount(team) < 2 || 
-       getSpinnersCount(team) < 2 ||
-       getQualitySpinOptionsCount(team) < 2 ||
-       getIndianBowlersCount(team) < 4 ||
-       needsDomesticBat(team)) &&
+      team.squad.length < getMinSize(team) &&
       pool.length > 0
     ) {
       const needsBowler = getBowlersCount(team) < 5;
@@ -7478,17 +7517,16 @@ function ensureMinimumSquadSizes(
       const hasPrimaryKeeper = squad.some(isFullTimeKeeper);
       const overseasCount = squad.filter(p => p.nationality === "Overseas").length;
       const minimum = team.minSquadSize ?? worldRules().minSquadSize;
-      const fillMandatorySlot = squad.length < minimum;
       const budget = team.remainingPurse - Math.max(0, minimum - squad.length - 1) * 30;
       let bestIndex = -1;
       let bestScore = -Infinity;
       for (let index = 0; index < pool.length; index++) {
         const p = pool[index];
         const price = p.basePrice ?? 30;
-        if (p.nationality === "Overseas" && (overseasCount >= (team.overseasPlayersMax ?? worldRules().maxOverseasInSquad)
+        if (p.nationality === "Overseas" && (!readyForAuction(p) || overseasCount >= (team.overseasPlayersMax ?? worldRules().maxOverseasInSquad)
           || (isWK(p) && overseasKeepers >= 3))) continue;
         const affordable = price <= budget;
-        if (!affordable && !fillMandatorySlot) continue;
+        if (!affordable) continue;
         const domesticPriority = team.id === userTeamId ? 0 : domesticBattingPriority(p, needs);
         const isBowler = p.role === "Spin Bowler" || p.role === "Pace Bowler";
         const fillsBatting = team.id !== userTeamId && needs.specialists > 0 && isIndianSpecialistBatter(p);
@@ -7520,7 +7558,14 @@ function ensureMinimumSquadSizes(
 
       team.squad.push(candidate.id);
       if (candidate.nationality === "Overseas") team.overseasPlayersCurrent++;
-      const actualCost = Math.min(team.remainingPurse, cost);
+      const actualCost = cost;
+      if (ledger) {
+        ledger.soldPlayerIds.push(candidate.id);
+        const index = ledger.unsoldPlayerIds.indexOf(candidate.id);
+        if (index >= 0) ledger.unsoldPlayerIds.splice(index, 1);
+        ledger.saleHistory.push({ playerId: candidate.id, teamId: team.id, price: cost,
+          lot: (ledger.saleHistory.at(-1)?.lot ?? 0) + 1, bids: [] });
+      }
       team.remainingPurse = Math.max(0, team.remainingPurse - actualCost);
       team.spentAmount += actualCost;
 
@@ -7529,7 +7574,7 @@ function ensureMinimumSquadSizes(
         currentTeamId: team.id,
         iplHistory: [
           { teamId: team.id, season: getActiveSeasonYear(), price: cost },
-          ...(candidate.iplHistory ?? [])
+          ...(candidate.iplHistory ?? []).filter(h => h.season !== getActiveSeasonYear())
         ]
       };
     }
