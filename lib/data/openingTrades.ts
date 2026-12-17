@@ -1,6 +1,6 @@
 import type { Player, TradeRecord } from "../types";
 
-// IPL media advisories, June 23 through November 17, 2026. Fees are in lakh.
+// IPL media advisories, June 23 through December 9, 2026. Fees are in lakh.
 type Transfer = readonly [playerId: string, salary: number];
 type OpeningDeal = {
   date: string;
@@ -24,6 +24,8 @@ const OPENING_DEALS: readonly OpeningDeal[] = [
     outgoing: [["harshal-patel", 400]], incoming: [] },
   { date: "2026-11-17", from: "LSG", to: "RR",
     outgoing: [["mohammed-shami", 800], ["manimaran-siddharth", 75]], incoming: [["sam-curran", 240]] },
+  { date: "2026-12-09", from: "PBKS", to: "GT",
+    outgoing: [["suryansh-shedge", 100]], incoming: [["gurnoor-singh-brar", 130]] },
 ];
 
 const openingContracts = new Map(OPENING_DEALS.flatMap(({ from, to, outgoing, incoming }) => [

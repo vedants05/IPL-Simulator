@@ -2,9 +2,11 @@
 
 import IndiaMap from "@svg-maps/india";
 import { ChevronLeft, ChevronRight, MapPin, Shield, TrainFront } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDisplayDate } from "@/lib/logic/displayDate";
 import { SMAT_TEAMS, type SmatFixture, type SmatSeason, type SmatSquadPlayer } from "@/lib/logic/smat";
+import type { InternationalCareerState } from "@/lib/logic/international";
+import { createSmatInternationalPlan } from "@/lib/logic/smatInternationalAvailability";
 
 import { smatRegionalTeams as regionalTeams } from "@/lib/data/smatRegions";
 
@@ -276,8 +278,10 @@ function SquadTournamentSnapshot({ season, teamId, squad, standing, onOpenPlayer
   );
 }
 
-export default function SmatSquads({ season, onOpenPlayer, onOpenMatch }: {
+export default function SmatSquads({ season, international, currentDate, onOpenPlayer, onOpenMatch }: {
   season: SmatSeason;
+  international?: InternationalCareerState | null;
+  currentDate: string;
   onOpenPlayer: (player: SmatSquadPlayer) => void;
   onOpenMatch: (match: SmatFixture) => void;
 }) {
@@ -287,6 +291,12 @@ export default function SmatSquads({ season, onOpenPlayer, onOpenMatch }: {
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(4);
   const rosterBody = useRef<HTMLDivElement>(null);
+  const availabilityDialog = useRef<HTMLDialogElement>(null);
+  const [availabilityPlayer, setAvailabilityPlayer] = useState<SmatSquadPlayer | null>(null);
+  const plan = useMemo(() => createSmatInternationalPlan(international, season), [international, season]);
+  useEffect(() => {
+    if (availabilityPlayer && !availabilityDialog.current?.open) availabilityDialog.current?.showModal();
+  }, [availabilityPlayer]);
 
   useEffect(() => {
     const body = rosterBody.current;
@@ -302,6 +312,11 @@ export default function SmatSquads({ season, onOpenPlayer, onOpenMatch }: {
   const team = teamById.get(selectedId)!;
   const region = regionByTeam.get(selectedId);
   const squad = season.squads[selectedId] ?? [];
+  const teamFixtures = useMemo(() => season.fixtures.filter(match => match.teamA === selectedId || match.teamB === selectedId)
+    .sort((a, b) => a.date.localeCompare(b.date)), [season.fixtures, selectedId]);
+  const availabilityId = availabilityPlayer?.fullPlayerId;
+  const releasedFixtures = availabilityId ? teamFixtures.filter(match => plan.releaseDays.get(availabilityId)?.has(match.date)) : [];
+  const internationalCommitments = availabilityId ? plan.dutyForPlayer(availabilityId) : [];
   const previewIds = previewRegion ? regionalTeams[previewRegion] ?? [] : [];
   const standing = teamStanding(season, selectedId);
   const roleMix = [
@@ -404,9 +419,21 @@ export default function SmatSquads({ season, onOpenPlayer, onOpenMatch }: {
                   const stats = season.playerStats[player.id];
                   const showBatting = player.batting > 50 || player.role === "Batsman" || player.role === "WK-Batsman" || player.role === "All-Rounder";
                   const showBowling = player.bowling > 50 || player.role === "Pace Bowler" || player.role === "Spin Bowler" || player.role === "All-Rounder";
+                  const id = player.fullPlayerId;
+                  const release = id ? plan.releaseDays.get(id) : undefined;
+                  const onDuty = id ? plan.onDuty(id, currentDate) : false;
+                  const hasDuty = id ? teamFixtures.some(match => plan.onDuty(id, match.date)) : false;
+                  const remainingRelease = release && Array.from(release).some(date => date >= currentDate);
+                  const status = onDuty ? "On India duty" : remainingRelease ? "SMAT release" : release?.size ? "Release ended" : release ? "Not released" : hasDuty ? "India duty dates" : undefined;
                   return (
-                    <button key={player.id} type="button" onClick={() => onOpenPlayer(player)} className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 border-b border-border px-1 text-left hover:bg-accent/10 focus-visible:bg-accent/10">
-                      <span className="min-w-0"><span className="block truncate text-[11px] font-semibold leading-none">{player.name}</span><span className="mt-0.5 block truncate text-[9px] leading-none text-text-secondary">{player.role} · Age {player.age}</span></span>
+                    <div key={player.id} className="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 border-b border-border px-1 text-left">
+                      <div className="min-w-0">
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <button type="button" onClick={() => onOpenPlayer(player)} className="truncate text-left text-[11px] font-semibold leading-none hover:underline">{player.name}</button>
+                          {status && <button type="button" onClick={() => setAvailabilityPlayer(player)} className="rounded-sm bg-accent/10 px-1 py-0.5 text-[8px] font-semibold leading-none text-accent hover:underline" aria-label={`${player.name} · ${status} · View fixture availability`}>{status}</button>}
+                        </div>
+                        <span className="mt-0.5 block truncate text-[9px] leading-none text-text-secondary">{player.role} · Age {player.age}</span>
+                      </div>
                       <span className="text-right font-space-mono text-[9px] leading-tight">
                         <span className="block">
                           {showBatting && `BAT ${player.batting}`}
@@ -415,7 +442,7 @@ export default function SmatSquads({ season, onOpenPlayer, onOpenMatch }: {
                         </span>
                         <span className="block text-text-secondary">{stats?.runs ?? 0} R · {stats?.wickets ?? 0} W</span>
                       </span>
-                    </button>
+                    </div>
                   );
                 })}
                 {!squad.length && <p className="p-2 text-xs text-text-secondary">Squad pending.</p>}
@@ -428,6 +455,49 @@ export default function SmatSquads({ season, onOpenPlayer, onOpenMatch }: {
           </div>
         </section>
       </div>
+      <dialog ref={availabilityDialog} onClose={() => setAvailabilityPlayer(null)}
+        aria-labelledby="smat-availability-title"
+        className="m-auto max-h-[85vh] w-[min(28rem,calc(100%-2rem))] overflow-y-auto rounded-xl border border-border bg-surface p-4 text-text-primary backdrop:bg-black/60">
+        <div className="flex items-center justify-between gap-3">
+          <h3 id="smat-availability-title" className="font-anton text-xl uppercase">{availabilityPlayer?.name} availability</h3>
+          <form method="dialog"><button type="submit" className="rounded border border-border px-2 py-1 text-xs">Close</button></form>
+        </div>
+        {availabilityId && <>
+          {internationalCommitments.length > 0 && <>
+            <h4 className="mt-3 text-xs font-bold uppercase">India series</h4>
+            <ul className="divide-y divide-border">
+              {internationalCommitments.map(({ title, start, returnsOn, confirmed }) => (
+                <li key={`${title}:${start}`} className="py-2 text-xs">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+                    <strong>{title}</strong>
+                    {!confirmed && <span className="text-text-secondary">Expected call-up</span>}
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-x-4 text-text-secondary">
+                    <span>Leaves <time dateTime={start}>{formatDisplayDate(start)}</time></span>
+                    <span>Available again <time dateTime={returnsOn}>{formatDisplayDate(returnsOn)}</time></span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </>}
+          <h4 className="mt-3 text-xs font-bold uppercase">Released for SMAT</h4>
+          {releasedFixtures.length ? <ul className="divide-y divide-border">
+            {releasedFixtures.map(match => <li key={match.id} className="flex justify-between gap-2 py-2 text-xs">
+              <span>{teamById.get(match.teamA === selectedId ? match.teamB : match.teamA)?.name}</span>
+              <time dateTime={match.date}>{formatDisplayDate(match.date)}</time>
+            </li>)}
+          </ul> : <p className="mt-1 text-xs text-text-secondary">{plan.releaseDays.has(availabilityId) ? "No SMAT release this tournament." : "Available outside India duty, subject to fitness and selection."}</p>}
+          {teamFixtures.some(match => plan.onDuty(availabilityId, match.date)) && <>
+            <h4 className="mt-3 text-xs font-bold uppercase">Unavailable on India duty</h4>
+            <ul className="divide-y divide-border">
+              {teamFixtures.filter(match => plan.onDuty(availabilityId, match.date)).map(match => <li key={match.id} className="flex justify-between gap-2 py-2 text-xs">
+                <span>{teamById.get(match.teamA === selectedId ? match.teamB : match.teamA)?.name}</span>
+                <time dateTime={match.date}>{formatDisplayDate(match.date)}</time>
+              </li>)}
+            </ul>
+          </>}
+        </>}
+      </dialog>
     </section>
   );
 }

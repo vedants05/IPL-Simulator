@@ -83,6 +83,8 @@ export function InjuryStatusMarker({ injury }: InjuryStatusMarkerProps) {
             <div className="font-barlow text-[13px] font-bold leading-tight">
               {injury.conditionName}
             </div>
+            {injury.reason && <p className="text-xs text-text-secondary">{injury.reason}</p>}
+            {injury.aggravationReason && <p className="text-xs text-text-secondary">Aggravation · {injury.aggravationReason}</p>}
             <div className="border-t border-border pt-2 font-space-mono text-[9px] leading-relaxed text-text-secondary">
               {returnLabel}
             </div>

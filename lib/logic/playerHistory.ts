@@ -139,6 +139,8 @@ export function summarizeIplPlayerFixtures(
     simulation?: {
       lineups?: Record<string, { startingXI?: readonly string[]; finalXI?: readonly string[] }>;
       innings?: readonly {
+        battingTeamId?: string;
+        bowlingTeamId?: string;
         batting: readonly { id: string; runs?: number }[];
         bowling: readonly { id: string; wickets?: number }[];
       }[];
@@ -149,7 +151,7 @@ export function summarizeIplPlayerFixtures(
     };
   }[] | undefined,
   playerId: string,
-  options?: { season?: number; teamIds?: ReadonlySet<string> },
+  options?: { season?: number; teamIds?: ReadonlySet<string>; clubId?: string },
 ): Pick<NonNullable<IPLHistoryEntry["seasonStats"]>, "matches" | "runs" | "wickets"> | undefined {
   if (!fixtures) return undefined;
   const matchIds = new Set<string>();
@@ -159,12 +161,19 @@ export function summarizeIplPlayerFixtures(
     if (!fixture.played || matchIds.has(fixture.id)) continue;
     if (options?.season && fixture.date && Number(fixture.date.slice(0, 4)) !== options.season) continue;
     if (options?.teamIds && (!fixture.teamA || !fixture.teamB || !options.teamIds.has(fixture.teamA) || !options.teamIds.has(fixture.teamB))) continue;
-    const innings = fixture.simulation?.innings
-      ?? (fixture.scorecard ? [fixture.scorecard.inningsA, fixture.scorecard.inningsB] : []);
-    const batting = innings.flatMap((entry) => entry.batting).filter((entry) => entry.id === playerId);
-    const bowling = innings.flatMap((entry) => entry.bowling).filter((entry) => entry.id === playerId);
-    const inLineup = Object.values(fixture.simulation?.lineups ?? {}).some((lineup) => (
-      lineup.startingXI?.includes(playerId) || lineup.finalXI?.includes(playerId)
+    const club = options?.clubId;
+    if (club && fixture.teamA !== club && fixture.teamB !== club) continue;
+    const scorecard = fixture.scorecard;
+    const innings = fixture.simulation?.innings ?? (scorecard ? [
+      { ...scorecard.inningsA, battingTeamId: fixture.teamA, bowlingTeamId: fixture.teamB },
+      { ...scorecard.inningsB, battingTeamId: fixture.teamB, bowlingTeamId: fixture.teamA },
+    ] : []);
+    const batting = innings.flatMap(entry => !club || entry.battingTeamId === club ? entry.batting : [])
+      .filter(entry => entry.id === playerId);
+    const bowling = innings.flatMap(entry => !club || entry.bowlingTeamId === club ? entry.bowling : [])
+      .filter(entry => entry.id === playerId);
+    const inLineup = Object.entries(fixture.simulation?.lineups ?? {}).some(([teamId, lineup]) => (
+      (!club || teamId === club) && (lineup.startingXI?.includes(playerId) || lineup.finalXI?.includes(playerId))
     ));
     if (batting.length === 0 && bowling.length === 0 && !inLineup) continue;
     matchIds.add(fixture.id);

@@ -40,9 +40,9 @@ const ageInSeason = (dateOfBirth: string | null, season: number): number | null 
 };
 
 function phaseFor(contract: CareerStaffContract, age: number | null): string {
+  if (age != null && age >= contract.retirementAge - 7) return "veteran";
   if (contract.experienceYears <= 3 && (age == null || age < 52)) return "developing";
   if (contract.experienceYears <= 8 && (age == null || age < 58)) return "emerging";
-  if (age != null && age >= contract.retirementAge - 7) return "veteran";
   return "peak";
 }
 
@@ -91,33 +91,35 @@ function developContract(contract: CareerStaffContract, review: StaffSeasonRevie
   const age = ageInSeason(contract.dateOfBirth, season);
   const phase = phaseFor(contract, age);
   const performance = clamp((50 - rolePressure(contract.primaryRole, review)) / 50, -1, 1);
-  const employedFactor = contract.status === "contracted" ? 1 : 0.35;
-  const learningFactor = clamp(0.65 + (contract.learningRate - 50) / 80, 0.55, 1.25);
-  const potentialHeadroom = clamp((contract.potentialAbility - contract.currentAbility) / 12, 0.18, 1);
-  const phaseGrowth = phase === "developing" ? 0.42 : phase === "emerging" ? 0.3 : phase === "peak" ? 0.16 : 0.07;
+  const employedFactor = contract.status === "contracted" ? 1 : 0.15;
+  const learningFactor = clamp(1 + (contract.learningRate - 60) / 100
+    + (contract.adaptability + contract.ambition - 120) / 500, 0.55, 1.5);
+  const potentialHeadroom = clamp(0.3 + (contract.potentialAbility - contract.currentAbility) / 14, 0.3, 1);
+  const phaseGrowth = phase === "developing" ? 0.65 : phase === "emerging" ? 0.48 : phase === "peak" ? 0.31 : 0.1;
+  const speed = worldRules().staffDevelopmentPercent / 100;
   const veteranYears = age == null ? 0 : Math.max(0, age - (contract.retirementAge - 5));
   const attributes: StaffRatingAttributes = { ...contract.coachingAttributes, reputation: contract.reputation };
   const bank = { ...contract.developmentBank };
+  const effectiveAttributes = { ...attributes };
 
   ATTRIBUTE_KEYS.forEach((key) => {
     const current = clamp(Number(attributes[key] ?? 1), 1, 20);
-    const difficulty = clamp((21 - current) / 12, 0.18, 1);
+    const progress = clamp(current + (bank[key] ?? 0), 1, 20);
+    const difficulty = clamp((21 - progress) / 10, 0.2, 1);
     const exposure = attributeExposure(contract, key);
     const variance = 0.88 + hashUnit(`${seed}:${season}:${contract.staffId}:${key}:development`) * 0.24;
-    const performanceFactor = clamp(1 + performance * 0.32, 0.62, 1.32);
-    let delta = phaseGrowth * employedFactor * learningFactor * potentialHeadroom * difficulty * exposure * performanceFactor * variance
-      * (worldRules().staffDevelopmentPercent / 100);
+    const performanceFactor = 1 + performance * 0.65;
+    let delta = phaseGrowth * employedFactor * learningFactor * potentialHeadroom * difficulty * exposure * performanceFactor * variance;
     if (phase === "veteran" && veteranYears > 0) {
       const knowledgeProtected = key === "tactical_knowledge" || key === "judging_ability" || key === "judging_potential" || key === "man_management";
       const decline = (0.045 + veteranYears * 0.028) * (knowledgeProtected ? 0.45 : 1);
       delta -= decline;
     }
-    let accumulated = Number(bank[key] ?? 0) + delta;
-    let next = current;
-    while (accumulated >= 1 && next < 20) { next += 1; accumulated -= 1; }
-    while (accumulated <= -1 && next > 1) { next -= 1; accumulated += 1; }
-    attributes[key] = next;
-    bank[key] = accumulated;
+    // Preserve the exact skill across saves, including when growth turns into decline.
+    const effective = clamp(progress + delta * speed, 1, 20);
+    effectiveAttributes[key] = effective;
+    attributes[key] = Math.round(effective);
+    bank[key] = effective - attributes[key];
   });
 
   let reputationGain = contract.status === "contracted" ? 0.15 : -0.08;
@@ -132,11 +134,13 @@ function developContract(contract: CareerStaffContract, review: StaffSeasonRevie
   while (reputationBank >= 1 && reputation < 100) { reputation += 1; reputationBank -= 1; }
   while (reputationBank <= -1 && reputation > 0) { reputation -= 1; reputationBank += 1; }
   attributes.reputation = reputation;
-  const roleRatings = calculateStaffRoleRatings(attributes);
+  effectiveAttributes.reputation = reputation;
+  const roleRatings = calculateStaffRoleRatings(effectiveAttributes);
   const primary = isStaffRatingRole(contract.primaryRole) ? contract.primaryRole : "coach";
   const currentAbility = roleRatings[primary];
+  const experienceYears = contract.experienceYears + (contract.status === "contracted" ? 1 : 0);
   const modelPotential = calculateStaffPotentialAbility({
-    currentAbility, dateOfBirth: contract.dateOfBirth, experienceYears: contract.experienceYears + 1,
+    currentAbility, dateOfBirth: contract.dateOfBirth, experienceYears,
     learningRate: contract.learningRate, adaptability: contract.adaptability, ambition: contract.ambition,
     developmentPhase: phase, retirementAge: contract.retirementAge, profileConfidence: contract.profileConfidence,
     asOfDate: `${season}-12-31`,
@@ -149,7 +153,7 @@ function developContract(contract: CareerStaffContract, review: StaffSeasonRevie
     currentAbility,
     potentialAbility,
     reputation,
-    experienceYears: contract.experienceYears + (contract.status === "contracted" ? 1 : 0),
+    experienceYears,
     developmentPhase: phase,
     lastDevelopedSeason: season,
     developmentBank: bank,

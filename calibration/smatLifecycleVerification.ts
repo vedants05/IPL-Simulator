@@ -3,6 +3,12 @@ import { performance } from "node:perf_hooks";
 import type { Player } from "../lib/types";
 import { createSmatSeason, ensureSmatFixtureScorecard, reconcileSmatCareer, SMAT_TEAMS, type SmatCareerState } from "../lib/logic/smat";
 import { simulateSmatInnings, smatMatchRandom } from "../lib/logic/smatInnings";
+import { createNonIplMedicalBatch, isPlayerUnavailableForIpl } from "../lib/logic/matchAvailability";
+import { INJURY_CATALOGUE } from "../lib/logic/injuries";
+import { createSmatInternationalAvailability, createSmatInternationalPlan } from "../lib/logic/smatInternationalAvailability";
+import { addDaysToDateKey } from "../lib/logic/careerCalendar";
+import type { InternationalCareerState } from "../lib/logic/international";
+import { injuryReasonOptions } from "../lib/data/injuryReasons";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -19,6 +25,86 @@ const started = performance.now();
 const completed = reconcileSmatCareer(initial, 2027, retentionDate, retentionDate, {});
 const elapsed = performance.now() - started;
 const active = completed.activeSeason!;
+const releaseSeason = structuredClone(initial.activeSeason!);
+const releaseTeam = Object.keys(releaseSeason.squads)[0];
+const regular = releaseSeason.squads[releaseTeam][0];
+regular.fullPlayerId = "regular-india";
+regular.role = "Batsman";
+regular.batting = 100;
+regular.battingPositions = [1, 2];
+const releaseMatches = releaseSeason.fixtures.filter(match => match.teamA === releaseTeam || match.teamB === releaseTeam)
+  .sort((a, b) => a.date.localeCompare(b.date));
+const indiaCalendar = {
+  teams: { IND: { preferredXI: ["full:regular-india"], seriesSquads: { tour: ["full:tour-reserve"] } } },
+  profiles: {}, history: [], fixtures: [],
+} as unknown as InternationalCareerState;
+const release = createSmatInternationalAvailability(indiaCalendar, releaseSeason);
+assert(releaseMatches.filter(match => release("regular-india", match.date)).length === 3, "An India regular may join for a short group stint");
+assert(release("uncapped-domestic", releaseMatches[4].date), "Domestic players can remain available later in the tournament");
+const releasedCareer = reconcileSmatCareer({ ...initial, activeSeason: releaseSeason }, 2027, retentionDate,
+  retentionDate, {}, undefined, undefined, indiaCalendar);
+const playedByRegular = releasedCareer.activeSeason!.fixtures.filter(match => match.scorecard &&
+  [match.scorecard.inningsA, match.scorecard.inningsB].some(innings => innings.batting.some(player => player.playerId === regular.id)));
+assert(playedByRegular.length === 3 && playedByRegular.every(match => release("regular-india", match.date)),
+  "The fixture selector must rotate the national regular out after the release stint");
+indiaCalendar.fixtures = [{ teamA: "IND", teamB: "AUS", stage: "bilateral", seriesId: "tour", date: releaseMatches[2].date } as InternationalCareerState["fixtures"][number]];
+const touring = createSmatInternationalAvailability(indiaCalendar, releaseSeason);
+assert(!touring("regular-india", releaseMatches[2].date) && !touring("tour-reserve", releaseMatches[1].date),
+  "National regulars and registered touring reserves must be unavailable during national duty");
+const duty = createSmatInternationalPlan(indiaCalendar, releaseSeason).dutyForPlayer("tour-reserve");
+deepStrictEqual(duty, [{
+  title: "Australia tour of India",
+  start: addDaysToDateKey(releaseMatches[2].date, -4),
+  end: addDaysToDateKey(releaseMatches[2].date, 2),
+  returnsOn: addDaysToDateKey(releaseMatches[2].date, 3),
+  confirmed: true,
+}]);
+for (const injury of INJURY_CATALOGUE) {
+  for (const activity of ["batting", "bowling", "keeping", "fielding"] as const) {
+    for (const source of ["match", "background"] as const) {
+      const options = injuryReasonOptions(injury.id, source, [activity]);
+      assert(options.length >= 20 && new Set(options).size === options.length, `${injury.id} needs 20 distinct ${source} reasons for ${activity}`);
+    }
+  }
+}
+assert(!injuryReasonOptions("major-side", "match", ["batting"]).some(reason => reason.includes("after bowling")), "Batters cannot receive bowling reasons without bowling evidence");
+assert(injuryReasonOptions("major-side", "match", ["bowling"]).some(reason => reason.includes("after bowling")), "Recorded bowling should unlock bowling reasons");
+
+const medicalPlayer = { id: "medical-check", name: "Medical Check", currentTeamId: "CSK", injuryProneness: 100 } as Player;
+for (const competition of ["International", "SMAT"] as const) {
+  const emptyMedical = { activeInjuries: {}, injuryHistory: [], processedInjuryMatchIds: [], processedInjuryDateKeys: [] };
+  let verified = false;
+  for (let match = 0; match < 3000 && !verified; match++) {
+    const batch = createNonIplMedicalBatch(emptyMedical, { [medicalPlayer.id]: medicalPlayer }, competition, 2027, "medical-check");
+    batch.checkMatch(String(match), "2027-02-25", [medicalPlayer.id]);
+    const carried = batch.finish("2027-03-21");
+    const injury = carried.activeInjuries[medicalPlayer.id];
+    if (injury?.category !== "major") continue;
+    assert(Boolean(injury.reason), "The generated incident reason must survive into the IPL");
+    assert(injury.teamId === "CSK" && injury.sourceMatchId?.startsWith(`${competition}:`),
+      "Non-IPL match injuries must be attached to the player's IPL club");
+    assert(!batch.finish(injury.actualReturnDate).activeInjuries[medicalPlayer.id], "The injury must clear on its scheduled return date");
+    verified = true;
+    assert(isPlayerUnavailableForIpl(carried.activeInjuries, medicalPlayer.id, 2027, "2027-03-21"), "An active major injury must block IPL selection");
+  }
+  assert(verified, `${competition} must be able to produce a major injury that carries into the IPL`);
+}
+const firstFixture = initial.activeSeason!.fixtures[0];
+const absentId = "unavailable-smat-opener";
+const withAbsentPlayer = structuredClone(initial);
+withAbsentPlayer.activeSeason!.squads[firstFixture.teamA].unshift({
+  id: `full:${absentId}`, fullPlayerId: absentId, teamId: firstFixture.teamA,
+  name: "Unavailable opener", age: 25, role: "Batsman", batting: 100, bowling: 20, potential: 100, battingPositions: [1, 2],
+});
+const unavailableResult = reconcileSmatCareer(withAbsentPlayer, 2027, retentionDate, firstFixture.date, {}, id => id !== absentId);
+const unavailableCard = unavailableResult.activeSeason!.fixtures.find(match => match.id === firstFixture.id)?.scorecard;
+assert(unavailableCard && !unavailableCard.inningsA.batting.some(player => player.playerId === `full:${absentId}`),
+  "A strong but unavailable opener must be replaced in the match XI");
+for (const division of ["Elite", "Plate"]) {
+  const firstScores = active.fixtures.filter(match => (match.stage.startsWith("plate") ? "Plate" : "Elite") === division)
+    .map(match => (match.battingFirst === match.teamA ? match.scoreA : match.scoreB)!.runs);
+  console.log(`${division} first innings: mean ${(firstScores.reduce((sum, runs) => sum + runs, 0) / firstScores.length).toFixed(1)}, under 120: ${firstScores.filter(runs => runs < 120).length}, 180+: ${firstScores.filter(runs => runs >= 180).length}, range ${Math.min(...firstScores)}–${Math.max(...firstScores)} (${firstScores.length} matches)`);
+}
 
 const testSquad = Object.values(initial.activeSeason!.squads)[0].map(entry => ({ ...entry, fullPlayerId: entry.id, batting: 70, bowling: 70 }));
 const testBowlers = testSquad.slice(0, 6);
@@ -51,6 +137,7 @@ assert(elapsed < 500, `Full season simulation exceeded 500ms (${elapsed.toFixed(
 let fifties = 0;
 let didNotBat = 0;
 let successfulChases = 0;
+let ballsLeftInSuccessfulChases = 0;
 for (const match of active.fixtures) {
   const a = match.scoreA!;
   const b = match.scoreB!;
@@ -76,12 +163,14 @@ for (const match of active.fixtures) {
   assert(Boolean(match.wonInSuperOver) === (a.runs === b.runs), "Level scores must be decided by a Super Over");
   if (chase.runs > first.runs) {
     successfulChases++;
+    ballsLeftInSuccessfulChases += 120 - chaseCard.balls!;
     assert(chase.runs <= first.runs + 6 && chase.wickets < 10, "A successful chase must stop on the winning delivery");
   } else {
     assert(chaseCard.balls === 120 || chase.wickets === 10, "An unsuccessful chase must finish its innings");
   }
 }
 assert(fifties > 40 && didNotBat > 200 && successfulChases > 25, "The tournament must produce innings with varied contributions");
+console.log(`Successful regulation chases: ${successfulChases}/${active.fixtures.length}, mean balls remaining: ${(ballsLeftInSuccessfulChases / successfulChases).toFixed(1)}`);
 
 let daily = initial;
 for (let day = 21; day <= 46; day++) {
@@ -113,7 +202,11 @@ const repaired = reconcileSmatCareer(damaged, 2027, retentionDate, retentionDate
 assert(JSON.stringify(repaired.activeSeason?.squads.RAILWAYS) === JSON.stringify(active.squads.RAILWAYS), "Existing Railways ratings should be restored from their original seed");
 assert(JSON.stringify(repaired.activeSeason?.fixtures) === JSON.stringify(active.fixtures), "Rating repair must preserve completed scorecards");
 
+const transitionStarted = performance.now();
 const next = reconcileSmatCareer(completed, 2028, "2028-11-10", "2028-10-01", {});
+const nextCompleted = reconcileSmatCareer(next, 2028, "2028-11-10", "2028-11-10", {});
+assert(nextCompleted.activeSeason?.fixtures.every(match => match.played), "Season rollover must simulate all due matches");
+console.log(`SMAT rollover and subsequent season: ${(performance.now() - transitionStarted).toFixed(1)} ms`);
 const prior = completed.history[0];
 const nextPlateIds = new Set(next.activeSeason!.fixtures.filter((match) => match.stage === "plate-group").flatMap((match) => [match.teamA, match.teamB]));
 prior.promoted.forEach((id) => assert(!nextPlateIds.has(id), `${id} was promoted but remained in Plate`));

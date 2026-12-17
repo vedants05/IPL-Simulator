@@ -2,6 +2,7 @@ import type { Player } from "@/lib/types";
 
 import { MIN_BOWLING_OPTION_RATING } from "./lineupPlanner";
 import { findSpecialOpenerPair, SPECIAL_OPENER_PAIRS } from "./openerPairs";
+import { getBattingRoleFit } from "./playerBattingPositions";
 import { worldRules } from "./worldRules";
 import { effectiveWicketkeepingRating, selectPreferredKeeper } from "./wicketkeeping";
 
@@ -455,8 +456,8 @@ function battingPositionScore(
 }
 
 /** Final canonical batting-order pass shared by AI teams and Auto-build.
- * Positional evidence outranks raw rating, while rating resolves players with
- * comparable role suitability. `onlyOpensOrBenched` is a hard constraint. */
+ * Batting role fit takes priority over the position and rating score.
+ * `onlyOpensOrBenched` is a hard constraint. */
 function optimiseBattingOrder(
   startingXI: readonly Player[],
   openingPair: readonly Player[],
@@ -500,17 +501,18 @@ function optimiseBattingOrder(
   const requiredRestrictedMask = xi.reduce((mask, player, index) => (
     isOpeningOnly(player) ? mask | (1 << index) : mask
   ), 0);
-  const memo = new Map<string, { score: number; indices: number[] } | null>();
+  type Assignment = { roleFit: number; score: number; indices: number[] };
+  const memo = new Map<string, Assignment | null>();
 
-  const solve = (position: number, usedMask: number): { score: number; indices: number[] } | null => {
+  const solve = (position: number, usedMask: number): Assignment | null => {
     if (position === 8) {
       return (usedMask & requiredRestrictedMask) === requiredRestrictedMask
-        ? { score: 0, indices: [] }
+        ? { roleFit: 0, score: 0, indices: [] }
         : null;
     }
     const key = `${position}:${usedMask}`;
     if (memo.has(key)) return memo.get(key) ?? null;
-    let best: { score: number; indices: number[] } | null = null;
+    let best: Assignment | null = null;
     xi.forEach((player, index) => {
       if (usedMask & (1 << index)) return;
       if (position >= 3 && isOpeningOnly(player)) return;
@@ -523,9 +525,12 @@ function optimiseBattingOrder(
       }
       const remainder = solve(position + 1, usedMask | (1 << index));
       if (!remainder) return;
+      const roleFit = remainder.roleFit + (countsForBattingDepth(player) ? getBattingRoleFit(player, position) : 0);
       const score = battingPositionScore(player, position, canonicalOpeningIds) + remainder.score;
-      if (!best || score > best.score || (score === best.score && player.id.localeCompare(xi[best.indices[0]]?.id ?? "") < 0)) {
-        best = { score, indices: [index, ...remainder.indices] };
+      if (!best || roleFit > best.roleFit || (roleFit === best.roleFit && (
+        score > best.score || (score === best.score && player.id.localeCompare(xi[best.indices[0]]?.id ?? "") < 0)
+      ))) {
+        best = { roleFit, score, indices: [index, ...remainder.indices] };
       }
     });
     memo.set(key, best);

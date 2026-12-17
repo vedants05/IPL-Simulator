@@ -17,6 +17,7 @@ import type { InternationalCareerState } from "@/lib/logic/international";
 import { evaluateCareerHallOfFame } from "@/lib/logic/hallOfFame";
 import { getClubFigures } from "@/lib/data/clubFigures";
 import { hallOfFameStanding, clubLegacyStanding } from "@/lib/logic/playerProfileLabels";
+import { summarizeIplPlayerFixtures } from "@/lib/logic/playerHistory";
 import { useGameStore } from "@/lib/store/gameStore";
 import { formatPrice } from "@/lib/logic/auctionRules";
 import { playerFaceRecipe } from "@/lib/logic/regenFace";
@@ -45,6 +46,9 @@ export default function PlayerMinipreviewContent({ player, players, team, teams,
   const clubOverrides = useGameStore((state) => state.clubFigureTierOverrides);
   const history = [...player.iplHistory].sort((a, b) => Number(b.season) - Number(a.season));
   const legacyTeam = team ?? teams[history.find((entry) => teams[entry.teamId])?.teamId ?? ""];
+  const currentClubStats = useMemo(() => legacyTeam
+    ? summarizeIplPlayerFixtures(fixtures, player.id, { season, teamIds: new Set(Object.keys(teams)), clubId: legacyTeam.id })
+    : undefined, [fixtures, player.id, season, teams, legacyTeam]);
   const hallOfFame = useMemo(() => evaluateCareerHallOfFame(players, retiredPlayers, leagueHistory)
     .find((entry) => entry.playerId === player.id), [players, retiredPlayers, leagueHistory, player.id]);
   const clubFigure = useMemo(() => legacyTeam ? getClubFigures(legacyTeam.id, players, clubOverrides, clubProgression, retiredPlayers)
@@ -148,19 +152,16 @@ export default function PlayerMinipreviewContent({ player, players, team, teams,
   });
   careerSeasons.set(season, { season, matches: totals.matches, runs: totals.runs, wickets: totals.wickets });
   const performance = useMemo(() => buildInternationalSelectionPerformance(fixtures, season), [fixtures, season]);
-  const clubHistory = history.filter((entry) => entry.teamId === legacyTeam?.id);
   const clubProgress = Object.values(clubProgression).find((entry) => entry.teamId === legacyTeam?.id && entry.playerId === player.id);
   const clubPoints = clubFigure?.legacyPoints ?? clubProgress?.points ?? 0;
   const clubTier = clubFigure?.tier ?? clubProgress?.tier ?? null;
-  const currentClub = Boolean(legacyTeam && player.currentTeamId === legacyTeam.id);
-  const noAppearances = clubHistory.length > 0 && clubHistory.every((entry) => entry.seasonStats && entry.seasonStats.matches === 0);
-  const otherClubIndex = history.findIndex((entry) => entry.teamId !== legacyTeam?.id && entry.teamId !== "UNSOLD");
-  const returned = currentClub && otherClubIndex >= 0 && history.slice(otherClubIndex + 1).some((entry) => entry.teamId === legacyTeam?.id);
   const statuses = [
     { label: "International career", value: getInternationalCareerStatus(player, internationalCareer, players, performance), color: "border-l-sky-500 bg-sky-500/10", text: "text-sky-700 dark:text-sky-400" },
     { label: "Career stage", value: getPlayerCareerStage(player, Array.from(careerSeasons.values())), color: "border-l-emerald-500 bg-emerald-500/10", text: "text-emerald-700 dark:text-emerald-400" },
     { label: hallOfFame?.inducted ? "IPL status · HOF inducted" : "IPL status", value: hallOfFameStanding(hallOfFame?.score ?? 0), color: "border-l-amber-500 bg-amber-500/10", text: "text-amber-700 dark:text-amber-400" },
-    { label: legacyTeam ? `Club legacy · ${legacyTeam.shortName}` : "Club legacy", value: legacyTeam ? clubLegacyStanding(clubPoints, clubTier, currentClub, returned, noAppearances) : "No Club Yet", color: "border-l-accent bg-accent/10", text: "text-accent" },
+    { label: legacyTeam ? `Club legacy · ${legacyTeam.shortName}` : "Club legacy",
+      value: legacyTeam ? clubLegacyStanding(clubPoints, clubTier, player, legacyTeam.id, season, leagueHistory, currentClubStats) : "No Club Yet",
+      color: "border-l-accent bg-accent/10", text: "text-accent" },
   ];
   const teamHistory = player.iplHistory
     .filter((entry) => Number(entry.season) <= season && teams[entry.teamId])

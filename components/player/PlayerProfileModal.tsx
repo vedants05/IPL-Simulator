@@ -292,6 +292,10 @@ export function PlayerProfileModal({
     const progress = Object.values(clubFigureProgression).find((entry) => entry.teamId === teamId && entry.playerId === activePlayer.id);
     return { teamId, points: figure?.legacyPoints ?? progress?.points ?? 0, tier: figure?.tier ?? progress?.tier ?? null };
   }, [activePlayer, players, clubFigureTierOverrides, clubFigureProgression, retiredPlayerSnapshots, preview, legacyTeamId, legacyTeamIds]);
+  const currentClubStats = useMemo(() => activePlayer && legacyTeamId
+    ? summarizeIplPlayerFixtures(customFixtures, activePlayer.id, {
+      season: currentSeason, teamIds: new Set(Object.keys(teams)), clubId: legacyTeamId,
+    }) : undefined, [activePlayer, legacyTeamId, customFixtures, currentSeason, teams]);
 
   useEffect(() => {
     const viewport = infoViewportRef.current;
@@ -1460,14 +1464,11 @@ export function PlayerProfileModal({
                     {(() => {
                       if (!clubLegacy || !activePlayer) return <FittedStatus text="No Club Yet" />;
                       const current = activePlayer.currentTeamId === clubLegacy.teamId;
-                      const history = [...activePlayer.iplHistory].sort((a, b) => Number(b.season) - Number(a.season));
-                      const clubHistory = history.filter((entry) => entry.teamId === clubLegacy.teamId);
-                      const otherClubIndex = history.findIndex((entry) => entry.teamId !== clubLegacy.teamId && entry.teamId !== "UNSOLD");
-                      const returned = current && otherClubIndex >= 0 && history.slice(otherClubIndex + 1).some((entry) => entry.teamId === clubLegacy.teamId);
-                      const noAppearances = clubHistory.length > 0 && clubHistory.every((entry) => entry.seasonStats && entry.seasonStats.matches === 0);
                       return <>
                         {expanded && <p className="mt-1 font-space-mono text-[9px] font-bold uppercase leading-none text-text-secondary">{current ? "Current club" : "Former club"}</p>}
-                        <FittedStatus inline={expanded} text={clubLegacyStanding(clubLegacy.points, clubLegacy.tier, current, returned, noAppearances)} />
+                        <FittedStatus inline={expanded} text={clubLegacyStanding(
+                          clubLegacy.points, clubLegacy.tier, activePlayer, clubLegacy.teamId, currentSeason, simulatedLeagueHistory, currentClubStats,
+                        )} />
                       </>;
                     })()}
                   </section>}</ExpandableProfileTile>

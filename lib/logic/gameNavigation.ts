@@ -1,27 +1,35 @@
 export const GAME_OVERVIEW_TABS = {
   home: {
-    label: "Home",    subtabs: ["overview", "inbox", "social", "news", "calendar", "smat", "international"]
+    label: "Home",
+    subtabs: ["overview", "inbox", "social", "news", "calendar", "smat", "international"]
   },
   squad: {
-    label: "Squad",    subtabs: ["overview", "roster", "analysis", "playingxi", "captaincy", "tactics", "injuryhub"]
+    label: "Squad",
+    subtabs: ["overview", "roster", "analysis", "playingxi", "captaincy", "tactics", "injuryhub"]
   },
   club: {
-    label: "Club",    subtabs: ["overview", "supporters", "board", "office", "staffmanagement", "pitchcurator", "stadiummanagement", "stadiumbuilder"]
+    label: "Club",
+    subtabs: ["overview", "supporters", "board", "office", "staffmanagement", "pitchcurator", "stadiummanagement", "stadiumbuilder"]
   },
   commercial: {
-    label: "Commercial",    subtabs: ["overview", "matchday", "partnerships", "retail", "operations", "finance"]
+    label: "Commercial",
+    subtabs: ["overview", "matchday", "partnerships", "retail", "operations", "finance"]
   },
   scouting: {
-    label: "Scouting",    subtabs: ["overview", "assignments", "search", "playeranalysis", "leaguescouting", "planner"]
+    label: "Scouting",
+    subtabs: ["overview", "assignments", "search", "playeranalysis", "leaguescouting", "nextopponent", "performanceradar", "planner"]
   },
   season: {
-    label: "Season",    subtabs: ["overview", "fixtures", "standings", "stats", "playerstats"]
+    label: "Season",
+    subtabs: ["overview", "fixtures", "standings", "stats", "playerstats"]
   },
   league: {
-    label: "League",    subtabs: ["overview", "legacy", "staff", "trades", "injuries", "seasonanalysis", "minorrecords"]
+    label: "League",
+    subtabs: ["overview", "legacy", "staff", "trades", "injuries", "seasonanalysis", "minorrecords"]
   },
   history: {
-    label: "History",    subtabs: ["overview", "records", "clubhistory", "clubfigures", "leaguehistory", "leaguehalloffame"]
+    label: "History",
+    subtabs: ["overview", "records", "clubhistory", "clubfigures", "leaguehistory", "leaguehalloffame"]
   }
 } as const;
 
@@ -72,9 +80,11 @@ export const getSubTabLabel = (subtab: string): string => {
   if (subtab === "tactics") return "Team Tactics";
   if (subtab === "injuryhub") return "Injury Hub";
   if (subtab === "search") return "Player Search";
-  if (subtab === "assignments") return "Scouting Assignments";
+  if (subtab === "assignments") return "Assignments";
   if (subtab === "playeranalysis") return "Player Analysis";
   if (subtab === "leaguescouting") return "League Scouting";
+  if (subtab === "nextopponent") return "Next Opponent";
+  if (subtab === "performanceradar") return "Performance Radar";
   if (subtab === "seasonanalysis") return "Season Data Analysis";
   if (subtab === "legacy") return "Legacy";
   if (subtab === "reports") return "Scout Reports";

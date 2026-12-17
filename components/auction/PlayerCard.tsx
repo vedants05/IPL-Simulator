@@ -144,11 +144,11 @@ export default function PlayerCard({ player, soldPrice, collapsible = true }: Pr
         <div className="flex justify-between items-start">
           <div className="min-w-0 flex-1 pr-4">
             {/* Player Name */}
-            <div className="flex items-baseline gap-3 flex-wrap">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <h2 className="font-anton text-[42px] leading-none tracking-wide text-text-primary uppercase">
                 {player.name}
               </h2>
-              <MatchAvailabilityMarker playerId={player.id} season={Number(getActiveSeasonYear())} auction details />
+              <MatchAvailabilityMarker playerId={player.id} season={Number(getActiveSeasonYear())} auction />
             </div>
           </div>
 

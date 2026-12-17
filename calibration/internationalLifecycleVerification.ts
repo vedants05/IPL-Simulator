@@ -57,9 +57,9 @@ for (let index = 0; index < 24; index++) {
 const balancedCareer = createInternationalCareer(2027, battingHeavyPool);
 const balancedIndia = balancedCareer.teams.IND.squad.map((id) => balancedCareer.profiles[id]);
 assert.equal(balancedIndia.length, 17, "A batting-heavy pool still produces a 17-player squad");
-assert.ok(balancedIndia.filter((profile) => profile.role === "Pace Bowler").length >= 4, "Reserve four pace-bowling places before batting cover");
+assert.ok(balancedIndia.filter((profile) => profile.role === "Pace Bowler").length >= 3, "Keep pace cover for the starting pair");
 assert.ok(balancedIndia.filter((profile) => profile.role === "Spin Bowler").length >= 2, "Reserve two specialist spin places");
-assert.ok(balancedIndia.filter((profile) => profile.role === "All-Rounder").length >= 2, "Keep all-rounder cover");
+assert.ok(balancedIndia.filter(p => p.bowling >= 70).length >= 7, "Keep seven credible bowling options");
 assert.equal(new Set(balancedCareer.teams.IND.squad).size, 17, "Multi-role players cannot consume duplicate squad places");
 
 players["IND-prospect"] = player("IND-prospect", "India Uncapped Prospect", "India", "Batsman", 96, false);
@@ -89,6 +89,13 @@ players["IND-batting-ar"] = {
 };
 
 const state = createInternationalCareer(2026, players);
+const flexible = createInternationalCareer(2026, {
+  ...players,
+  "IND-batting-ar": { ...players["IND-batting-ar"], role: "Pace Bowler", currentBatting: 92, currentBowling: 69 },
+  "IND-depth": { ...player("IND-depth", "Depth", "India", "Pace Bowler", 87), currentBatting: 62 },
+});
+assert.ok(flexible.teams.IND.preferredXI.slice(0, 2).includes("full:IND-batting-ar"), "An elite opener can win a batting place under a bowler label");
+assert.ok(flexible.teams.IND.preferredXI.slice(7, 9).includes("full:IND-depth"), "A capable lower-order bowler can bat at eight or nine");
 const lateIndiaPlayer = {
   ...player("IND-late-callup", "Late India Call-Up", "India", "Batsman", 80, false),
   careerState: { lastSeasonMatches: 14, lastSeasonRuns: 430, lastSeasonWickets: 0 } as Player["careerState"],
@@ -138,12 +145,18 @@ const manyProspectPlayers = {
   "IND-new-spin": player("IND-new-spin", "India New Spin", "India", "Spin Bowler", 87, false),
   "IND-new-keeper": player("IND-new-keeper", "India New Keeper", "India", "WK-Batsman", 86, false),
 };
+for (const [season, opponent] of [[2028, "ZIM"], [2030, "NED"]] as const) {
+  const programme = createInternationalCareer(season, players);
+  const development = programme.series.filter(series => series.developmentTeamId === "IND");
+  assert.equal(development.length, 1);
+  assert.equal(development[0].touringCountry, opponent);
+}
 const manyProspectCareer = reconcileInternationalCareer(createInternationalCareer(2030, manyProspectPlayers), 2030, "2029-11-01", manyProspectPlayers);
 const freshIndiaIds = ["IND-angkrish", "IND-youth", "IND-form", "IND-new-pace", "IND-new-spin", "IND-new-keeper"];
 assert.ok(freshIndiaIds.every((id) => Boolean(manyProspectCareer.playerUpdates[id]?.internationalDebutDate)), "Pending India selections must all receive a bilateral debut across available series");
-const first2030IndiaFixture = manyProspectCareer.state.fixtures.filter((fixture) => fixture.teamA === "IND" || fixture.teamB === "IND")
-  .sort((a, b) => a.date.localeCompare(b.date))[0];
-assert.equal(manyProspectCareer.playerUpdates["IND-angkrish"]?.internationalDebutDate, first2030IndiaFixture.date, "An older pending India selection must be placed in the next bilateral XI");
+const actualDebut = manyProspectCareer.state.fixtures.find(f => f.xiA?.includes("full:IND-angkrish") || f.xiB?.includes("full:IND-angkrish"));
+assert.ok(actualDebut);
+assert.equal(manyProspectCareer.playerUpdates["IND-angkrish"]?.internationalDebutDate, actualDebut.date, "Award a debut on the first appearance");
 manyProspectCareer.state.fixtures.filter((fixture) => fixture.played && fixture.stage === "bilateral" && (fixture.teamA === "IND" || fixture.teamB === "IND"))
   .forEach((fixture) => {
     const xi = fixture.teamA === "IND" ? fixture.xiA ?? [] : fixture.xiB ?? [];
@@ -223,15 +236,42 @@ const repairedSriLankaCareer = reconcileInternationalCareer(legacySriLankaCareer
 assert.ok(repairedSriLankaCareer.teams.SL.preferredXI.indexOf("full:SL-pathirana") >= 7, "Reconciliation must repair the saved batting order");
 
 const originalProspect = structuredClone(players["IND-prospect"]);
-const openingFixture = state.fixtures.find(fixture => fixture.stage === "bilateral")!;
 const evaluateEconomy = (bowlingEconomyControl: number) => {
   const ratedPlayers = Object.fromEntries(Object.values(players).map(profile =>
     [profile.id, { ...profile, bowlingEconomyControl }]));
-  const result = reconcileInternationalCareer(state, 2026, openingFixture.date, ratedPlayers);
-  return result.state.fixtures.find(fixture => fixture.id === openingFixture.id)!.scoreA![0];
+  const result = reconcileInternationalCareer(state, 2026, "2026-05-31", ratedPlayers);
+  return result.state.fixtures.reduce((runs, fixture) => runs + (fixture.scoreA?.[0] ?? 0), 0);
 };
 assert.ok(evaluateEconomy(90) < evaluateEconomy(10), "Economy control should reduce international scoring with the same bowling ability");
+const startedAt = performance.now();
 const completed = reconcileInternationalCareer(state, 2026, "2026-05-31", players);
+const simulationMs = performance.now() - startedAt;
+const firstIndiaMatch = completed.state.fixtures.find(fixture =>
+  fixture.played && (fixture.teamA === "IND" || fixture.teamB === "IND") &&
+  [...(fixture.xiA ?? []), ...(fixture.xiB ?? [])].some(id => id.startsWith("full:")));
+assert.ok(firstIndiaMatch);
+const unavailableId = [...(firstIndiaMatch.xiA ?? []), ...(firstIndiaMatch.xiB ?? [])].find(id => id.startsWith("full:"))!;
+const unavailableCareer = reconcileInternationalCareer(state, 2026, firstIndiaMatch.date, players, state.seed,
+  id => `full:${id}` !== unavailableId);
+const replacementXI = unavailableCareer.state.fixtures.find(fixture => fixture.id === firstIndiaMatch.id);
+assert.ok(replacementXI?.xiA?.length === 11 && replacementXI.xiB?.length === 11);
+assert.ok(![...replacementXI.xiA, ...replacementXI.xiB].includes(unavailableId), "A medically unavailable player must miss the fixture");
+const affectedCountry = completed.state.profiles[unavailableId].countryId;
+const injuredSquad = structuredClone(state);
+const seriesKey = firstIndiaMatch.stage === "bilateral" ? firstIndiaMatch.seriesId : `wc:${state.season}`;
+const originalXI = firstIndiaMatch.teamA === affectedCountry ? firstIndiaMatch.xiA! : firstIndiaMatch.xiB!;
+injuredSquad.teams[affectedCountry].seriesSquads = { [seriesKey]: originalXI };
+const absentBatters = new Set(originalXI.slice(0, 3).filter(id => id.startsWith("full:")));
+absentBatters.add(unavailableId);
+const injuries = reconcileInternationalCareer(injuredSquad, 2026, firstIndiaMatch.date, players, state.seed,
+  id => !absentBatters.has(`full:${id}`));
+const injuredMatch = injuries.state.fixtures.find(fixture => fixture.id === firstIndiaMatch.id)!;
+const repairedXI = (injuredMatch.teamA === affectedCountry ? injuredMatch.xiA! : injuredMatch.xiB!)
+  .map(id => injuries.state.profiles[id]);
+assert.ok(repairedXI.filter(profile => ["Batsman", "WK-Batsman", "All-Rounder"].includes(profile.role)).length >= 7);
+assert.ok(repairedXI.filter(profile => ["Pace Bowler", "Spin Bowler", "All-Rounder"].includes(profile.role) && profile.bowling >= 70).length >= 5);
+assert.ok((injuries.state.teams[affectedCountry].injuryReplacementIds?.length ?? 0) >= absentBatters.size,
+  "Every injured squad member must have a marked call-up");
 const { rankingsBeforeMatchday, ...legacyRankings } = completed.state;
 assert.ok(rankingsBeforeMatchday, "The latest matchday must preserve its starting ranking positions");
 assert.deepEqual(internationalRankingMovement(legacyRankings), internationalRankingMovement(completed.state),
@@ -267,9 +307,13 @@ completed.state.fixtures.forEach((fixture) => {
       assert.ok(["Pace Bowler", "Spin Bowler", "All-Rounder"].includes(profile.role) && profile.bowling >= floor, "Only qualified bowling options may bowl");
     });
     const expectedScore = index === 0 ? fixture.scoreA! : fixture.scoreB!;
-    assert.equal(innings.batting.reduce((sum, [, runs]) => sum + runs, 0), expectedScore[0], "Batting allocations must equal the innings total");
+    assert.equal(innings.batting.reduce((sum, [, runs]) => sum + runs, innings.extras ?? 0), expectedScore[0], "Batting runs and extras must equal the innings total");
+    const spells = innings.bowling.map(([, balls]) => balls);
+    assert.equal(innings.batting.reduce((sum, [, , balls]) => sum + balls, 0), spells.reduce((sum, balls) => sum + balls, 0), "Batting and bowling deliveries must agree");
+    assert.ok(spells.every(balls => balls > 0 && balls <= 24), "Bowling spells must fit the four-over quota");
+    assert.ok(spells.filter(balls => balls % 6 !== 0).length <= 1, "Only the last over can be partial");
     assert.equal(innings.bowling.reduce((sum, [, , conceded]) => sum + conceded, 0), expectedScore[0], "Bowling concessions must equal the innings total");
-    assert.equal(innings.bowling.reduce((sum, [, , , wickets]) => sum + wickets, 0), expectedScore[1], "Bowler wickets must equal the innings wicket total");
+    assert.ok(innings.bowling.reduce((sum, [, , , wickets]) => sum + wickets, 0) <= expectedScore[1], "Run-outs do not count as bowler wickets");
   });
 });
 const internationalInnings = completed.state.fixtures.flatMap((fixture) => [fixture.scoreA!, fixture.scoreB!]);
@@ -325,4 +369,4 @@ assert.equal(offseason.players["IND-prospect"].isCapped, false, "Offseason outpu
 assert.equal(offseason.period.players["IND-prospect"].competitionLevel, "Domestic", "Synthetic offseason stats must not claim international appearances");
 assert.ok(JSON.stringify(completed.state).length < 2_000_000, "A full international season must remain below the compact storage budget");
 
-console.log(`International lifecycle verified: ${completed.state.fixtures.length} matches, ${Object.keys(completed.state.profiles).length} profiles, ${JSON.stringify(completed.state).length} bytes, ${averageInningsScore.toFixed(1)} average score, ${(wicketsFiveToNine * 100).toFixed(1)}% innings lost 5-9 wickets.`, wicketHistogram);
+console.log(`International lifecycle verified: ${completed.state.fixtures.length} matches in ${simulationMs.toFixed(1)} ms, ${Object.keys(completed.state.profiles).length} profiles, ${JSON.stringify(completed.state).length} bytes, ${averageInningsScore.toFixed(1)} average score, ${(wicketsFiveToNine * 100).toFixed(1)}% innings lost 5-9 wickets.`, wicketHistogram);

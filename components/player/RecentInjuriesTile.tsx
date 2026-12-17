@@ -74,6 +74,8 @@ export function RecentInjuriesTile({ playerId, currentDate, previewInjuries }: {
               <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${injury.category === "minor" ? "bg-yellow-500" : "bg-red-500"}`} />
               <span className="min-w-0">
                 <span className="block font-bold">{injury.conditionName}</span>
+                {injury.reason && <span className="block truncate text-text-secondary" title={injury.reason}>{injury.reason}</span>}
+                {injury.aggravationReason && <span className="block truncate text-text-secondary" title={injury.aggravationReason}>{injury.aggravationReason}</span>}
                 <span className="block text-text-secondary">{daysOut(injury)} {daysOut(injury) === 1 ? "day" : "days"} {activeInjury?.id === injury.id ? "expected" : "out"}</span>
               </span>
             </div>

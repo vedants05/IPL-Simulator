@@ -2,6 +2,7 @@
 import { isIplAuctionWithdrawn } from "@/lib/logic/matchAvailability";
 
 import { useState, useEffect, useMemo } from "react";
+import { draftKey, liveAdvice, readDraft } from "@/lib/logic/auctionDraft";
 import { useRouter, usePathname } from "next/navigation";
 import { useGameStore, getActiveSeasonYear } from "@/lib/store/gameStore";
 import { useShallow } from "zustand/react/shallow";
@@ -19,6 +20,7 @@ import PlayerListPopup from "@/components/auction/PlayerListPopup";
 import SkipSetSummaryModal from "@/components/auction/SkipSetSummaryModal";
 import { Lock, Target, X } from "lucide-react";
 import { formatPrice } from "@/lib/logic/auctionRules";
+import { getBattingRoleFit } from "@/lib/logic/playerBattingPositions";
 import { wasPlayerAcquiredViaRtm } from "@/lib/logic/playerHistory";
 import { getAuctionEndSquadIds } from "@/lib/logic/auctionSquadSnapshot";
 import { careerSnapshotStorageKey, legacyCareerSnapshotStorageKey } from "@/lib/logic/careerSnapshotStorage";
@@ -55,6 +57,10 @@ export default function AuctionPage() {
 
   const currentPlayerId = auction?.currentPlayer?.id;
   const currentTargetMax = currentPlayerId ? auctionTargets[currentPlayerId] : undefined;
+  const career = useGameStore(state => state.saveId || state.fixtureSeed || "career");
+  const planKey = draftKey(career, userTeamId, auction?.season ?? 0);
+  const plan = useMemo(() => readDraft(planKey), [planKey, currentPlayerId]);
+  const advice = plan && auction && teams[userTeamId] ? liveAdvice(plan, auction, teams[userTeamId]) : undefined;
 
   const closePlayerPopup = () => {
     const keepPaused = activePopup === "left";
@@ -72,7 +78,7 @@ export default function AuctionPage() {
   };
 
   useEffect(() => {
-    if (!currentPlayerId || currentTargetMax === undefined) {
+    if (!currentPlayerId || (currentTargetMax === undefined && !advice)) {
       setShowTargetNotice(false);
       return;
     }
@@ -80,7 +86,7 @@ export default function AuctionPage() {
     setShowTargetNotice(true);
     const timeout = window.setTimeout(() => setShowTargetNotice(false), 5000);
     return () => window.clearTimeout(timeout);
-  }, [currentPlayerId, currentTargetMax]);
+  }, [currentPlayerId, currentTargetMax, advice?.role]);
 
   const userTeam = teams[userTeamId];
 
@@ -137,7 +143,7 @@ export default function AuctionPage() {
 
   return (
     <div className="app-theme-background h-[calc(100vh-3rem)] flex flex-col overflow-hidden bg-bg relative">
-      {showTargetNotice && auction.currentPlayer && currentTargetMax !== undefined && (
+      {showTargetNotice && auction.currentPlayer && (currentTargetMax !== undefined || advice) && (
         <div
           className="fixed right-5 top-16 z-[90] flex w-[340px] items-start gap-3 rounded-[6px] border-2 p-3 shadow-xl"
           style={{
@@ -161,7 +167,11 @@ export default function AuctionPage() {
               You marked {auction.currentPlayer.name} as a target.
             </div>
             <div className="mt-1 font-barlow text-[11px] text-text-secondary">
-              Skip bid limit: {formatPrice(currentTargetMax)}. Targets bid automatically only when you use a skip button.
+              {advice && <div>{advice.priority} · {advice.role} · {advice.rank ? "Backup " + advice.rank : "Primary"}
+                <div>Bid {formatPrice(auction.currentBid)} · Plan max {advice.max ? formatPrice(advice.max) : "unset"}</div>
+                Other positions {formatPrice(advice.reserve)} · Advisory only
+              </div>}
+              {currentTargetMax !== undefined && <>Skip bid limit: {formatPrice(currentTargetMax)}. Targets bid automatically only when you use a skip button.</>}
             </div>
           </div>
           <button
@@ -1229,8 +1239,7 @@ function selectPotentialLineup(squad: import("@/lib/types").Player[]): import("@
 
   // --- BATTING ORDER FIT OPTIMIZATION ---
   // Iteratively swap pairs in the top 7 if it improves overall position suitability.
-  // Suitability is defined as playing in a preferred slot. If suitability is tied,
-  // we prefer the higher-rated batter to bat higher in the order.
+  // Match batting roles first, then position history, then batting rating.
   const getLineupPosPref = (p: import("@/lib/types").Player, pos: number): boolean => {
     if (pos === 1 || pos === 2) return !!p.isOpener;
     return prefersPosition(p, pos);
@@ -1266,9 +1275,13 @@ function selectPotentialLineup(squad: import("@/lib/types").Player[]): import("@
         const swapI = (i < 7 && getLineupPosPref(pJ, i + 1)) ? 1 : 0;
         const swapJ = (j < 7 && getLineupPosPref(pI, j + 1)) ? 1 : 0;
         const swapSuitability = swapI + swapJ;
+        const currentRoleFit = getBattingRoleFit(pI, i + 1) + getBattingRoleFit(pJ, j + 1);
+        const swapRoleFit = getBattingRoleFit(pJ, i + 1) + getBattingRoleFit(pI, j + 1);
 
         let shouldSwap = false;
-        if (swapSuitability > currentSuitability) {
+        if (swapRoleFit !== currentRoleFit) {
+          shouldSwap = swapRoleFit > currentRoleFit;
+        } else if (swapSuitability > currentSuitability) {
           shouldSwap = true;
         } else if (swapSuitability === currentSuitability) {
           // If suitability is tied, ensure the higher-rated batter bats higher (lower index)

@@ -22,14 +22,26 @@ interface InningsOptions {
   superOver?: boolean;
   final?: boolean;
   profile?: MatchPitchProfile;
+  boundaryBoost?: number;
+  wicketAdjustment?: number;
+  matchupScale?: number;
+  domestic?: boolean;
 }
 
+// Powerplay, middle overs and death adjustments calibrated against recent SMAT innings.
+const domesticFours = [0.018, -0.026, -0.020];
+const domesticSixes = [-0.014, 0.014, 0.033];
+const domesticWickets = [-0.008, -0.002, 0.029];
+
+type InningsPlayer = Pick<SmatSquadPlayer, "id" | "name" | "fullPlayerId" | "role" | "batting" | "bowling">
+  & { aggression?: number; consistency?: number };
+
 export function simulateSmatInnings(
-  batters: SmatSquadPlayer[],
-  bowlers: SmatSquadPlayer[],
+  batters: InningsPlayer[],
+  bowlers: InningsPlayer[],
   roll: () => number,
   pitch: number,
-  { players, target, superOver = false, final = false, profile }: InningsOptions = {},
+  { players, target, superOver = false, final = false, profile, boundaryBoost = 0, wicketAdjustment = 0, matchupScale = 1, domestic = false }: InningsOptions = {},
 ): { runs: number; wickets: number; card: SmatInningsScorecard } {
   const batting: SmatInningsScorecard["batting"] = batters.map(({ id, name }) => ({
     playerId: id, name, runs: 0, balls: 0, dismissed: false,
@@ -37,9 +49,13 @@ export function simulateSmatInnings(
   const bowling: SmatInningsScorecard["bowling"] = bowlers.map(({ id, name }) => ({
     playerId: id, name, balls: 0, runs: 0, wickets: 0,
   }));
-  const batterTraits = batters.map(({ fullPlayerId }) => {
+  const batterTraits = batters.map(({ fullPlayerId, aggression, consistency: baselineConsistency }) => {
     const player = fullPlayerId && players?.[fullPlayerId];
-    if (!player) return undefined;
+    if (!player) return aggression === undefined ? undefined : {
+      aggression: attributeSignal(aggression) * 0.035,
+      form: (roll() - 0.5) * 10 * consistencyMultiplier(baselineConsistency),
+      pressure: 0, occasion: 0, pace: 0, spin: 0, phase: [0, 0, 0],
+    };
     const consistency = player.battingConsistency ?? player.consistency;
     return {
       aggression: attributeSignal(player.battingAggression ?? player.aggression) * 0.035,
@@ -80,15 +96,33 @@ export function simulateSmatInnings(
   let overStartRuns = 0;
   let nextOver = true;
   let battersUsed = 2;
+  let fourAdjustment = 0;
+  let sixAdjustment = 0;
+  let phaseWicketAdjustment = 0;
   while (balls < limit && wickets < wicketLimit && (target === undefined || runs < target)) {
     const powerplay = !superOver && balls < 36;
     const death = superOver || balls >= 90;
     const phase = powerplay ? 0 : death ? 2 : 1;
     if (nextOver) {
       nextOver = false;
+      if (domestic) {
+        fourAdjustment = domesticFours[phase];
+        sixAdjustment = domesticSixes[phase];
+        phaseWicketAdjustment = domesticWickets[phase];
+      }
+      const oversLeft = (limit - balls) / 6;
+      const alternatingSlots = Math.floor(oversLeft / 2);
+      // Reserve enough overs to finish without using a bowler twice in succession.
+      let remainingCapacity = oversLeft;
+      if (oversLeft <= 7) {
+        remainingCapacity = 0;
+        for (const bowler of bowling) remainingCapacity += Math.min(4 - bowler.balls / 6, alternatingSlots);
+      }
       let best = -Infinity;
       for (let index = 0; index < bowlers.length; index++) {
         if (index === lastBowler || bowling[index].balls >= 24) continue;
+        if (remainingCapacity < oversLeft &&
+            (remainingCapacity < oversLeft - 1 || oversLeft % 2 === 0 || 4 - bowling[index].balls / 6 <= alternatingSlots)) continue;
         const style = bowlers[index].role;
         const phaseFit = style === "Spin Bowler" ? (powerplay || death ? -7 : 5)
           : style === "Pace Bowler" && (powerplay || death) ? 4 : 0;
@@ -129,11 +163,11 @@ export function simulateSmatInnings(
     const bowlingBonus = bowlingTraits
       ? bowlingTraits.phase[phase] + bowlingTraits.form + bowlingTraits.occasion + bowlingTraits.pressure * pressure
       : 0;
-    const matchup = batters[striker].batting - bowlers[activeBowler].bowling + battingBonus - bowlingBonus;
+    const matchup = (batters[striker].batting - bowlers[activeBowler].bowling) * matchupScale + battingBonus - bowlingBonus;
     const attack = (death ? 0.047 : powerplay ? 0.019 : -0.012) + chasePressure + (battingTraits?.aggression ?? 0);
-    const wicketChance = clamp(0.054 - matchup * 0.00135 - settled + attack * 0.28 + pitchWicketEffect, 0.016, 0.17);
-    const sixChance = clamp(0.038 + matchup * 0.0007 + attack * 0.43 + settled * 0.65 + pitch * 0.28 - economy * 0.008, 0.008, 0.14);
-    const fourChance = clamp(0.115 + matchup * 0.0014 + attack * 0.50 + settled + pitch * 0.55 - economy * 0.017, 0.035, 0.24);
+    const wicketChance = clamp(0.054 + wicketAdjustment + phaseWicketAdjustment - matchup * 0.00135 - settled + attack * 0.28 + pitchWicketEffect, 0.016, 0.17);
+    const sixChance = clamp(0.038 + boundaryBoost * 0.4 + sixAdjustment + matchup * 0.0007 + attack * 0.43 + settled * 0.65 + pitch * 0.28 - economy * 0.008, 0.008, 0.14);
+    const fourChance = clamp(0.115 + boundaryBoost * 0.6 + fourAdjustment + matchup * 0.0014 + attack * 0.50 + settled + pitch * 0.55 - economy * 0.017, 0.035, 0.24);
     const outcome = roll();
     balls++;
     batter.balls++;

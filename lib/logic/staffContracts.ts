@@ -317,6 +317,16 @@ export function staffPoachingCompensation(contract: CareerStaffContract, season:
 }
 
 /** Explain completion constraints before consuming a round or saving acceptance. */
+function isExclusiveClubRole(role: string): boolean {
+  return role === "head_coach" || role === "mentor";
+}
+
+function exclusiveClubRoleHolder(state: CareerStaffState, teamId: string, staffId: string, roles: string[]) {
+  return Object.values(state.contracts).find(candidate => candidate.staffId !== staffId
+    && candidate.status === "contracted" && candidate.teamId === teamId
+    && candidate.roles.some(role => isExclusiveClubRole(role) && roles.includes(role)));
+}
+
 export function staffContractOfferIssue(state: CareerStaffState, input: StaffNegotiationPackage & {
   staffId: string; teamId: string; action: "hire" | "poach" | "renew"; season: number; date: string;
 }, checkSalaryFloor = false): string | null {
@@ -334,9 +344,8 @@ export function staffContractOfferIssue(state: CareerStaffState, input: StaffNeg
   if (!input.primaryRole || requested.length > MAX_STAFF_CONTRACT_ROLES) return `Select a primary role and at most ${MAX_STAFF_CONTRACT_ROLES} roles.`;
   const { roles, primaryRole } = normalizeContractRoles(requested, input.primaryRole);
   if (roles.length !== requested.length || primaryRole !== input.primaryRole) return "The proposed roles are not valid contract roles.";
-  const conflict = Object.values(state.contracts).find(other => other.staffId !== input.staffId
-    && other.status === "contracted" && other.teamId === input.teamId && other.roles.some(role => roles.includes(role)));
-  if (conflict) return `${conflict.fullName} already holds one of the proposed roles. Choose another role or release the existing staff member first.`;
+  const conflict = exclusiveClubRoleHolder(state, input.teamId, input.staffId, roles);
+  if (conflict) return `${conflict.fullName} already holds the Head Coach or Mentor role in this offer. Choose another role or release the current holder first.`;
   const finance = state.financesByTeam[input.teamId];
   const budget = finance?.annualBudget ?? 100_000_000;
   const committed = finance?.committedSalary ?? (input.action === "renew" ? contract.annualSalary : 0);
@@ -731,6 +740,11 @@ export function releaseCareerStaff(
   };
 }
 
+function abilityForAppointment(contract: CareerStaffContract, primaryRole: string) {
+  const currentAbility = contract.roleRatings[primaryRole] ?? contract.currentAbility;
+  return { currentAbility, potentialAbility: Math.max(currentAbility, contract.potentialAbility) };
+}
+
 export function appointCareerStaff(
   state: CareerStaffState,
   input: {
@@ -753,15 +767,7 @@ export function appointCareerStaff(
   const { roles, primaryRole } = normalizeContractRoles(requestedRoles, input.primaryRole);
   if (!Number.isFinite(input.annualSalary)
     || input.annualSalary < minimumCredibleSalary(contract, roles, primaryRole, input.startSeason, input.endSeason, "hire")) return state;
-  if (roles.includes("head_coach") && Object.values(state.contracts).some((candidate) => (
-    candidate.staffId !== input.staffId
-    && candidate.status === "contracted"
-    && candidate.teamId === input.teamId
-    && candidate.roles.includes("head_coach")
-  ))) return state;
-  if (Object.values(state.contracts).some((candidate) => candidate.status === "contracted"
-    && candidate.teamId === input.teamId && candidate.staffId !== input.staffId
-    && candidate.roles.some((role) => roles.includes(role)))) return state;
+  if (exclusiveClubRoleHolder(state, input.teamId, input.staffId, roles)) return state;
   const teamFinance = state.financesByTeam[input.teamId];
   const annualBudget = teamFinance?.annualBudget ?? 100_000_000;
   const committedSalary = teamFinance?.committedSalary ?? 0;
@@ -773,6 +779,7 @@ export function appointCareerStaff(
     nationalFormat: null,
     roles,
     primaryRole,
+    ...abilityForAppointment(contract, primaryRole),
     startSeason: input.startSeason,
     endSeason: input.endSeason,
     contractType: input.endSeason == null ? "rolling" : "fixed_term",
@@ -832,6 +839,7 @@ export function appointNationalStaff(
     nationalFormat: format,
     roles: [role],
     primaryRole: role,
+    ...abilityForAppointment(contract, role),
     startSeason: season,
     endSeason: season + 2,
     contractType: "fixed_term",
@@ -982,18 +990,12 @@ export function renewCareerStaffContract(
     clubAffinity: getStaffClubAffinity(contract.affinityProfile, contract.teamId),
     currentSalary: contract.annualSalary, offeredSalary: input.annualSalary, remainingContractSeasons,
   }).interested) return state;
-  if (roles.includes("head_coach") && Object.values(state.contracts).some((candidate) => (
-    candidate.staffId !== input.staffId && candidate.status === "contracted"
-    && candidate.teamId === contract.teamId && candidate.roles.includes("head_coach")
-  ))) return state;
-  const newlyAddedRoles = roles.filter((role) => !contract.roles.includes(role));
-  if (Object.values(state.contracts).some((candidate) => candidate.status === "contracted"
-    && candidate.teamId === contract.teamId && candidate.staffId !== input.staffId
-    && candidate.roles.some((role) => newlyAddedRoles.includes(role)))) return state;
+  if (contract.teamId && exclusiveClubRoleHolder(state, contract.teamId, input.staffId, roles)) return state;
   const renewed: CareerStaffContract = {
     ...contract,
     roles,
     primaryRole,
+    ...abilityForAppointment(contract, primaryRole),
     endSeason: input.endSeason,
     contractType: input.endSeason == null ? "rolling" : "fixed_term",
     annualSalary: Math.max(0, Math.round(input.annualSalary)),
@@ -1052,6 +1054,7 @@ export function poachCareerStaff(
   const requestedRoles = unique([input.primaryRole, ...(input.roles.length ? input.roles : [input.primaryRole])]);
   if (!staffRolesAreCompatible(requestedRoles)) return state;
   const normalizedOffer = normalizeContractRoles(requestedRoles, input.primaryRole);
+  if (exclusiveClubRoleHolder(state, input.teamId, input.staffId, normalizedOffer.roles)) return state;
   if (!Number.isFinite(input.annualSalary) || input.annualSalary < minimumCredibleSalary(
     existing, normalizedOffer.roles, normalizedOffer.primaryRole, input.startSeason, input.endSeason, "poach",
   )) return state;

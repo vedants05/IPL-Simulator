@@ -49,6 +49,21 @@ const riskLabel = (injury: PlayerInjury) => injury.worseningRisk
   ? `${injury.worseningRisk[0].toUpperCase()}${injury.worseningRisk.slice(1)}`
   : "—";
 
+function InjuryDetails({ injury }: { injury: PlayerInjury }) {
+  const knownContext = injury.source === "match" ? "Match injury" : "Injury outside a match";
+  return (
+    <>
+      <span className="font-medium text-text-primary">{injury.conditionName}</span>
+      <p className="mt-1 text-xs leading-snug text-text-secondary">
+        {injury.reason ?? `${knownContext} · circumstances unrecorded`}
+      </p>
+      {injury.aggravationReason && <p className="mt-1 text-xs leading-snug text-text-secondary">
+        <span className="font-semibold">Aggravation</span> · {injury.aggravationReason}
+      </p>}
+    </>
+  );
+}
+
 export default function InjuryHubPage({
   mode,
   userTeamId,
@@ -282,7 +297,7 @@ export default function InjuryHubPage({
                   <tr>
                     <th className="w-[17%] px-5 py-3">Player</th>
                     {mode === "league" && <th className="w-[7%] px-3 py-3">Club</th>}
-                    <th className="w-[16%] px-3 py-3">Condition</th>
+                    <th className="w-[16%] px-3 py-3">Injury and reason</th>
                     <th className="w-[8%] px-3 py-3">Severity</th>
                     <th className="w-[10%] px-3 py-3">Worsening risk</th>
                     <th className="w-[18%] px-3 py-3">Injury replacement</th>
@@ -300,7 +315,7 @@ export default function InjuryHubPage({
                           <div className="mt-0.5 whitespace-nowrap font-space-mono text-[12px] uppercase text-text-secondary">Since {displayDate(injury.startedOn)}</div>
                         </td>
                         {mode === "league" && <td className="px-3 py-3 font-space-mono font-bold text-text-secondary">{teams[activeTeamId]?.shortName ?? activeTeamId}</td>}
-                        <td className="px-3 py-3 font-medium leading-4 text-text-primary"><span className="line-clamp-2">{injury.conditionName}</span></td>
+                        <td className="px-3 py-3 leading-4"><InjuryDetails injury={injury} /></td>
                         <td className="px-3 py-3">
                           <span className={`inline-flex border px-2 py-1 font-space-mono text-[8px] font-bold uppercase ${categoryClass(injury.category)}`}>{injury.category}</span>
                         </td>
@@ -333,7 +348,7 @@ export default function InjuryHubPage({
                   <tr>
                     <th className="w-[17%] px-5 py-3">Player</th>
                     {mode === "league" && <th className="w-[7%] px-3 py-3">Club</th>}
-                    <th className="w-[17%] px-3 py-3">Condition</th>
+                    <th className="w-[17%] px-3 py-3">Injury and reason</th>
                     <th className="w-[8%] px-3 py-3">Severity</th>
                     <th className="w-[12%] px-3 py-3">Started</th>
                     <th className="w-[18%] px-3 py-3">Injury replacement</th>
@@ -349,7 +364,7 @@ export default function InjuryHubPage({
                         <div className="mt-0.5 font-space-mono text-[12px] uppercase text-text-secondary">{injury.season} season</div>
                       </td>
                       {mode === "league" && <td className="px-3 py-3 font-space-mono font-bold text-text-secondary">{teams[injury.teamId]?.shortName ?? injury.teamId}</td>}
-                      <td className="px-3 py-3 font-medium leading-4 text-text-primary"><span className="line-clamp-2">{injury.conditionName}</span></td>
+                      <td className="px-3 py-3 leading-4"><InjuryDetails injury={injury} /></td>
                       <td className="px-3 py-3"><span className={`inline-flex border px-2 py-1 font-space-mono text-[8px] font-bold uppercase ${categoryClass(injury.category)}`}>{injury.category}</span></td>
                       <td className="px-3 py-3 font-space-mono text-[12px] text-text-secondary">{displayDate(injury.startedOn)}</td>
                       <td className="px-3 py-3 text-xs font-semibold leading-4 text-text-primary">{replacementName(injury)}</td>

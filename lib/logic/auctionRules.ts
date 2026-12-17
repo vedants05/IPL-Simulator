@@ -1,5 +1,5 @@
 import { Player, Team, AuctionSet } from "@/lib/types";
-import { domesticBattingNeeds, getAuctionBowlingRating, getAuctionRating } from "./auctionMarket";
+import { domesticBattingNeeds, getAuctionBowlingRating, getAuctionRating, getRawAuctionPotential, getRawAuctionRating } from "./auctionMarket";
 import { getPlayerSeasonHistory } from "./playerHistory";
 
 import { getCappedRetentionSlabsForCount, worldRules } from "./worldRules";
@@ -182,16 +182,29 @@ export function buildAuctionSets(players: Player[], isAccelerated = false): Auct
     return chunks;
   };
 
-  // Expanded marquee phase: every 81+ player is called while teams still have
-  // full purses, with stronger players assigned to earlier marquee tiers.
-  const marqueeEligible = playerPool.filter((p) => getRating(p) > 80);
+  const marqueeEligible = playerPool.map((player) => {
+    const ability = getRawAuctionRating(player);
+    const reputation = player.reputation ?? 5;
+    const potential = getRawAuctionPotential(player);
+    const highUpside = reputation >= 8 && potential >= 86;
+    const upsideBonus = highUpside ? Math.min(6, Math.max(0, potential - ability) * 0.5) : 0;
+    return { player, ability, reputation, highUpside, score: ability + reputation * 2 + upsideBonus };
+  })
+    .filter(({ ability, reputation, highUpside }) =>
+      ability >= 81 || (reputation >= 8 && ability >= 78) || (highUpside && ability >= 75))
+    .sort((a, b) => b.score - a.score || b.ability - a.ability || a.player.id.localeCompare(b.player.id))
+    .slice(0, 30)
+    .map(({ player }) => player);
   const marqueeIds = new Set(marqueeEligible.map((p) => p.id));
   const nonMarquee = playerPool.filter((p) => !marqueeIds.has(p.id));
   const regularNonMarquee = nonMarquee;
 
   const rawSets: Array<{ id: string; name: string; pool: Player[] }> = [];
 
-  const marqueeTiers = buildTiers(marqueeEligible);
+  const marqueeTiers: Player[][] = [];
+  for (let i = 0; i < marqueeEligible.length; i += 10) {
+    marqueeTiers.push(marqueeEligible.slice(i, i + 10));
+  }
   marqueeTiers.forEach((chunk, i) => {
     rawSets.push({
       id: marqueeTiers.length === 1 ? "marquee" : `marquee_${i + 1}`,

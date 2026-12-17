@@ -1,9 +1,10 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { CalendarDays, Clock3 } from "lucide-react";
-import { formatLongDatesInText } from "@/lib/logic/displayDate";
+import { addDaysToDateKey, dateKeyToLocalDate } from "@/lib/logic/careerCalendar";
+import { formatLongDisplayDate, formatLongDatesInText } from "@/lib/logic/displayDate";
 import { useGameStore } from "@/lib/store/gameStore";
-import { getLeagueSeasonStartDate } from "@/lib/logic/leagueSchedule";
+import { seasonWindow } from "@/lib/logic/seasonAvailabilityReview";
 import { getIplAvailability, iplAvailabilityWindow, isIplAuctionWithdrawn } from "@/lib/logic/matchAvailability";
 
 export function MatchAvailabilityMarker({ playerId, season, date, auction = false, details = false }: {
@@ -33,14 +34,32 @@ export function MatchAvailabilityMarker({ playerId, season, date, auction = fals
   }, [position]);
   const period = getIplAvailability(playerId, season, date, periods);
   if (!period) return null;
-  const label = period.status === "restricted" ? "Available with restrictions"
+  const iplSeason = auction ? seasonWindow(season) : undefined;
+  const seasonStart = iplSeason?.opener;
+  const availableFrom = seasonStart && period.status === "confirmed" && period.endsOn
+    && (!period.startsOn || period.startsOn <= seasonStart) && period.endsOn >= seasonStart
+    ? addDaysToDateKey(period.endsOn, 1)
+    : undefined;
+  const availableUntil = iplSeason && period.status === "confirmed" && period.startsOn
+    && period.startsOn > iplSeason.opener && period.startsOn <= iplSeason.final
+    && (!period.endsOn || period.endsOn >= iplSeason.final)
+    ? addDaysToDateKey(period.startsOn, -1)
+    : undefined;
+  const label = period.reason === "Banned until 2028 auction" ? period.reason
+    : period.status === "restricted" ? "Available with restrictions"
     : period.status === "provisional" ? (auction && period.reason === "International duty" ? "Call-up risk" : "Provisional")
     : auction && isIplAuctionWithdrawn(playerId, season, periods) ? "Withdrawn"
-    : auction && period.endsOn && (!period.startsOn || period.startsOn === getLeagueSeasonStartDate(season)) ? "Late arrival"
+    : availableFrom ? "Late arrival"
+    : availableUntil ? "Early departure"
     : auction && period.startsOn && period.endsOn ? "Partial absence"
     : "Unavailable";
-  const windowLabel = formatLongDatesInText(iplAvailabilityWindow(period));
-  const description = `${period.reason} · ${windowLabel}`;
+  const formatAvailabilityDate = (dateKey: string) => formatLongDisplayDate(dateKeyToLocalDate(dateKey), {
+    includeYear: !dateKey.startsWith(`${season}-`),
+  }).replace(" ", " of ");
+  const windowLabel = availableFrom ? `Will be available from the ${formatAvailabilityDate(availableFrom)}`
+    : availableUntil ? `Won't be available after the ${formatAvailabilityDate(availableUntil)}`
+    : formatLongDatesInText(iplAvailabilityWindow(period));
+  const description = label === period.reason ? windowLabel : `${period.reason} · ${windowLabel}`;
   const show = (anchor: HTMLElement) => {
     const bounds = anchor.getBoundingClientRect();
     const above = bounds.bottom + 200 > window.innerHeight && bounds.top > window.innerHeight - bounds.bottom;
@@ -68,7 +87,7 @@ export function MatchAvailabilityMarker({ playerId, season, date, auction = fals
             <span className="text-sm font-bold">{label}</span>
           </div>
           <div className="space-y-2.5 px-3.5 py-3">
-            <div className="text-base font-bold leading-tight">{period.reason}</div>
+            {label !== period.reason && <div className="text-base font-bold leading-tight">{period.reason}</div>}
             <div className="flex items-start gap-2 rounded-md border border-border/60 bg-bg px-2.5 py-2 text-xs font-semibold leading-snug text-text-secondary">
               <CalendarDays aria-hidden="true" size={14} className="shrink-0 text-accent" />
               <span>{windowLabel}</span>

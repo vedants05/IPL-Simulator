@@ -2,6 +2,7 @@ import type { Player } from "@/lib/types";
 import { dateKeyToLocalDate } from "@/lib/logic/careerCalendar";
 import { worldInjuryModifiers } from "./worldRules";
 import { formatLongDisplayDate } from "@/lib/logic/displayDate";
+import { injuryReasonOptions, type InjuryActivity } from "@/lib/data/injuryReasons";
 
 export type InjuryCategory = "minor" | "major";
 export type InjuryWorseningRisk = "mild" | "moderate" | "severe";
@@ -34,6 +35,8 @@ export interface PlayerInjury {
   worseningRisk?: InjuryWorseningRisk;
   source: InjurySource;
   sourceMatchId?: string;
+  reason?: string;
+  aggravationReason?: string;
   startedOn: string;
   actualReturnDate: string;
   estimatedReturnEarliest: string;
@@ -243,6 +246,8 @@ export function createPlayerInjury({
   conditionId,
   sourceMatchId,
   worsenedFromConditionId,
+  activities = [],
+  previousReason,
   modifiers = worldInjuryModifiers(),
 }: {
   player: Player;
@@ -255,6 +260,8 @@ export function createPlayerInjury({
   conditionId?: string;
   sourceMatchId?: string;
   worsenedFromConditionId?: string;
+  activities?: readonly InjuryActivity[];
+  previousReason?: string;
   modifiers?: InjurySystemModifiers;
 }): PlayerInjury {
   const definition = conditionId
@@ -270,6 +277,8 @@ export function createPlayerInjury({
   const spread = estimateSpread(recoveryDays);
   const earliestDays = Math.max(definition.minimumRecoveryDays, recoveryDays - spread);
   const latestDays = Math.min(definition.maximumRecoveryDays, recoveryDays + spread);
+  const reasons = injuryReasonOptions(definition.id, source, activities);
+  const reason = reasons[Math.floor(injuryRandom(`${seed}:reason`) * reasons.length)];
   return {
     id: `${season}:${date}:${player.id}:${source}:${definition.id}`,
     playerId: player.id,
@@ -282,6 +291,8 @@ export function createPlayerInjury({
     worseningRisk: definition.worseningRisk,
     source,
     sourceMatchId,
+    reason: worsenedFromConditionId ? previousReason : reason,
+    aggravationReason: worsenedFromConditionId ? reason : undefined,
     startedOn: date,
     actualReturnDate: addInjuryDays(date, recoveryDays),
     estimatedReturnEarliest: addInjuryDays(date, earliestDays),
@@ -318,6 +329,7 @@ export function reconcileInjuryRecoveries(
 export interface MatchInjuryParticipant {
   player: Player;
   teamId: string;
+  activities?: readonly InjuryActivity[];
 }
 
 export interface ProcessMatchInjuriesInput {
@@ -329,6 +341,7 @@ export interface ProcessMatchInjuriesInput {
   participants: MatchInjuryParticipant[];
   modifiers?: InjurySystemModifiers;
   modifiersByTeam?: Record<string, InjurySystemModifiers>;
+  competition?: "International" | "SMAT";
 }
 
 export interface InjuryProcessingResult {
@@ -352,14 +365,14 @@ export function processMatchInjuries(
   const created: PlayerInjury[] = [];
   const worsened: PlayerInjury[] = [];
 
-  Object.entries(activeInjuries).forEach(([playerId, injury]) => {
+  if (!input.competition) Object.entries(activeInjuries).forEach(([playerId, injury]) => {
     if (!input.teamIds.includes(injury.teamId)) return;
     if (injury.category === "major" && !participantsById.has(playerId)) {
       activeInjuries[playerId] = { ...injury, matchesMissed: injury.matchesMissed + 1 };
     }
   });
 
-  input.participants.forEach(({ player, teamId }) => {
+  input.participants.forEach(({ player, teamId, activities }) => {
     const modifiers = input.modifiersByTeam?.[teamId] ?? defaultModifiers;
     const active = activeInjuries[player.id];
     if (active?.category === "major") return;
@@ -391,6 +404,8 @@ export function processMatchInjuries(
         category: "major",
         conditionId: majorConditionId,
         worsenedFromConditionId: active.conditionId,
+        previousReason: active.reason,
+        activities,
         modifiers,
       });
       activeInjuries[player.id] = major;
@@ -401,7 +416,8 @@ export function processMatchInjuries(
     const playerProneness = player.injuryProneness ?? 45;
     const pronenessFactor = Math.max(0.35, Math.min(2.2, playerProneness / 45));
     const occurrenceRoll = injuryRandom(`${input.seed}:${input.matchId}:${player.id}:occurrence`);
-    if (occurrenceRoll >= POST_MATCH_INJURY_CHANCE * modifiers.occurrenceChanceMultiplier * pronenessFactor) return;
+    const exposure = input.competition === "SMAT" ? 0.65 : input.competition === "International" ? 0.85 : 1;
+    if (occurrenceRoll >= POST_MATCH_INJURY_CHANCE * exposure * modifiers.occurrenceChanceMultiplier * pronenessFactor) return;
     const category: InjuryCategory = injuryRandom(`${input.seed}:${input.matchId}:${player.id}:category`)
       < POST_MATCH_MAJOR_INJURY_SHARE
       ? "major"
@@ -415,6 +431,7 @@ export function processMatchInjuries(
       sourceMatchId: input.matchId,
       seed: `${input.seed}:${input.matchId}:${player.id}`,
       category,
+      activities,
       modifiers,
     });
     activeInjuries[player.id] = injury;
@@ -444,6 +461,7 @@ export interface ProcessBackgroundInjuriesInput {
   squadPlayers: Array<{ player: Player; teamId: string }>;
   modifiers?: InjurySystemModifiers;
   modifiersByTeam?: Record<string, InjurySystemModifiers>;
+  offseason?: boolean;
 }
 
 export function processBackgroundInjuries(
@@ -451,7 +469,7 @@ export function processBackgroundInjuries(
   input: ProcessBackgroundInjuriesInput,
 ): { state: InjurySystemState; result: InjuryProcessingResult } {
   const reconciled = reconcileInjuryRecoveries(initialState, input.date);
-  const dateKey = `${input.season}:${input.date}`;
+  const dateKey = `${input.season}:${input.date}${input.offseason ? ":offseason" : ""}`;
   if (!input.generationEnabled) {
     return { state: reconciled.state, result: { created: [], worsened: [], recovered: reconciled.recovered } };
   }
@@ -537,7 +555,7 @@ export function processBackgroundInjuries(
       const playerProneness = player.injuryProneness ?? 45;
       const pronenessFactor = Math.max(0.35, Math.min(2.2, playerProneness / 45));
       const occurs = injuryRandom(`${input.seed}:${dateKey}:${player.id}:background`)
-        < DAILY_BACKGROUND_INJURY_CHANCE * modifiers.occurrenceChanceMultiplier * pronenessFactor;
+        < DAILY_BACKGROUND_INJURY_CHANCE * (input.offseason ? 2 : 1) * modifiers.occurrenceChanceMultiplier * pronenessFactor;
       if (!occurs) return;
       // The dedicated preseason batch supplies exactly 1-2 major cases.
       // Other background conditions before the first fixture remain minor.

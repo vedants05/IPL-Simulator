@@ -1,14 +1,16 @@
+import type { MatchMedicalCheck, MatchPlayerAvailable } from "./matchAvailability";
+import type { InjuryActivity } from "@/lib/data/injuryReasons";
+import { getBowlingFamily } from "./matchSimulation";
 import type { T20IRetirement, Player } from "@/lib/types";
 import { generateInternationalName } from "@/lib/data/internationalNames";
 import { bilateralVenue, internationalMatchVenues, savedInternationalVenue, worldCupVenue } from "@/lib/data/internationalVenues";
 import { assignMatchVenue, balancedMatchPitch, type MatchPitchProfile, type MatchVenueAssignment } from "@/lib/data/matchVenues";
-import { getBowlingFamily, getRelativePhaseSignal } from "@/lib/logic/matchSimulation";
-import { attributeSignal, consistencyMultiplier } from "./compactMatchAttributes";
+import { simulateSmatInnings } from "./smatInnings";
 
 import { isT20IEligible, isT20IRetiredOn, mergeT20IRetirement, retirementRoll, t20iRetirementProbability } from './internationalRetirements';
 import { worldRules } from './worldRules';
 import { sourceT20IRetirement } from '../data/t20iRetirementStatus';
-export const INTERNATIONAL_SELECTION_REVISION = 9;
+export const INTERNATIONAL_SELECTION_REVISION = 12;
 const INTERNATIONAL_VENUE_REVISION = 1;
 
 export type InternationalRole = Player["role"];
@@ -29,6 +31,10 @@ export interface InternationalPlayerProfile {
   countryId: string;
   age: number;
   role: InternationalRole;
+  family?: "pace" | "spin";
+  bowlingUsage?: Player["bowlingUsage"];
+  battingForm?: number;
+  bowlingForm?: number;
   batting: number;
   bowling: number;
   captaincy: number;
@@ -68,6 +74,7 @@ export interface InternationalPlayerStats {
 }
 
 export interface InternationalInningsScorecard {
+  extras?: number;
   batting: Array<[string, number, number, 0 | 1]>;
   bowling: Array<[string, number, number, number]>;
 }
@@ -83,6 +90,7 @@ export interface InternationalFixture extends MatchVenueAssignment {
   stage: "bilateral" | "world-cup-group" | "super-eight" | "semi-final" | "final";
   played: boolean;
   winner?: string;
+  wonInSuperOver?: boolean;
   scoreA?: [number, number];
   scoreB?: [number, number];
   xiA?: string[];
@@ -99,6 +107,7 @@ export interface InternationalSeries {
   hostCountry: string;
   touringCountry: string;
   matchCount: 3 | 5;
+  developmentTeamId?: string;
   fixtureIds: string[];
   homeWins: number;
   awayWins: number;
@@ -118,7 +127,10 @@ export interface NationalTeamState {
   pendingDebuts: Record<string, number>;
   developmentDebutSeason?: number;
   seriesSquads?: Record<string, string[]>;
+  injuryReplacementIds?: string[];
+  injuryOriginalSquad?: string[];
   seriesRested?: Record<string, string[]>;
+  latestSelection?: { key: string; unavailable: string[]; reserves: string[] };
 }
 
 export interface InternationalSeasonArchive {
@@ -221,23 +233,50 @@ function team(id: string): InternationalTeamDefinition { return INTERNATIONAL_TE
 export function countryId(player: Player): string | undefined { return COUNTRY_ALIASES[player.country ?? player.nationality]; }
 function ability(player: Player): number { return Math.max(player.currentBatting ?? 0, player.currentBowling ?? 0); }
 function roleValue(profile: InternationalPlayerProfile): number { return Math.max(profile.batting, profile.bowling) + (profile.isWicketkeeper ? 2 : 0); }
-function isInternationalBowlingOption(profile: InternationalPlayerProfile): boolean { return profile.role === "Pace Bowler" || profile.role === "Spin Bowler" || profile.role === "All-Rounder"; }
+function selectionAbility(profile: InternationalPlayerProfile): number {
+  const batting = internationalMerit(profile, "bat");
+  const bowling = internationalMerit(profile, "bowl");
+  return Math.max(batting, bowling) + Math.max(0, Math.min(batting, bowling) - 55) * 0.16;
+}
+
+export function internationalMerit(p: InternationalPlayerProfile, skill: "bat" | "open" | "bowl", standing = 0): number {
+  const form = standing * 0.55;
+  if (skill === "bowl") {
+    if (p.bowlingUsage === "does_not_bowl") return 0;
+    if (p.bowlingUsage === "emergency") return Math.min(p.bowling, 45);
+    return p.bowling + (p.bowlingForm ?? 0) + form
+      + (Math.max(p.powerplayBowling, p.middleOversBowling, p.deathBowling) - 50) * 0.04;
+  }
+  const phase = skill === "open" ? p.powerplayBatting : Math.max(p.middleOversBatting, p.deathBatting);
+  return p.batting + (p.battingForm ?? 0) + form + (p.consistency - 50) * 0.035
+    + (phase - 50) * 0.035 + (skill === "open" ? (p.aggression - 50) * 0.02 : 0);
+}
+
+export function bowlingFamily(p: InternationalPlayerProfile) {
+  return p.family ?? getBowlingFamily({ role: p.role, bowlingStyle: null });
+}
+
 function internationalBowlingFloor(profile: InternationalPlayerProfile): number {
   const country = INTERNATIONAL_TEAMS.find((row) => row.id === profile.countryId);
   return Math.min(70, Math.max(50, (country?.strength ?? 80) - 10));
 }
 function isCredibleInternationalBowlingOption(profile: InternationalPlayerProfile): boolean {
-  return isInternationalBowlingOption(profile) && profile.bowling >= internationalBowlingFloor(profile);
+  return profile.bowlingUsage !== "does_not_bowl" && profile.bowlingUsage !== "emergency"
+    && profile.bowling >= internationalBowlingFloor(profile);
 }
-function isInternationalBattingOption(profile: InternationalPlayerProfile): boolean { return profile.role === "Batsman" || profile.role === "WK-Batsman" || profile.role === "All-Rounder"; }
+export function isInternationalBattingOption(profile: InternationalPlayerProfile): boolean {
+  return profile.batting >= internationalBowlingFloor(profile) - 5;
+}
+function dualSkill(p: InternationalPlayerProfile) {
+  return isInternationalBattingOption(p) && isCredibleInternationalBowlingOption(p);
+}
 function profileBattingPositions(profile: InternationalPlayerProfile): number[] {
   if (Array.isArray(profile.battingPositions) && profile.battingPositions.length > 0) return profile.battingPositions;
   if (profile.isOpener) return [1, 2];
-  if (profile.role === "Batsman" || profile.role === "WK-Batsman") return [3, 4, 5];
-  if (profile.role === "All-Rounder") return [6, 7];
+  if (isInternationalBattingOption(profile)) return profile.batting >= profile.bowling ? [3, 4, 5] : [6, 7];
   return [8, 9, 10, 11];
 }
-function isInternationalOpener(profile: InternationalPlayerProfile): boolean { return Boolean(profile.isOpener || profileBattingPositions(profile).some((position) => position <= 2)); }
+export function isInternationalOpener(profile: InternationalPlayerProfile): boolean { return Boolean(profile.isOpener || profileBattingPositions(profile).some((position) => position <= 2)); }
 
 function battingPositionFit(profile: InternationalPlayerProfile, position: number): number {
   const positions = profileBattingPositions(profile);
@@ -257,22 +296,21 @@ function battingPositionFit(profile: InternationalPlayerProfile, position: numbe
 }
 
 function optimizeTopSeven(players: InternationalPlayerProfile[]): { order: InternationalPlayerProfile[]; score: number } {
-  const keeperMask = players.reduce((mask, player, index) => player.isWicketkeeper ? mask | (1 << index) : mask, 0);
+  const keeperMask = players.reduce((mask, p, i) => p.isWicketkeeper && isInternationalBattingOption(p) ? mask | (1 << i) : mask, 0);
   const openerCount = players.filter((profile) => isInternationalBattingOption(profile) && isInternationalOpener(profile)).length;
   const battingCount = players.filter(isInternationalBattingOption).length;
   const slotScores = Array.from({length:7}, (_, slot) => players.map(player => {
     const position = slot + 1;
     const batter = isInternationalBattingOption(player);
     if (position <= 2 && openerCount >= 2 && !isInternationalOpener(player)) return -Infinity;
-    if (position <= Math.min(5, battingCount) && !batter) return -Infinity;
+    if (position <= Math.min(7, battingCount) && !batter) return -Infinity;
     return player.batting + battingPositionFit(player, position) + (batter ? 0 : -100);
   }));
   // The number of occupied slots uniquely determines the next position.
   const memo = new Map<number, { score: number; ids: string[] }>();
   const solve = (position: number, usedMask: number): { score: number; ids: string[] } => {
     if (position > 7) {
-      const includesRequired = (usedMask & keeperMask) === keeperMask;
-      return includesRequired ? { score: 0, ids: [] } : { score: -Infinity, ids: [] };
+      return { score: keeperMask && !(usedMask & keeperMask) ? -Infinity : 0, ids: [] as string[] };
     }
     const cached = memo.get(usedMask); if (cached) return cached;
     let best = { score: -Infinity, ids: [] as string[] };
@@ -289,8 +327,33 @@ function optimizeTopSeven(players: InternationalPlayerProfile[]): { order: Inter
   return { order: result.ids.map((id) => players.find((profile) => profile.id === id)!), score: result.score };
 }
 
+export interface InternationalSelectionContext {
+  strategies: Record<string, string>;
+  domestic?: Pick<import("./smat").SmatSeason, "endsOn" | "playerStats">;
+}
+
+function applySelectionContext(p: InternationalPlayerProfile, date: string, context?: InternationalSelectionContext) {
+  if (!context) return;
+  const strategy = context.strategies[p.countryId] ?? "";
+  const experience = /youth|develop/i.test(strategy) ? Math.max(0, 26 - p.age) * 0.15
+    : /experience|senior/i.test(strategy) && p.age >= 28 ? 0.8 : 0;
+  const attack = /attack|aggress/i.test(strategy) ? (p.aggression - 50) * 0.025 : 0;
+  const domestic = context.domestic;
+  const stats = domestic && domestic.endsOn <= date && domestic.endsOn >= addDays(date, -365)
+    ? domestic.playerStats[p.id] : undefined;
+  const sample = Math.max(6, stats?.matches ?? 0);
+  p.battingForm = (p.battingForm ?? 0) + experience + attack + Math.min(1, (stats?.runs ?? 0) / sample / 40);
+  p.bowlingForm = (p.bowlingForm ?? 0) + experience + Math.min(1, (stats?.wickets ?? 0) / sample / 1.6);
+}
+
 function fullProfile(player: Player, id: string): InternationalPlayerProfile {
   const isDedicatedKeeper = Boolean((player.isWicketkeeper || player.role === "WK-Batsman") && !player.isPartTimeWk);
+  const stats = player.careerState;
+  const games = stats?.lastSeasonMatches ?? 0;
+  const confidence = Math.min(1, games / 12);
+  const form = (total: number, average: number) => games && total
+    ? confidence * Math.max(-2, Math.min(4, (total / games / average - 1) * 4)) : 0;
+  const style = player.bowlingStyle ?? "";
   const normalizedRole: InternationalRole = isDedicatedKeeper ? "WK-Batsman" : player.role;
   const listedPositions = [
     ...(player.isOpener ? [1, 2] : []), ...(player.hasBattedAt3 ? [3] : []),
@@ -299,6 +362,10 @@ function fullProfile(player: Player, id: string): InternationalPlayerProfile {
   ];
   return {
     id: `full:${player.id}`, fullPlayerId: player.id, name: player.name, countryId: id, age: player.age,
+    bowlingUsage: player.bowlingUsage,
+    family: /spin|break|orthodox|chinaman/i.test(style) ? "spin" : /fast|medium|pace/i.test(style) ? "pace" : undefined,
+    battingForm: form(stats?.lastSeasonRuns ?? 0, player.isOpener ? 28 : 20),
+    bowlingForm: form(stats?.lastSeasonWickets ?? 0, 1) + ((player.bowlingConsistency ?? 50) - 50) * 0.03,
     role: normalizedRole, batting: player.currentBatting, bowling: player.currentBowling,
     captaincy: player.captaincy ?? 50, isWicketkeeper: isDedicatedKeeper || player.isPartTimeWk,
     isOpener: player.isOpener, isFinisher: player.isFinisher,
@@ -307,7 +374,7 @@ function fullProfile(player: Player, id: string): InternationalPlayerProfile {
     powerplayBatting: player.powerplayBatting ?? 50, middleOversBatting: player.middleOversBatting ?? 50, deathBatting: player.deathBatting ?? 50,
     powerplayBowling: player.powerplayBowling ?? 50, middleOversBowling: player.middleOversBowling ?? 50, deathBowling: player.deathBowling ?? 50,
     paceRating: player.paceRating ?? 50, spinRating: player.spinRating ?? 50,
-    battingPositions: listedPositions.length > 0 ? listedPositions : normalizedRole === "WK-Batsman" || normalizedRole === "Batsman" ? [3, 4, 5] : normalizedRole === "All-Rounder" ? [6, 7] : [8, 9, 10, 11],
+    battingPositions: listedPositions.length > 0 ? listedPositions : player.currentBatting >= player.currentBowling ? [3, 4, 5] : player.currentBatting >= 65 ? [6, 7] : [8, 9, 10, 11],
     isT20IRetired: player.isT20IRetired, t20iRetirement: player.t20iRetirement,
   };
 }
@@ -360,30 +427,59 @@ function lightweightProfile(country: InternationalTeamDefinition, season: number
   };
 }
 
-function selectSquad(country: InternationalTeamDefinition, profiles: InternationalPlayerProfile[], captainId?: string, standing: Record<string, number> = {}, forcedIds: string[] = [], date = "9999-12-31"): string[] {
-  const sorted = profiles.filter((profile) => isT20IEligible(profile, date)).sort((a, b) => (roleValue(b) + (standing[b.id] ?? 0)) - (roleValue(a) + (standing[a.id] ?? 0)));
-  const picked: InternationalPlayerProfile[] = [];
-  const add = (rows: InternationalPlayerProfile[], count: number) => rows.forEach((row) => {
-    if (picked.length < 17 && count > 0 && !picked.some((item) => item.id === row.id)) { picked.push(row); count -= 1; }
-  });
-  add(sorted.filter((row) => forcedIds.includes(row.id)), forcedIds.length);
-  if (captainId) add(sorted.filter((row) => row.id === captainId), 1);
-  const ensure = (matches: (profile: InternationalPlayerProfile) => boolean, minimum: number) => {
-    add(sorted.filter(matches), Math.max(0, minimum - picked.filter(matches).length));
+function selectSquad(country: InternationalTeamDefinition, profiles: InternationalPlayerProfile[], captainId?: string, standing: Record<string, number> = {}, prospectIds: string[] = [], date = "9999-12-31", developmentPlaces = 0): string[] {
+  const pool = profiles.filter(p => isT20IEligible(p, date));
+  const prospects = new Set(prospectIds);
+  const score = (p: InternationalPlayerProfile) => selectionAbility(p) + (standing[p.id] ?? 0) * 0.55
+    + (prospects.has(p.id) ? 2 : 0);
+  const ranked = pool.sort((a,b) => score(b) - score(a));
+  const picked = new Set<InternationalPlayerProfile>();
+  const ensure = (test: (p: InternationalPlayerProfile) => boolean, count: number, candidates = ranked) => {
+    let needed = count - Array.from(picked).filter(test).length;
+    for (const p of candidates) {
+      if (needed <= 0 || picked.size >= 17) break;
+      if (!picked.has(p) && test(p)) {
+        picked.add(p);
+        needed--;
+      }
+    }
   };
-  // Reserve a complete attack before adding batting cover. Multi-role players
-  // count towards each relevant minimum without consuming duplicate places.
-  ensure((row) => row.role === "Pace Bowler" && isCredibleInternationalBowlingOption(row), 4);
-  ensure((row) => row.role === "Spin Bowler" && isCredibleInternationalBowlingOption(row), 2);
-  ensure((row) => Boolean(row.isWicketkeeper), 1);
-  ensure((row) => isInternationalBattingOption(row) && isInternationalOpener(row), 2);
-  ensure((row) => row.role === "All-Rounder" && isCredibleInternationalBowlingOption(row), 2);
-  ensure((row) => Boolean(row.isWicketkeeper), 2);
-  ensure((row) => isInternationalBattingOption(row) && profileBattingPositions(row).includes(3), 2);
-  ensure((row) => isInternationalBattingOption(row) && profileBattingPositions(row).some((position) => position === 4 || position === 5), 3);
-  ensure((row) => isInternationalBattingOption(row) && profileBattingPositions(row).some((position) => position === 6 || position === 7), 2);
-  add(sorted, 17 - picked.length);
-  return picked.slice(0, 17).map((row) => row.id);
+  const opener = (p: InternationalPlayerProfile) => isInternationalBattingOption(p) && isInternationalOpener(p);
+  const keep = (p: InternationalPlayerProfile) => Boolean(p.isWicketkeeper);
+  const pace = (p: InternationalPlayerProfile) => bowlingFamily(p) === "pace" && isCredibleInternationalBowlingOption(p);
+  const spin = (p: InternationalPlayerProfile) => bowlingFamily(p) === "spin" && isCredibleInternationalBowlingOption(p);
+  const openScore = (p: InternationalPlayerProfile) => internationalMerit(p, "open", standing[p.id]);
+  const openers = ranked.filter(opener).sort((a,b) => openScore(b) - openScore(a));
+  const bowlScore = (p: InternationalPlayerProfile) => internationalMerit(p, "bowl", standing[p.id])
+    + Math.max(0, p.batting - 40) * 0.15;
+  const attack = ranked.filter(isCredibleInternationalBowlingOption).sort((a,b) => bowlScore(b) - bowlScore(a));
+
+  // Limit the combination search even in countries with hundreds of candidates.
+  ensure(opener, 2, openers);
+  ensure(p => p.id === captainId, 1);
+  ensure(keep, 1);
+  ensure(dualSkill, 1);
+  ensure(pace, 2, attack);
+  ensure(spin, 1, attack);
+  ensure(isCredibleInternationalBowlingOption, 5, attack);
+  ensure(isInternationalBattingOption, 7);
+  ensure(p => p.isFinisher || profileBattingPositions(p).includes(6), 1);
+  ensure(() => true, 15);
+  const indexed = Object.fromEntries(Array.from(picked).map(p => [p.id, p]));
+  const xi = selectXI(Object.keys(indexed), indexed, captainId ?? "", {}, 0, standing, date, undefined, undefined, true);
+  picked.clear();
+  xi.forEach(id => picked.add(indexed[id]));
+
+  ensure(opener, 2, openers);
+  openers.slice(0, 2).forEach(p => picked.add(p));
+  ensure(keep, 2);
+  ensure(isCredibleInternationalBowlingOption, 7, attack);
+  ensure(pace, 3, attack);
+  ensure(spin, 2, attack);
+  ensure(isInternationalBattingOption, 9);
+  ensure(p => prospects.has(p.id), developmentPlaces, prospectIds.flatMap(id => ranked.filter(p => p.id === id)));
+  ensure(() => true, 17);
+  return Array.from(picked).map(p => p.id);
 }
 
 function qualifiesForInternationalCallUp(player: Player, country: InternationalTeamDefinition, rating: number): boolean {
@@ -413,12 +509,12 @@ function orderedPendingDebuts(pending: Record<string, number>, profiles: Record<
     pending[a] - pending[b] || roleValue(profiles[b]) - roleValue(profiles[a]) || a.localeCompare(b));
 }
 
-function selectXI(squad: string[], profiles: Record<string, InternationalPlayerProfile>, captainId: string, pending: Record<string, number>, season: number, standing: Record<string, number> = {}, date = "9999-12-31"): string[] {
-  const rows = squad.map((id) => profiles[id]).filter((profile) => profile && isT20IEligible(profile, date)).sort((a, b) => (roleValue(b) + (standing[b.id] ?? 0)) - (roleValue(a) + (standing[a.id] ?? 0)));
+function selectXI(squad: string[], profiles: Record<string, InternationalPlayerProfile>, captainId: string, pending: Record<string, number>, season: number, standing: Record<string, number> = {}, date = "9999-12-31", pitch?: MatchPitchProfile, players?: Record<string, Player>, unordered = false): string[] {
+  const rows = squad.map((id) => profiles[id]).filter((profile) => profile && isT20IEligible(profile, date)).sort((a, b) => (selectionAbility(b) + (standing[b.id] ?? 0)) - (selectionAbility(a) + (standing[a.id] ?? 0)));
   const dueDebut = orderedPendingDebuts(pending, profiles)
     .map((id) => rows.find((row) => row.id === id))
     .find((row) => row && pending[row.id] <= season);
-  const requiredIds = new Set([captainId, dueDebut?.id].filter(Boolean) as string[]);
+  const requiredIds = new Set(rows.filter(p => p.id === captainId).map(p => p.id));
   let chosen: InternationalPlayerProfile[] | null = null;
   let bestScore = -Infinity;
   let fallback: InternationalPlayerProfile[] | null = null;
@@ -431,11 +527,21 @@ function selectXI(squad: string[], profiles: Record<string, InternationalPlayerP
     for (const position of profileBattingPositions(row)) {
       if (position >= 3 && position <= 7) positions |= 1 << (position - 3);
     }
-    return { row, ability: roleValue(row), bonus: standing[row.id] ?? 0, required: Number(requiredIds.has(row.id)),
-      open: Number(isInternationalOpener(row)), keep: Number(Boolean(row.isWicketkeeper)), bat: Number(isInternationalBattingOption(row)),
-      pace: row.role === "Pace Bowler" ? bowl : 0, spin: row.role === "Spin Bowler" ? bowl : 0, bowl, positions };
+    if (bowl && row.powerplayBowling >= 60) positions |= 32;
+    if (bowl && row.deathBowling >= 60) positions |= 64;
+    const family = bowlingFamily(row);
+    const pitchFit = bowl && family && pitch ? pitch[family] * 22 : 0;
+    const lowerOrderValue = bowl && row.bowling >= row.batting ? Math.max(0, Math.min(70, row.batting) - 40) * 0.14 : 0;
+    const opportunity = row.id === dueDebut?.id ? 3 : 0;
+    return { row, ability: selectionAbility(row), bonus: (standing[row.id] ?? 0) * 0.55 + lowerOrderValue + pitchFit + opportunity, required: Number(requiredIds.has(row.id)),
+      open: Number(isInternationalOpener(row) && isInternationalBattingOption(row)), keep: Number(Boolean(row.isWicketkeeper)), bat: Number(isInternationalBattingOption(row)),
+      pace: family === "pace" ? bowl : 0, spin: family === "spin" ? bowl : 0, bowl, positions };
   });
-  const coverage = Array.from({length:32}, (_, mask) => [1,2,4,8,16].filter(bit => mask & bit).length);
+  // Sorted suffix bounds let us skip branches that cannot beat a balanced XI.
+  options.sort((a,b) => (b.ability + b.bonus) - (a.ability + a.bonus));
+  const prefix = [0];
+  for (const option of options) prefix.push(prefix[prefix.length - 1] + option.ability + option.bonus);
+  const coverage = Array.from({length:128}, (_, mask) => [1,2,4,8,16,32,64].filter(bit => mask & bit).length);
   const requiredRemaining = new Array<number>(options.length + 1).fill(0);
   for (let index = options.length - 1; index >= 0; index--) {
     requiredRemaining[index] = requiredRemaining[index + 1] + options[index].required;
@@ -443,20 +549,25 @@ function selectXI(squad: string[], profiles: Record<string, InternationalPlayerP
   const picked: InternationalPlayerProfile[] = [];
   const combinations = (start: number, ability: number, required: number, openers: number, keepers: number,
     batters: number, pace: number, spin: number, bowling: number, positions: number) => {
+    const slots = 11 - picked.length;
+    if (chosen && (batters + slots < 7 || bowling + slots < 5 || openers + slots < 2
+      || ability + prefix[start + slots] - prefix[start] + 35 < bestScore)) return;
     const missingRequired = requiredIds.size - required;
     if (requiredRemaining[start] < missingRequired || 11 - picked.length < missingRequired) return;
     if (picked.length === 11) {
       const fallbackScore = ability
         - Math.max(0, 2 - openers) * 500 - Math.max(0, 1 - keepers) * 500
-        - Math.max(0, 6 - batters) * 500 - Math.max(0, 5 - bowling) * 500
+        - Math.max(0, 7 - batters) * 10_000 - Math.max(0, 5 - bowling) * 10_000
         - Math.max(0, 2 - pace) * 200 - Math.max(0, 1 - spin) * 200;
       if (fallbackScore > bestFallbackScore) { bestFallbackScore = fallbackScore; fallback = [...picked]; }
-      if (openers < 2 || keepers < 1 || batters < 6 || pace < 2 || spin < 1 || bowling < 5) return;
+      if (openers < 2 || keepers < 1 || batters < 7 || pace < 2 || spin < 1 || bowling < 5) return;
       const score = ability
-        + Math.min(7, batters) * 1.5 + Math.min(5, bowling) * 1.5
-        + coverage[positions] * 3
-        - Math.max(0, openers - 2) * 14;
-      if (score > bestScore) { bestScore = score; chosen = [...picked]; }
+        + Math.min(2, batters - 7) * 5 + Math.min(2, bowling - 5) * 2
+        + coverage[positions] * 3;
+      if (score > bestScore) {
+        bestScore = score;
+        chosen = [...picked];
+      }
       return;
     }
     const last = options.length - (11 - picked.length);
@@ -470,6 +581,7 @@ function selectXI(squad: string[], profiles: Record<string, InternationalPlayerP
   };
   combinations(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   if (!chosen) chosen = fallback ?? rows.slice(0, 11);
+  if (unordered) return chosen.map(p => p.id);
   const optimized = optimizeTopSeven(chosen);
   const topSevenIds = new Set(optimized.order.map((row) => row.id));
   const lowerOrder = chosen.filter((row) => !topSevenIds.has(row.id)).sort((a, b) => {
@@ -483,29 +595,34 @@ function chooseCaptain(definition: InternationalTeamDefinition, profiles: Intern
   const eligibleProfiles = profiles.filter((profile) => isT20IEligible(profile, date));
   if (previous) {
     const incumbent = eligibleProfiles.find((row) => row.id === previous.captainId);
-    if (incumbent && incumbent.age < 40 + worldRules().retirementAgeShift && roleValue(incumbent) >= definition.strength - 18) return incumbent;
+    if (incumbent && (previous.internationalStanding[incumbent.id] ?? 0) > -4 && incumbent.age < 40 + worldRules().retirementAgeShift && roleValue(incumbent) >= definition.strength - 18) return incumbent;
   }
-  const named = definition.startingCaptainName
+  const named = !previous && definition.startingCaptainName
     ? eligibleProfiles.find((row) => row.name.toLowerCase() === definition.startingCaptainName!.toLowerCase())
     : undefined;
   return named ?? [...eligibleProfiles].sort((a, b) => (roleValue(b) + b.captaincy * 0.18) - (roleValue(a) + a.captaincy * 0.18))[0];
 }
 
-function ensureInternationalReserves(state: Pick<InternationalCareerState, 'profiles' | 'season'>, definition: InternationalTeamDefinition, date: string) {
-  let pool = Object.values(state.profiles).filter(p => p.countryId === definition.id && isT20IEligible(p, date));
+function ensureInternationalReserves(state: Pick<InternationalCareerState, 'profiles' | 'season'>, definition: InternationalTeamDefinition, date: string, available?: MatchPlayerAvailable) {
+  let pool = Object.values(state.profiles).filter(p => p.countryId === definition.id && isT20IEligible(p, date) &&
+    (!p.fullPlayerId || available?.(p.fullPlayerId, date) !== false));
   const requirements = [
     { count: 2, slot: 2, matches: (p: InternationalPlayerProfile) => Boolean(p.isWicketkeeper) },
     { count: 3, slot: 0, matches: isInternationalOpener },
     { count: 7, slot: 3, matches: isInternationalBattingOption },
-    { count: 4, slot: 6, matches: (p: InternationalPlayerProfile) => p.role === 'Pace Bowler' && isCredibleInternationalBowlingOption(p) },
-    { count: 2, slot: 9, matches: (p: InternationalPlayerProfile) => p.role === 'Spin Bowler' && isCredibleInternationalBowlingOption(p) },
+    { count: 4, slot: 6, matches: (p: InternationalPlayerProfile) => bowlingFamily(p) === "pace" && isCredibleInternationalBowlingOption(p) },
+    { count: 2, slot: 9, matches: (p: InternationalPlayerProfile) => bowlingFamily(p) === "spin" && isCredibleInternationalBowlingOption(p) },
     { count: 7, slot: 4, matches: isCredibleInternationalBowlingOption },
+    { count: 1, slot: 4, matches: (p: InternationalPlayerProfile) => dualSkill(p) },
     { count: 22, slot: 3, matches: (_p: InternationalPlayerProfile) => true },
   ];
   let index = 1000;
   for (const requirement of requirements) while (pool.filter(requirement.matches).length < requirement.count) {
     while (state.profiles[`intl:${definition.id}:${state.season}:${index}`]) index++;
     const profile = lightweightProfile(definition, state.season, index++, requirement.slot);
+    const floor = internationalBowlingFloor(profile);
+    if (requirement.slot <= 4) profile.batting = Math.max(profile.batting, floor - 5);
+    if (requirement.slot >= 4) profile.bowling = Math.max(profile.bowling, floor);
     state.profiles[profile.id] = profile; pool.push(profile);
   }
   return pool;
@@ -571,13 +688,22 @@ function createSeasonSchedule(season: number): { series: InternationalSeries[]; 
   // One international reporting year runs from the end of the previous IPL
   // through the end of the current IPL. The bilateral blocks therefore sit in
   // the previous calendar year, followed by the World Cup in Jan/Feb.
+  const developmentOpponent = season % 4 === 0 ? "ZIM" : season % 4 === 2 ? "NED" : undefined;
   const cycleStartYear = season - 1;
   const roundStarts = [`${cycleStartYear}-06-10`, `${cycleStartYear}-08-05`, `${cycleStartYear}-10-05`];
   for (let round = 0; round < 3; round += 1) {
     for (let pair = 0; pair < rotation.length / 2; pair += 1) {
-      const left = rotation[pair]; const right = rotation[rotation.length - 1 - pair];
+      const roundRotation = round === 0 && developmentOpponent ? [...rotation] : rotation;
+      if (roundRotation !== rotation && developmentOpponent) {
+        const bye = roundRotation.indexOf("BYE");
+        const oppositeIndia = rotation.length - 1 - rotation.indexOf("IND");
+        roundRotation[bye] = roundRotation[oppositeIndia];
+        roundRotation[oppositeIndia] = developmentOpponent;
+      }
+      const left = roundRotation[pair]; const right = roundRotation[rotation.length - 1 - pair];
       if (left === "BYE" || right === "BYE") continue;
-      const host = (round + pair + season) % 2 === 0 ? left : right;
+      const development = round === 0 && (left === developmentOpponent || right === developmentOpponent);
+      const host = development ? "IND" : (round + pair + season) % 2 === 0 ? left : right;
       const away = host === left ? right : left;
       const matchCount: 3 | 5 = TOP_FOUR.has(host) || TOP_FOUR.has(away) ? 5 : 3;
       const id = `intl:${season}:${round}:${host}:${away}`;
@@ -587,7 +713,7 @@ function createSeasonSchedule(season: number): { series: InternationalSeries[]; 
         const fixtureId = `${id}:${match}`; fixtureIds.push(fixtureId);
         fixtures.push({ id: fixtureId, seriesId: id, date: addDays(start, (match - 1) * 3), matchNumber: match, teamA: host, teamB: away, ...bilateralVenue(host, match, round + pair + season), stage: "bilateral", played: false });
       }
-      series.push({ id, season, hostCountry: host, touringCountry: away, matchCount, fixtureIds, homeWins: 0, awayWins: 0, completed: false });
+      series.push({ id, season, hostCountry: host, touringCountry: away, matchCount, fixtureIds, developmentTeamId: development ? "IND" : undefined, homeWins: 0, awayWins: 0, completed: false });
     }
     const fixed = rotation[0]; const rest = rotation.slice(1); rest.unshift(rest.pop()!); rotation.splice(0, rotation.length, fixed, ...rest);
   }
@@ -661,131 +787,44 @@ function simulateInnings(
   pitch: MatchPitchProfile,
   pitchRuns: number,
   target?: number,
+  superOver = false,
 ): { score: [number, number]; card: InternationalInningsScorecard; stats: Record<string, InternationalPlayerStats> } {
-  const random = randomFor(seed);
-  const fullPlayer = (profile: InternationalPlayerProfile) => profile.fullPlayerId ? players[profile.fullPlayerId] : undefined;
-  const occasionBonus = (player: Player | undefined) => (knockout ? 5 * attributeSignal(player?.bigMatchRating) : 0)
-    + (target !== undefined ? 3 * attributeSignal(player?.pressureRating) : 0);
-  const battingTraits = batting.map(profile => {
-    const player = fullPlayer(profile);
-    return {
-      aggression: attributeSignal(profile.aggression),
-      consistency: player?.battingConsistency ?? profile.consistency,
-      occasion: occasionBonus(player),
-    };
+  const bowlers = bowling.filter(isCredibleInternationalBowlingOption)
+    .sort((a, b) => b.bowling - a.bowling).slice(0, 6);
+  const { runs, wickets, card } = simulateSmatInnings(batting, bowlers, randomFor(seed), pitchRuns * 0.0023, {
+    players, target, final: knockout, profile: pitch, superOver,
+    boundaryBoost: 0.026, wicketAdjustment: -0.014, matchupScale: 0.65,
   });
-  let batStrength = 0;
-  let aggression = 0;
-  for (let index = 0; index < 7; index++) {
-    const traits = battingTraits[index];
-    batStrength += batting[index].batting + traits.aggression * (50 / 35) + traits.occasion;
-    aggression += traits.aggression;
-  }
-  batStrength /= 7;
-  const eligibleBowlers = bowling.filter(isCredibleInternationalBowlingOption);
-  const bowlers = [...eligibleBowlers].sort((a, b) => b.bowling - a.bowling).slice(0, 5);
-  const bowlingTraits = bowlers.map(profile => {
-    const player = fullPlayer(profile);
-    const consistency = player?.bowlingConsistency ?? player?.consistency;
-    const family = getBowlingFamily(player ?? { role: profile.role, bowlingStyle: null });
-    const assistance = family ? pitch[family] : 0;
-    return {
-      economy: attributeSignal(player?.bowlingEconomyControl),
-      assistance,
-      ability: profile.bowling + occasionBonus(player)
-        + (consistency === undefined ? 0 : (random() - 0.5) * 12 * consistencyMultiplier(consistency)),
-    };
-  });
-  const bowlStrength = bowlingTraits.reduce((sum, row) => sum + row.ability, 0) / 5;
-  const runControl = bowlingTraits.reduce((sum, row) => sum + row.economy, 0) / 5;
-  const pitchAssistance = bowlingTraits.reduce((sum, row) => sum + row.assistance, 0) / 5;
-  const dismissalChance = Math.max(0.18, Math.min(0.82, 0.5 + (bowlStrength - batStrength) / 85 + pitchAssistance * 0.2 + aggression / 7 * 0.035 + (random() - 0.5) * 0.46));
-  let wickets = 0;
-  for (let chance = 0; chance < 10; chance += 1) if (random() < dismissalChance) wickets += 1;
-  const scoringNoise = (random() + random() + random() - 1.5) * 32;
-  let runs = Math.round(164 + pitchRuns + (batStrength - bowlStrength) * 1.05 + aggression / 7 * 5 - runControl * 12 + scoringNoise + (5 - wickets) * 4.2);
-  if (target) runs = Math.min(runs, target + Math.round((random() - 0.48) * 18));
-  runs = Math.max(wickets === 10 ? 62 : 78, Math.min(245, runs));
-  const balls = target && runs >= target
-    ? Math.max(60, Math.min(119, Math.round(116 * runs / Math.max(runs, target) - random() * 12)))
-    : wickets === 10
-      ? Math.max(72, Math.min(119, Math.round(82 + runs / 5 + random() * 12)))
-      : 120;
   const stats: Record<string, InternationalPlayerStats> = {};
   const battingRows: InternationalInningsScorecard["batting"] = [];
-  const activeCount = Math.min(11, wickets + 2);
-  const battingWeights = batting.slice(0, activeCount).map((player, index) => {
-    const rolePhase = index < 2 ? "powerplay" : index < 6 ? "middle" : "death";
-    const phaseSignal = getRelativePhaseSignal(player, "batting", rolePhase);
-    const traits = battingTraits[index];
-    const formSpread = consistencyMultiplier(traits.consistency);
-    const noiseWidth = 0.45 * formSpread;
-    const formDraw = Math.pow(random(), 1.55);
-    const meanFormDraw = 1 / 2.55;
-    const inningsForm = 0.3 + (meanFormDraw + (formDraw - meanFormDraw) * formSpread) * 2.15;
-    return Math.max(0.05, (player.batting + traits.occasion) / 75 * (1 + phaseSignal * 0.22) * (index < 2 ? 1.28 : index < 6 ? 1 : 0.48) * (1 - noiseWidth / 2 + random() * noiseWidth) * inningsForm);
-  });
-  const totalBattingWeight = battingWeights.reduce((sum, value) => sum + value, 0);
-  const runsByBatter = battingWeights.map((weight) => Math.floor(runs * weight / totalBattingWeight));
-  let unassignedBattingRuns = runs - runsByBatter.reduce((sum, value) => sum + value, 0);
-  for (let index = 0; unassignedBattingRuns > 0; index = (index + 1) % runsByBatter.length) { runsByBatter[index] += 1; unassignedBattingRuns -= 1; }
-  const rawBalls = runsByBatter.map((playerRuns, index) => {
-    const player = batting[index];
-    const strikeRate = Math.max(75, 112 + (player.batting - 70) + battingTraits[index].aggression * 18 + random() * 55);
-    return playerRuns > 0 ? playerRuns * 100 / strikeRate : 0;
-  });
-  const rawBallTotal = rawBalls.reduce((sum, value) => sum + value, 0) || 1;
-  const ballsByBatter = rawBalls.map((value) => Math.floor(balls * value / rawBallTotal));
-  let unassignedBattingBalls = balls - ballsByBatter.reduce((sum, value) => sum + value, 0);
-  for (let index = 0; unassignedBattingBalls > 0; index = (index + 1) % ballsByBatter.length) { ballsByBatter[index] += 1; unassignedBattingBalls -= 1; }
-  batting.forEach((player, index) => {
-    const active = index < activeCount;
-    const row = EMPTY_STATS(); row.matches = 1;
-    if (active) {
-      row.innings = 1;
-      const playerRuns = runsByBatter[index];
-      const playerBalls = ballsByBatter[index];
-      row.runs = playerRuns; row.balls = playerBalls; row.highestScore = playerRuns; row.notOuts = wickets < 10 && index >= wickets ? 1 : 0;
-      battingRows.push([player.id, playerRuns, playerBalls, row.notOuts ? 0 : 1]);
-    }
-    stats[player.id] = row;
-  });
   const bowlingRows: InternationalInningsScorecard["bowling"] = [];
-  const bowlingBalls = bowlers.map(() => Math.floor(balls / bowlers.length));
-  for (let index = 0; index < balls % bowlers.length; index += 1) bowlingBalls[index] += 1;
-  const wicketShares = bowlers.map((player, index) => {
-    const bestPhaseSignal = Math.max(
-      getRelativePhaseSignal(player, "bowling", "powerplay"),
-      getRelativePhaseSignal(player, "bowling", "middle"),
-      getRelativePhaseSignal(player, "bowling", "death"),
-    );
-    const { ability, assistance } = bowlingTraits[index];
-    return Math.max(1, Math.pow(Math.max(1, ability - 42), 1.45) * (1 + bestPhaseSignal * 0.12 + assistance));
-  });
-  const totalWicketWeight = wicketShares.reduce((sum, value) => sum + value, 0);
-  const wicketsByBowler = bowlers.map(() => 0);
-  for (let wicket = 0; wicket < wickets; wicket += 1) {
-    let draw = random() * totalWicketWeight;
-    let selected = wicketShares.length - 1;
-    for (let index = 0; index < wicketShares.length; index += 1) { draw -= wicketShares[index]; if (draw <= 0) { selected = index; break; } }
-    wicketsByBowler[selected] += 1;
+  for (let index = 0; index < card.batting.length; index++) {
+    const batter = card.batting[index];
+    const row = EMPTY_STATS();
+    row.matches = 1;
+    if (index < (card.battersUsed ?? 0)) {
+      row.innings = 1;
+      row.runs = batter.runs;
+      row.balls = batter.balls;
+      row.highestScore = batter.runs;
+      row.notOuts = Number(!batter.dismissed);
+      battingRows.push([batter.playerId, batter.runs, batter.balls, batter.dismissed ? 1 : 0]);
+    }
+    stats[batter.playerId] = row;
   }
-  const concessionWeights = bowlingTraits.map(({ ability, economy }, index) =>
-    bowlingBalls[index] * Math.max(20, 112 - ability) * (1 - economy * 0.22) * (0.88 + random() * 0.24));
-  const totalConcessionWeight = concessionWeights.reduce((sum, value) => sum + value, 0);
-  const concededByBowler = concessionWeights.map((value) => Math.floor(runs * value / totalConcessionWeight));
-  let unassignedRuns = runs - concededByBowler.reduce((sum, value) => sum + value, 0);
-  for (let index = 0; unassignedRuns > 0; index = (index + 1) % concededByBowler.length) { concededByBowler[index] += 1; unassignedRuns -= 1; }
-  bowlers.forEach((player, index) => {
-    const row = stats[player.id] ?? EMPTY_STATS(); row.matches = 1; row.bowlingInnings = 1;
-    const bowled = bowlingBalls[index];
-    const taken = wicketsByBowler[index];
-    const conceded = concededByBowler[index];
-    row.bowlingBalls = bowled; row.runsConceded = conceded; row.wickets = taken; row.bestBowlingWickets = taken; row.bestBowlingRuns = conceded;
-    stats[player.id] = row;
-    bowlingRows.push([player.id, bowled, conceded, taken]);
-  });
-  return { score: [runs, wickets], card: { batting: battingRows, bowling: bowlingRows }, stats };
+  for (const bowler of card.bowling) {
+    const row = EMPTY_STATS();
+    row.matches = 1;
+    row.bowlingInnings = 1;
+    row.bowlingBalls = bowler.balls;
+    row.runsConceded = bowler.runs;
+    row.wickets = bowler.wickets;
+    row.bestBowlingWickets = bowler.wickets;
+    row.bestBowlingRuns = bowler.runs;
+    stats[bowler.playerId] = row;
+    bowlingRows.push([bowler.playerId, bowler.balls, bowler.runs, bowler.wickets]);
+  }
+  return { score: [runs, wickets], card: { batting: battingRows, bowling: bowlingRows, extras: card.extras }, stats };
 }
 
 function mergeStats(target: Record<string, InternationalPlayerStats>, additions: Record<string, InternationalPlayerStats>) {
@@ -831,56 +870,127 @@ function repairInternationalEligibility(career: InternationalCareerState, date: 
   }
 }
 
-function squadForFixture(fixture: InternationalFixture, state: InternationalCareerState, countryId: string, players: Record<string, Player>): string[] {
+function replaceInjuredSquadMembers(state: InternationalCareerState, definition: InternationalTeamDefinition, nationalTeam: NationalTeamState,
+  registration: string[], date: string, available?: MatchPlayerAvailable): boolean {
+  const injured = registration.filter(id => {
+    const profile = state.profiles[id];
+    return profile?.fullPlayerId && isT20IEligible(profile, date) && available?.(profile.fullPlayerId, date) === false;
+  });
+  if (!injured.length) return false;
+  const pool = ensureInternationalReserves(state, definition, date, available);
+  const registered = new Set(registration);
+  const reserves = pool.filter(profile => !registered.has(profile.id));
+  const replacements = new Map<string, string>();
+  for (const id of injured) {
+    const missing = state.profiles[id];
+    const fit = (profile: InternationalPlayerProfile) => selectionAbility(profile)
+      + (nationalTeam.internationalStanding[profile.id] ?? 0)
+      + 12 * Number(isInternationalBattingOption(missing) && isInternationalBattingOption(profile))
+      + 12 * Number(Boolean(bowlingFamily(missing)) && bowlingFamily(profile) === bowlingFamily(missing))
+      + 18 * Number(Boolean(missing.isWicketkeeper && profile.isWicketkeeper))
+      + 18 * Number(isInternationalOpener(missing) && isInternationalOpener(profile))
+      + 18 * Number(isCredibleInternationalBowlingOption(missing) && isCredibleInternationalBowlingOption(profile));
+    reserves.sort((a, b) => fit(b) - fit(a) || a.id.localeCompare(b.id));
+    const replacement = reserves.shift();
+    if (replacement) replacements.set(id, replacement.id);
+  }
+  const eligibleIds = new Set(pool.map(profile => profile.id));
+  nationalTeam.squad = registration.map(id => replacements.get(id) ?? id).filter(id => eligibleIds.has(id));
+  nationalTeam.injuryOriginalSquad = registration;
+  nationalTeam.injuryReplacementIds = Array.from(replacements.values());
+  return true;
+}
+
+function squadForFixture(fixture: InternationalFixture, state: InternationalCareerState, countryId: string, players: Record<string, Player>, available?: MatchPlayerAvailable): string[] {
   const nationalTeam = state.teams[countryId];
   const definition = team(countryId);
-  const eligiblePool = ensureInternationalReserves(state, definition, fixture.date);
-  if (!eligiblePool.some(p => p.id === nationalTeam.captainId)) nationalTeam.captainId = chooseCaptain(definition, eligiblePool, nationalTeam, fixture.date).id;
+  const eligiblePool = ensureInternationalReserves(state, definition, fixture.date, available);
+  if (!state.profiles[nationalTeam.captainId] || !isT20IEligible(state.profiles[nationalTeam.captainId], fixture.date)) nationalTeam.captainId = chooseCaptain(definition, eligiblePool, nationalTeam, fixture.date).id;
   nationalTeam.seriesSquads ??= {};
   const squadKey = fixture.stage === "bilateral" ? fixture.seriesId : `wc:${state.season}`;
-  if (nationalTeam.seriesSquads[squadKey]?.every(id => state.profiles[id] && isT20IEligible(state.profiles[id], fixture.date))) {
-    nationalTeam.squad = nationalTeam.seriesSquads[squadKey];
+  const eligibleIds = new Set(eligiblePool.map(profile => profile.id));
+  const registeredSquad = nationalTeam.seriesSquads[squadKey];
+  const originalSquad = registeredSquad ?? nationalTeam.injuryOriginalSquad ?? nationalTeam.squad;
+  if (replaceInjuredSquadMembers(state, definition, nationalTeam, originalSquad, fixture.date, available)) {
+    nationalTeam.seriesSquads[squadKey] ??= originalSquad;
+    return nationalTeam.squad;
+  }
+  nationalTeam.injuryOriginalSquad = undefined;
+  nationalTeam.injuryReplacementIds = [];
+  if (registeredSquad?.every(id => eligibleIds.has(id))) {
+    nationalTeam.squad = registeredSquad;
     return nationalTeam.squad;
   }
   const pool = eligiblePool;
   const worldCup = fixture.stage !== "bilateral";
   const opponentId = fixture.teamA === countryId ? fixture.teamB : fixture.teamA;
   const lowerStakes = !worldCup && definition.strength - team(opponentId).strength >= 6;
+  const series = state.series.find(row => row.id === fixture.seriesId);
+  const development = series?.developmentTeamId === countryId && lowerStakes
+    && (state.rankings[countryId] ?? definition.strength) - (state.rankings[opponentId] ?? team(opponentId).strength) >= 6;
+  const restLimit = development ? 5 : lowerStakes ? 3 : 1;
   const resting = new Set<string>();
-  if (lowerStakes) {
+  if (!worldCup) {
+    const windowStart = addDays(fixture.date, -35);
     const regulars = pool.filter((profile) => profile.id !== nationalTeam.captainId
       && (!profile.fullPlayerId || players[profile.fullPlayerId]?.isCapped));
     const canRest = (candidate: InternationalPlayerProfile) => {
       const remaining = pool.filter((profile) => profile.id !== candidate.id && !resting.has(profile.id));
       return remaining.filter(isInternationalOpener).length >= 2
         && remaining.filter((profile) => profile.isWicketkeeper).length >= 1
-        && remaining.filter(isInternationalBattingOption).length >= 6
+        && remaining.filter(isInternationalBattingOption).length >= 7
         && remaining.filter(isCredibleInternationalBowlingOption).length >= 5
-        && remaining.filter((profile) => profile.role === "Pace Bowler" && isCredibleInternationalBowlingOption(profile)).length >= 2
-        && remaining.filter((profile) => profile.role === "Spin Bowler" && isCredibleInternationalBowlingOption(profile)).length >= 1;
+        && remaining.filter((profile) => bowlingFamily(profile) === "pace" && isCredibleInternationalBowlingOption(profile)).length >= 2
+        && remaining.filter((profile) => bowlingFamily(profile) === "spin" && isCredibleInternationalBowlingOption(profile)).length >= 1;
     };
-    const topBatter = [...regulars].filter(isInternationalBattingOption).sort((a, b) => b.batting - a.batting).find(canRest);
-    if (topBatter) resting.add(topBatter.id);
-    const topBowler = [...regulars].filter(isCredibleInternationalBowlingOption).sort((a, b) => b.bowling - a.bowling).find(canRest);
-    if (topBowler) resting.add(topBowler.id);
+    const recent = state.fixtures.filter(f => f.played && f.date >= windowStart
+      && (f.teamA === countryId || f.teamB === countryId));
+    const workload = (p: InternationalPlayerProfile) => {
+      const appearances = recent.filter(f => (f.teamA === countryId ? f.xiA : f.xiB)?.includes(p.id)).length;
+      return appearances + (p.age >= 33 ? 1 : 0) + (isCredibleInternationalBowlingOption(p) ? 0.5 : 0);
+    };
+    const busy = regulars.filter(p => nationalTeam.preferredXI.includes(p.id)).map(p => ({ p, load: workload(p) })).filter(entry => entry.load >= (development ? 0 : lowerStakes ? 3 : 5))
+      .sort((a,b) => b.load - a.load);
+    for (const { p } of busy) {
+      if (resting.size >= restLimit || pool.length - resting.size <= 17) break;
+      if (canRest(p)) resting.add(p.id);
+    }
   }
   const eligible = pool.filter((profile) => !resting.has(profile.id));
   const seriesMatches = state.series.find((series) => series.id === fixture.seriesId)?.matchCount
     ?? state.fixtures.filter((row) => row.seriesId === fixture.seriesId).length;
   const pending = worldCup ? [] : orderedPendingDebuts(nationalTeam.pendingDebuts, state.profiles)
     .filter((id) => eligible.some((profile) => profile.id === id))
-    .slice(0, seriesMatches);
+    .filter(id => {
+      const playerId = state.profiles[id]?.fullPlayerId;
+      return !playerId || !players[playerId]?.internationalDebutDate;
+    })
+    .sort((a, b) => development ? Number(state.profiles[b].age <= 25) - Number(state.profiles[a].age <= 25) : 0)
+    .slice(0, Math.min(seriesMatches, development ? 5 : lowerStakes ? 3 : 2));
   const selectionStanding = { ...nationalTeam.internationalStanding };
-  if (!worldCup) eligible.forEach((profile) => {
-    const player = profile.fullPlayerId ? players[profile.fullPlayerId] : undefined;
-    if (player && !player.isCapped && !pending.includes(profile.id)) {
-      selectionStanding[profile.id] = (selectionStanding[profile.id] ?? 0) - 8;
-    }
-  });
-  const squad = selectSquad(definition, eligible, nationalTeam.captainId, selectionStanding, pending, fixture.date);
-  nationalTeam.seriesSquads[squadKey] = squad;
+  const tour = state.fixtures.filter(f => worldCup ? f.stage !== "bilateral" : f.seriesId === fixture.seriesId);
+  const pitches = tour.map(f => internationalMatchVenues.pitch(f.pitchId)?.profile ?? balancedMatchPitch);
+  for (const p of eligible) {
+    const family = bowlingFamily(p);
+    const conditions = family && isCredibleInternationalBowlingOption(p)
+      ? pitches.reduce((total, pitch) => total + pitch[family], 0) / Math.max(1, pitches.length) : 0;
+    selectionStanding[p.id] = (selectionStanding[p.id] ?? 0) + conditions * 16;
+  }
+  const squad = selectSquad(definition, eligible, nationalTeam.captainId, selectionStanding, pending, fixture.date, development ? 5 : lowerStakes ? 2 : 0);
+  // Retain the registration if its absences are temporary so recovered players can return.
+  if (!registeredSquad?.every(id => state.profiles[id] && isT20IEligible(state.profiles[id], fixture.date))) {
+    nationalTeam.seriesSquads[squadKey] = squad;
+  }
   nationalTeam.seriesRested ??= {};
   nationalTeam.seriesRested[squadKey] = Array.from(resting);
+  nationalTeam.latestSelection = {
+    key: squadKey,
+    unavailable: Object.values(state.profiles).filter(p => p.countryId === countryId && p.fullPlayerId
+      && isT20IEligible(p, fixture.date) && !eligibleIds.has(p.id)).map(p => p.id),
+    reserves: eligible.filter(p => !squad.includes(p.id))
+      .sort((a,b) => selectionAbility(b) + selectionStanding[b.id] - selectionAbility(a) - selectionStanding[a.id])
+      .slice(0, 3).map(p => p.id),
+  };
   nationalTeam.squad = squad;
   return squad;
 }
@@ -929,32 +1039,142 @@ function initialInternationalRankings() {
   return Object.fromEntries(INTERNATIONAL_TEAMS.map(row => [row.id, row.strength]));
 }
 
-function simulateFixture(fixture: InternationalFixture, state: InternationalCareerState, players: Record<string, Player>): { fixture: InternationalFixture; playerUpdates: Record<string, Player> } {
+function simulateFixture(fixture: InternationalFixture, state: InternationalCareerState, players: Record<string, Player>, available?: MatchPlayerAvailable): { fixture: InternationalFixture; playerUpdates: Record<string, Player> } {
   const home = state.teams[fixture.teamA]; const away = state.teams[fixture.teamB];
-  const homeSquad = squadForFixture(fixture, state, fixture.teamA, players);
-  const awaySquad = squadForFixture(fixture, state, fixture.teamB, players);
+  const squadKey = fixture.stage === "bilateral" ? fixture.seriesId : `wc:${state.season}`;
+  const homeRegistration = home.seriesSquads?.[squadKey] ?? home.injuryOriginalSquad ?? home.squad;
+  const awayRegistration = away.seriesSquads?.[squadKey] ?? away.injuryOriginalSquad ?? away.squad;
+  const homeSquad = squadForFixture(fixture, state, fixture.teamA, players, available);
+  const awaySquad = squadForFixture(fixture, state, fixture.teamB, players, available);
   const rotationStanding = (nationalTeam: NationalTeamState) => {
     if (fixture.stage !== "bilateral") return nationalTeam.internationalStanding;
     const adjusted = { ...nationalTeam.internationalStanding };
+    const series = state.series.find(s => s.id === fixture.seriesId);
+    const decided = series && Math.max(series.homeWins, series.awayWins) > series.matchCount / 2;
     (nationalTeam === home ? homeSquad : awaySquad).forEach((id) => {
       // Recent appearances give a bench player a realistic opening without
       // displacing a clearly stronger first-choice player.
-      adjusted[id] = (adjusted[id] ?? 0) - Math.min(12, (state.seasonStats[id]?.matches ?? 0) * 2);
+      adjusted[id] = (adjusted[id] ?? 0) - Math.min(decided ? 14 : 9, (state.seasonStats[id]?.matches ?? 0) * (decided ? 3 : 1.5));
     });
     return adjusted;
   };
-  const xiA = selectXI(homeSquad, state.profiles, home.captainId, fixture.stage === "bilateral" ? home.pendingDebuts : {}, state.season, rotationStanding(home), fixture.date);
-  const xiB = selectXI(awaySquad, state.profiles, away.captainId, fixture.stage === "bilateral" ? away.pendingDebuts : {}, state.season, rotationStanding(away), fixture.date);
+  const pitch = internationalMatchVenues.pitch(fixture.pitchId)?.profile ?? balancedMatchPitch;
+  const matchCaptain = (squad: string[], nationalTeam: NationalTeamState) =>
+    squad.includes(nationalTeam.captainId) ? nationalTeam.captainId
+      : [...squad].sort((a, b) => state.profiles[b].captaincy - state.profiles[a].captaincy)[0];
+  const captainA = matchCaptain(homeSquad, home);
+  const captainB = matchCaptain(awaySquad, away);
+  function selectMatchXI(nationalTeam: NationalTeamState, squad: string[], captain: string, country: string, registration: string[]) {
+    const standing = rotationStanding(nationalTeam);
+    const series = state.series.find(row => row.id === fixture.seriesId);
+    const development = series?.developmentTeamId === country
+      && (state.rankings[country] ?? team(country).strength)
+        - (state.rankings[fixture.teamA === country ? fixture.teamB : fixture.teamA] ?? 0) >= 6;
+    const pending = fixture.stage === "bilateral" ? nationalTeam.pendingDebuts : {};
+    if (development) {
+      const opening = state.fixtures.find(row => row.seriesId === fixture.seriesId)?.date ?? fixture.date;
+      const prospects = squad.filter(id => {
+        const player = players[state.profiles[id].fullPlayerId ?? ""];
+        return pending[id] !== undefined || Boolean(player?.internationalDebutDate && player.internationalDebutDate >= opening);
+      });
+      const appearances: Record<string, number> = {};
+      for (const match of state.fixtures) {
+        if (!match.played || match.seriesId !== fixture.seriesId) continue;
+        for (const id of (match.teamA === country ? match.xiA : match.xiB) ?? []) appearances[id] = (appearances[id] ?? 0) + 1;
+      }
+      for (const id of prospects.sort((a,b) => (appearances[a] ?? 0) - (appearances[b] ?? 0)).filter(id => (appearances[id] ?? 0) < 2).slice(0, 3)) {
+        standing[id] = (standing[id] ?? 0) + 32;
+      }
+    }
+    const pick = (ids: string[], debuts = pending) => selectXI(ids, state.profiles, captain, debuts, state.season, standing, fixture.date, pitch, players);
+    const balanced = (ids: string[]) => ids.length === 11 && ids.some(id => state.profiles[id].isWicketkeeper)
+      && ids.filter(id => isInternationalOpener(state.profiles[id]) && isInternationalBattingOption(state.profiles[id])).length >= 2
+      && ids.filter(id => isInternationalBattingOption(state.profiles[id])).length >= 7
+      && ids.filter(id => isCredibleInternationalBowlingOption(state.profiles[id])).length >= 5;
+    const absent = registration.filter(id => {
+      const playerId = state.profiles[id]?.fullPlayerId;
+      return playerId && available?.(playerId, fixture.date) === false;
+    });
+    let xi = pick(squad);
+    const callUps: string[] = [];
+    if (!balanced(xi)) {
+      const pool = ensureInternationalReserves(state, team(country), fixture.date, available)
+        .sort((a, b) => selectionAbility(b) - selectionAbility(a));
+      const candidates = new Set(squad);
+      const addCover = (test: (profile: InternationalPlayerProfile) => boolean, count: number) => {
+        for (const player of pool.filter(test).slice(0, count)) candidates.add(player.id);
+      };
+      addCover(isInternationalOpener, 2);
+      addCover(p => Boolean(p.isWicketkeeper), 1);
+      addCover(isInternationalBattingOption, 8);
+      addCover(isCredibleInternationalBowlingOption, 6);
+      addCover(dualSkill, 2);
+      // Keep the retry bounded. Include role cover, the match captain and the incumbent XI.
+      const reserves = Array.from(candidates).filter(id => !xi.includes(id))
+        .sort((a, b) => {
+          const fit = (id: string) => Number(isInternationalBattingOption(state.profiles[id])) + Number(isCredibleInternationalBowlingOption(state.profiles[id]));
+          return fit(b) - fit(a) || selectionAbility(state.profiles[b]) - selectionAbility(state.profiles[a]);
+        });
+      const expanded = [...xi, ...reserves.slice(0, 8)];
+      let replacementXI = pick(expanded, {});
+      if (!balanced(replacementXI)) {
+        const chosen = new Set<string>();
+        const add = (test: (profile: InternationalPlayerProfile) => boolean, count: number) => {
+          pool.filter(profile => !chosen.has(profile.id) && test(profile)).slice(0, count)
+            .forEach(profile => chosen.add(profile.id));
+        };
+        const specialist = (profile: InternationalPlayerProfile) =>
+          !isInternationalBattingOption(profile) && isCredibleInternationalBowlingOption(profile);
+        add(profile => specialist(profile) && bowlingFamily(profile) === "pace", 2);
+        add(profile => specialist(profile) && bowlingFamily(profile) === "spin", 1);
+        add(specialist, 4 - chosen.size);
+        add(dualSkill, 1);
+        add(profile => Boolean(profile.isWicketkeeper), 1);
+        add(profile => isInternationalBattingOption(profile) && isInternationalOpener(profile), 2);
+        add(isInternationalBattingOption, 11 - chosen.size);
+        const emergencySquad = Array.from(chosen);
+        const emergencyCaptain = emergencySquad.includes(captain) ? captain
+          : [...emergencySquad].sort((a, b) => state.profiles[b].captaincy - state.profiles[a].captaincy)[0];
+        replacementXI = selectXI(emergencySquad, state.profiles, emergencyCaptain, {}, state.season, standing, fixture.date, pitch, players);
+      }
+      if (balanced(replacementXI)) {
+        xi = replacementXI;
+        callUps.push(...xi.filter(id => !squad.includes(id)));
+      }
+    }
+    if (callUps.length) {
+      const selected = new Set(xi);
+      const retained = squad.filter(id => !selected.has(id)).slice(0, Math.max(0, 17 - xi.length));
+      nationalTeam.squad = [...xi, ...retained];
+    }
+    if (absent.length && callUps.length) {
+      nationalTeam.injuryReplacementIds = Array.from(new Set([...(nationalTeam.injuryReplacementIds ?? []), ...callUps]));
+    }
+    return xi;
+  }
+  const xiA = selectMatchXI(home, homeSquad, captainA, fixture.teamA, homeRegistration);
+  const xiB = selectMatchXI(away, awaySquad, captainB, fixture.teamB, awayRegistration);
   home.preferredXI = xiA;
   away.preferredXI = xiB;
   const battingA = xiA.map(id => state.profiles[id]);
   const battingB = xiB.map(id => state.profiles[id]);
   const knockout = fixture.stage === "semi-final" || fixture.stage === "final";
-  const pitch = internationalMatchVenues.pitch(fixture.pitchId)?.profile ?? balancedMatchPitch;
   const pitchRuns = pitch.runs + (randomFor(`${fixture.id}:pitch`)() - 0.5) * 6;
   const inningsA = simulateInnings(battingA, battingB, `${fixture.id}:a`, players, knockout, pitch, pitchRuns);
   const inningsB = simulateInnings(battingB, battingA, `${fixture.id}:b`, players, knockout, pitch, pitchRuns, inningsA.score[0] + 1);
-  const winner = inningsB.score[0] > inningsA.score[0] ? fixture.teamB : fixture.teamA;
+  let winner = inningsB.score[0] > inningsA.score[0] ? fixture.teamB : fixture.teamA;
+  if (inningsA.score[0] === inningsB.score[0]) {
+    for (let round = 0; ; round++) {
+      const replyFirst = round % 2 === 0;
+      const first = replyFirst ? battingB : battingA;
+      const second = replyFirst ? battingA : battingB;
+      const opening = simulateInnings(first, second, `${fixture.id}:super:${round}:first`, players, knockout, pitch, pitchRuns, undefined, true);
+      const chase = simulateInnings(second, first, `${fixture.id}:super:${round}:chase`, players, knockout, pitch, pitchRuns, opening.score[0] + 1, true);
+      if (opening.score[0] === chase.score[0]) continue;
+      winner = (opening.score[0] > chase.score[0]) === replyFirst ? fixture.teamB : fixture.teamA;
+      break;
+    }
+  }
   if (state.rankingsBeforeMatchday?.date !== fixture.date) {
     state.rankingsBeforeMatchday = { date: fixture.date, positions: rankPositions(state.rankings) };
   }
@@ -967,7 +1187,11 @@ function simulateFixture(fixture: InternationalFixture, state: InternationalCare
   for (const [id, row] of Object.entries(matchStats)) {
     const profile = state.profiles[id]; if (!profile) continue;
     const standing = state.teams[profile.countryId].internationalStanding;
-    const matchImpact = Math.max(-1.5, Math.min(4, row.runs / 28 + row.wickets * 0.9 - (row.innings && row.runs < 8 ? 0.7 : 0)));
+    const battingImpact = row.innings ? (row.runs - row.balls * 1.3) / 18 + row.runs / 50 - (row.notOuts ? 0 : 0.55) : 0;
+    const bowlingImpact = row.wickets * 0.85 + (row.bowlingBalls * 1.4 - row.runsConceded) / 16 - row.bowlingBalls / 40;
+    const opponent = profile.countryId === fixture.teamA ? fixture.teamB : fixture.teamA;
+    const difficulty = Math.max(0.8, Math.min(1.15, team(opponent).strength / 80));
+    const matchImpact = Math.max(-1.5, Math.min(3, (battingImpact + bowlingImpact) * difficulty));
     standing[id] = Math.max(-5, Math.min(8, (standing[id] ?? 0) * 0.9 + matchImpact));
   }
   const updates: Record<string, Player> = {};
@@ -985,7 +1209,9 @@ function simulateFixture(fixture: InternationalFixture, state: InternationalCare
     };
   });
   const all = [...xiA, ...xiB]; const potm = all.sort((a, b) => (matchStats[b]?.runs ?? 0) + (matchStats[b]?.wickets ?? 0) * 22 - ((matchStats[a]?.runs ?? 0) + (matchStats[a]?.wickets ?? 0) * 22))[0];
-  return { fixture: { ...fixture, played: true, winner, scoreA: inningsA.score, scoreB: inningsB.score, xiA, xiB, captainA: home.captainId, captainB: away.captainId, playerOfTheMatchId: potm, scorecard: [inningsA.card, inningsB.card] }, playerUpdates: updates };
+  const captainInXI = (xi: string[], captain: string) => xi.includes(captain) ? captain
+    : [...xi].sort((a, b) => state.profiles[b].captaincy - state.profiles[a].captaincy)[0];
+  return { fixture: { ...fixture, played: true, winner, wonInSuperOver: inningsA.score[0] === inningsB.score[0] || undefined, scoreA: inningsA.score, scoreB: inningsB.score, xiA, xiB, captainA: captainInXI(xiA, captainA), captainB: captainInXI(xiB, captainB), playerOfTheMatchId: potm, scorecard: [inningsA.card, inningsB.card] }, playerUpdates: updates };
 }
 
 export function createInternationalCareer(season: number, players: Record<string, Player>, seed = "international"): InternationalCareerState {
@@ -1033,7 +1259,7 @@ export function internationalCareerNeedsReconcile(
 }
 
 // The outer reconciliation already owns a private copy of the career and its archive.
-function reconcileInternationalWindow(career: InternationalCareerState, currentDate: string, players: Record<string, Player>): { state: InternationalCareerState; playerUpdates: Record<string, Player> } {
+function reconcileInternationalWindow(career: InternationalCareerState, currentDate: string, players: Record<string, Player>, available?: MatchPlayerAvailable, medicalCheck?: MatchMedicalCheck, context?: InternationalSelectionContext): { state: InternationalCareerState; playerUpdates: Record<string, Player> } {
   const season = career.season;
   const playerUpdates: Record<string, Player> = {};
   Object.values(players).forEach((player) => {
@@ -1048,9 +1274,6 @@ function reconcileInternationalWindow(career: InternationalCareerState, currentD
     };
   });
   const activePlayers = { ...players, ...playerUpdates };
-  if (career.lineupRevision !== INTERNATIONAL_SELECTION_REVISION) {
-    Object.values(career.teams).forEach((nationalTeam) => { nationalTeam.seriesSquads = {}; nationalTeam.seriesRested = {}; });
-  }
   // Migrate schedules produced before international years were aligned to IPL
   // season boundaries. Scores and scorecards remain untouched.
   career.fixtures = career.fixtures.map((fixture) => fixture.stage === "bilateral" && fixture.date.startsWith(`${career.season}-`)
@@ -1095,13 +1318,16 @@ function reconcileInternationalWindow(career: InternationalCareerState, currentD
     career.profiles[`full:${player.id}`] = fullProfile(player, id);
   });
   const selectionDate = career.fixtures.filter(f => !f.played && f.date <= currentDate).reduce((date, f) => f.date < date ? f.date : date, currentDate);
+  for (const profile of Object.values(career.profiles)) {
+    if (profile.fullPlayerId && !profile.unavailable) applySelectionContext(profile, selectionDate, context);
+  }
   // Career progression can add eligible players before the next fixture.
   // Keep their call-ups pending until they actually appear in an XI.
   Object.values(career.teams).forEach((nationalTeam) => {
     nationalTeam.pendingDebuts ??= {};
     const definition = team(nationalTeam.countryId);
     const pool = ensureInternationalReserves(career, definition, selectionDate);
-    if (!pool.some((profile) => profile.id === nationalTeam.captainId)) {
+    if (!pool.some((profile) => profile.id === nationalTeam.captainId) || career.season >= nationalTeam.captainReviewSeason) {
       const replacement = chooseCaptain(definition, pool, nationalTeam, selectionDate);
       nationalTeam.captainId = replacement.id;
       nationalTeam.captainAppointedSeason = career.season;
@@ -1134,10 +1360,11 @@ function reconcileInternationalWindow(career: InternationalCareerState, currentD
       const player = activePlayers[career.profiles[id].fullPlayerId!];
       const callUpSeason = player.internationalCallUpSeason ?? career.season;
       nationalTeam.pendingDebuts[id] = Math.min(nationalTeam.pendingDebuts[id] ?? callUpSeason, callUpSeason);
-      if (player.internationalCallUpSeason === undefined) {
-        playerUpdates[player.id] = { ...player, internationalCallUpSeason: callUpSeason };
-      }
     });
+    const registration = nationalTeam.injuryOriginalSquad ?? nationalTeam.squad;
+    if (replaceInjuredSquadMembers(career, definition, nationalTeam, registration, selectionDate, available)) return;
+    nationalTeam.injuryOriginalSquad = undefined;
+    nationalTeam.injuryReplacementIds = [];
     nationalTeam.squad = selectSquad(
       definition,
       pool,
@@ -1147,15 +1374,46 @@ function reconcileInternationalWindow(career: InternationalCareerState, currentD
     );
   });
   Object.values(career.teams).forEach((nationalTeam) => {
+    for (const id of nationalTeam.squad) {
+      const playerId = career.profiles[id]?.fullPlayerId;
+      const player = playerId && activePlayers[playerId];
+      if (player && !player.isCapped && !player.internationalCallUpSeason) {
+        nationalTeam.pendingDebuts[id] ??= career.season;
+        playerUpdates[player.id] = { ...player, internationalCallUpSeason: career.season };
+      }
+    }
     nationalTeam.preferredXI = selectXI(nationalTeam.squad, career.profiles, nationalTeam.captainId, nationalTeam.pendingDebuts, career.season, nationalTeam.internationalStanding, selectionDate);
   });
   career.lineupRevision = INTERNATIONAL_SELECTION_REVISION;
   let more = true;
   while (more) {
     let played = false;
-    career.fixtures = career.fixtures.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)).map((fixture) => {
-      if (fixture.played || fixture.date > currentDate) return fixture;
-      played = true; const result = simulateFixture(fixture, career, { ...players, ...playerUpdates }); Object.assign(playerUpdates, result.playerUpdates); return result.fixture;
+    career.fixtures.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    career.fixtures.forEach((fixture, index) => {
+      if (fixture.played || fixture.date > currentDate) return;
+      played = true;
+      const result = simulateFixture(fixture, career, { ...players, ...playerUpdates }, available);
+      Object.assign(playerUpdates, result.playerUpdates);
+      if (medicalCheck) {
+        const participants = [...(result.fixture.xiA ?? []), ...(result.fixture.xiB ?? [])]
+          .flatMap(id => career.profiles[id]?.fullPlayerId ?? []);
+        const activities = new Map<string, InjuryActivity[]>();
+        for (const innings of result.fixture.scorecard ?? []) {
+          for (const [id] of innings.batting) {
+            const playerId = career.profiles[id]?.fullPlayerId;
+            if (playerId) activities.set(playerId, [...(activities.get(playerId) ?? []), "batting"]);
+          }
+          for (const [id, balls] of innings.bowling) {
+            const playerId = career.profiles[id]?.fullPlayerId;
+            if (playerId && balls > 0) activities.set(playerId, [...(activities.get(playerId) ?? []), "bowling"]);
+          }
+        }
+        medicalCheck(fixture.id, fixture.date, participants, activities);
+      }
+      career.fixtures[index] = result.fixture;
+      const series = career.series.find(s => s.id === fixture.seriesId);
+      if (series && result.fixture.winner === series.hostCountry) series.homeWins++;
+      if (series && result.fixture.winner === series.touringCountry) series.awayWins++;
     });
     const stageAdded = addWorldCupStages(career);
     more = stageAdded || (played && career.fixtures.some((fixture) => !fixture.played && fixture.date <= currentDate));
@@ -1243,7 +1501,7 @@ function evaluateInternationalRetirements(career: InternationalCareerState, date
 /** Replay each international window in order, evaluating retirements at the
  * June boundary before the next year's roster is selected. Never replay results.
  */
-export function reconcileInternationalCareer(state: InternationalCareerState | null, season: number, currentDate: string, players: Record<string, Player>, seed = state?.seed ?? 'international') {
+export function reconcileInternationalCareer(state: InternationalCareerState | null, season: number, currentDate: string, players: Record<string, Player>, seed = state?.seed ?? 'international', available?: MatchPlayerAvailable, refreshAvailability = false, medicalCheck?: MatchMedicalCheck, context?: InternationalSelectionContext) {
   let career = state?.version === 1 ? structuredClone(restoreInternationalCareerNames(state)) : createInternationalCareer(season, players, seed);
   career.seed ??= seed; career.retirements ??= [];
   if (!career.archivedAppearanceCounts) {
@@ -1274,8 +1532,8 @@ export function reconcileInternationalCareer(state: InternationalCareerState | n
   const playersForWindow = (window: number) => Object.fromEntries(Object.values({ ...mergedPlayers, ...playerUpdates }).map(p => [p.id, { ...p, age: p.age + window - season }]));
   const runWindow = (date: string) => {
     const projectedPlayers = playersForWindow(career.season);
-    if (career.reconciledOn === date && !internationalCareerNeedsReconcile(career, career.season, date, projectedPlayers)) return;
-    const result = reconcileInternationalWindow(career, date, projectedPlayers);
+    if (!refreshAvailability && career.reconciledOn === date && !internationalCareerNeedsReconcile(career, career.season, date, projectedPlayers)) return;
+    const result = reconcileInternationalWindow(career, date, projectedPlayers, available, medicalCheck, context);
     career = result.state;
     career.reconciledOn = date;
     for (const p of Object.values(result.playerUpdates)) playerUpdates[p.id] = { ...p, age: players[p.id]?.age ?? p.age };

@@ -1,0 +1,239 @@
+.plan {
+  height:100%; display:grid; grid-template-columns:24fr 54fr 22fr;
+  grid-template-rows:auto minmax(0,1fr);
+  --column-gap:clamp(6px,1vw,14px);
+  --retentions-inset:clamp(8px,2.2vw,34px);
+  --allocation-shift:clamp(0px,calc((100vw - 1200px) * .3),100px);
+  --recruitment-offset:74px;
+  --projected-xi-height:clamp(104px, 16.55vh, 136px);
+  gap:3px var(--column-gap);
+  font-size:clamp(11px,.86vw,14px); line-height:1.25;
+}
+.plan header {
+  grid-column:1/-1; background:#12382f; color:white; border-radius:8px;
+  display:flex; align-items:center; justify-content:space-between; padding:.55vh 1.2vw;
+}
+.plan header b {display:block; font:normal clamp(16px,1.45vw,24px) var(--font-anton,Impact),sans-serif; text-transform:uppercase}
+.plan header div:last-child b {color:#ffce65}
+.plan section {
+  min-width:0; min-height:0; display:flex; flex-direction:column;
+  background:var(--surface); border:1px solid var(--ink); border-radius:8px;
+  padding:clamp(6px,.85vw,14px); container-type:size;
+}
+.plan h3,.tools,.line {display:flex;align-items:center;justify-content:space-between;gap:5px}
+.plan h3 {font:normal clamp(14px,1.15vw,21px) var(--font-anton,Impact),sans-serif;text-transform:uppercase;border-bottom:1px solid;padding-bottom:5px;margin-bottom:6px}
+.plan small,.plan h3 button {font:600 11px monospace}
+.plan button,.tools select,.row input {min-width:0;border-radius:4px;padding:3px 5px;background:transparent;color:inherit}
+.plan button:hover:not(:disabled),.plan button:focus-visible {background:#c28c2533}
+.plan button:disabled {opacity:.55}
+.plan h3 button,.tools button,.row input,.tools select {border:1px solid #8887}
+.plan h3>button {background:#14372f;color:white}
+.tools select,.plan option {background:var(--surface);color:var(--ink)}
+.tools select:first-of-type {flex:1;font-weight:700}
+.roster,.board {flex:1;min-height:0;display:grid}
+.roster {grid-auto-rows:minmax(0,1fr);font-size:clamp(10px,2.35cqh,14px)}
+.plan > section:first-of-type {margin-right:var(--retentions-inset)}
+.retentionHeader {display:flex;align-items:center;justify-content:space-between;gap:4px;border-bottom:1px solid;padding-bottom:5px;margin-bottom:6px}
+.retentionHeader h3 {border:0;padding:0;margin:0}
+.retentionActions {display:flex;align-items:center;gap:4px;white-space:nowrap}
+.retentionActions button:first-child {background:#14372f;color:white;font-weight:600}
+.retentionActions button:first-child:hover {background:#205346}
+.roster {border:1px solid #8885;border-radius:5px}
+.roster label {display:grid;grid-template-columns:auto minmax(0,1fr) max-content;align-items:center;gap:7px;padding:0 7px;border-inline-start:2px solid transparent;cursor:pointer}
+.roster label:nth-child(even) {background:#8881}
+.roster label:hover,.roster label:focus-within {background:#c28c2526}
+.roster label:has(:checked) {background:#13835f24;border-inline-start-color:#167455;font-weight:600}
+.roster label:has(:disabled) {color:var(--text-secondary);cursor:default}
+.roster input {accent-color:#167455;width:13px;height:min(13px,100%);margin:0}
+.roster span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.roster strong {text-align:right;font-variant-numeric:tabular-nums}
+.plan .marketForecast,.recruitment {grid-area:2 / 2;align-self:start}
+.plan .marketForecast {
+  container-type:normal;
+  display:grid;
+  grid-template-columns:clamp(82px, 8vw, 115px) minmax(0,1fr);
+  align-items:center;
+  gap:9px;
+  height:72px;
+  padding:5px clamp(6px,.85vw,14px);
+}
+.marketForecast h3 {margin:0;padding:0;border:0;line-height:1.15}
+.marketLots {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.marketLots > div {min-width:0;line-height:1.15}
+.marketLots button {display:block;max-width:100%;padding:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
+.marketLots small {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:inherit}
+.bidderBadges {display:flex;flex-wrap:wrap;align-items:center;gap:2px;margin-top:3px}
+.recruitment {
+  margin-top:var(--recruitment-offset);
+  column-gap:0;
+  height:min(calc(100% - var(--recruitment-offset) - var(--projected-xi-height) - 2px), 400px);
+}
+.plan .projectedXI {
+  grid-area:2 / 2 / 3 / 4;
+  align-self:end;
+  height:var(--projected-xi-height);
+  padding:6px clamp(6px,.85vw,14px);
+  container-type:normal;
+}
+.projectedXI h3 {margin-bottom:4px;padding-bottom:3px}
+.xiPositions {display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:2px;margin:0;padding:0;list-style:none}
+.xiPositions li {min-width:0}
+.xiStarter {padding:5px 4px;border-radius:3px;background:#8882}
+.xiPositions li[data-status="Retained"],.xiRetained {color:var(--success,#167455)}
+.xiPositions li[data-status="Primary target"],.xiTarget {color:var(--accent)}
+.xiPositions small,.xiPositions strong {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xiPositions small {font-size:9px}
+.xiPositions .xiBackup {display:block;margin:2px 4px 0;color:var(--text-secondary);font-size:clamp(11px,.85vw,13px);font-weight:600;line-height:1.15}
+.xiBackup::before {content:"↳ ";opacity:.7}
+.xiPositions li:focus-within:has(.xiBackup:focus-visible)::after,.xiPositions li:has(.xiBackup:hover)::after {display:none}
+.xiAlternatives {display:flex;align-items:center;gap:8px;margin-top:4px;font-size:10px}
+.xiAlternatives ul {display:flex;gap:8px;min-width:0;margin:0;padding:0;list-style:none}
+.xiAlternatives li {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xiAlternatives > b,.xiAlternatives > span {flex-shrink:0;white-space:nowrap}
+.projectedXI footer {display:flex;justify-content:space-between;gap:4px;margin-top:auto;font-size:10px}
+.projectedXI footer small {font-size:inherit;white-space:nowrap}
+@media (min-width:1201px) {
+  .recruitment,.marketForecast,.projectedXI {
+    margin-left:calc(3px - var(--column-gap) - var(--retentions-inset));
+    margin-right:var(--allocation-shift);
+  }
+  .recruitment {margin-left:calc(4px - var(--column-gap) - var(--retentions-inset))}
+  .plan .projectedXI {margin-right:0}
+  .plan .rightColumn {margin-left:calc(3px - var(--column-gap) - var(--allocation-shift))}
+}
+.recruitment h3 {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) max-content 5rem}
+.generalControls input {
+  min-width:0;
+  width:100%;
+  border:1px solid #8887;
+  border-radius:4px;
+  background:var(--surface);
+  color:var(--ink);
+  padding:2px 5px;
+}
+.targetMode {display:inline-flex;justify-self:center;white-space:nowrap;border:1px solid #8887;border-radius:4px}
+.plan .targetMode button {border:0;padding:3px clamp(2px,.35vw,6px);font:600 clamp(9px,.68vw,11px)/1 monospace}
+.plan .targetMode button[aria-pressed="true"] {background:#14372f;color:white}
+.generalTargets {display:flex;flex:1;min-height:0;flex-direction:column;gap:5px}
+.generalControls,.generalRow {display:grid;align-items:center;gap:6px}
+.generalControls {grid-template-columns:minmax(0,1fr) max-content max-content max-content}
+.generalList {--general-row-height:28px;flex:1;min-height:0}
+.generalRow {height:var(--general-row-height);grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.4fr) max-content;border-bottom:1px solid #8884;padding:2px 0}
+.generalRow > span,.generalName {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.generalName {text-align:left;font-weight:700}
+.generalBadges {display:flex;gap:3px;overflow:hidden;white-space:nowrap}
+.generalBadges b {background:#8882;border-radius:3px;padding:1px 3px;font-size:9px}
+.generalRow:has(.scoutedDetails),.scoutedHeader {
+  grid-template-columns:minmax(0,1fr) minmax(0,.75fr) minmax(0,2fr) 6.5em;
+}
+.scoutedHeader {display:grid;align-items:center;gap:6px;padding:0 0 3px;border-bottom:1px solid #8886;font-size:inherit}
+.scoutedHeader span {font-size:10px;font-weight:700}
+.generalRow:has(.scoutedDetails) > button:last-child,.scoutedHeader > span:last-child {text-align:right}
+.scoutedDetails {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:center;gap:4px;font-size:10px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.scoutedDetails span {min-width:0;overflow:hidden;text-overflow:ellipsis}
+.scoutedShortlist {color:var(--accent);font-size:9px}
+.plan .generalPagination {display:inline-flex;align-items:center;gap:2px;margin:0;font-size:12px;white-space:nowrap}
+.plan .generalPagination button {margin:0;padding:0 2px;font-size:15px;line-height:1}
+@media (min-width:1201px) and (min-height:761px) {
+  .recruitment h3 {margin-top:-10px;margin-bottom:5px;padding-bottom:0}
+}
+.boardPagination {text-align:right;white-space:nowrap}
+.board {grid-template-rows:repeat(3,minmax(0,1fr));gap:7px}
+.board article {display:grid;grid-template-rows:repeat(4,minmax(0,1fr));border:1px solid #8886;border-radius:6px;background:#8881;min-width:0}
+.tools {padding:0 8px;background:#8882}
+.tools strong,.row button:first-child {color:var(--accent);font-weight:bold}
+.row {display:grid;grid-template-columns:15% 1fr 23% 18% 5%;align-items:center;padding:0 6px;border-top:1px solid #8883;gap:4px}
+.row input {width:100%;font-weight:bold}
+.row>button:first-child {text-align:left;opacity:1}
+.choice {position:relative;min-width:0}
+.menu {position:absolute;top:100%;width:max-content;min-width:100%;background:var(--surface);color:var(--ink);z-index:4;padding:6px;border:1px solid;border-radius:6px;box-shadow:0 4px 16px #0003}
+.board article:nth-child(n+2) .menu {top:auto;bottom:100%}
+.menu button {display:block;text-align:left}
+.menu>button {width:100%;padding:4px 6px;border-top:1px solid #8883}
+.menuHeader,.suggestion {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.menuHeader button {text-decoration:underline}
+.menu>button>span:last-child {font-size:.88em;color:var(--text-secondary)}
+.rightColumn {
+  grid-area:2 / 3;
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+  gap:3px;
+  height:min(calc(100% - var(--projected-xi-height) - 2px), calc(var(--recruitment-offset) + 400px));
+}
+.plan .allocation {flex:none;container-type:normal}
+.plan .miniScouting {flex:1;container-type:normal;overflow:hidden}
+.plan .miniScouting h3 {font-size:clamp(13px,.98vw,16px);line-height:1;padding-bottom:0;margin-bottom:4px}
+.plan .miniScouting .generalPagination button {font-size:13px}
+.scoutingLists {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px}
+.plan .scoutingLists button {border:1px solid #8886;padding:1px 3px;font-size:9px;line-height:1.1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (min-width:1400px) {
+  .scoutingLists {grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+.scoutingLists button[aria-pressed="true"] {background:#14372f;color:#fff}
+.scoutingRows {display:grid;grid-template-rows:repeat(3,minmax(0,1fr));flex:1;min-height:0}
+.scoutingRow {display:flex;align-items:center;justify-content:space-between;gap:4px;border-bottom:1px solid #8884}
+.scoutingRow > div {min-width:0}
+.scoutingRow .scoutingName,.scoutingRow small {display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scoutingRow .scoutingName {font-weight:700;padding:0;text-align:left}
+.scoutingRow small {font:inherit;font-size:10px}
+.scoutingRow > button {white-space:nowrap;border:1px solid #8886;font-size:10px}
+.scoutingRow > button[aria-pressed="true"] {color:var(--success,#167455)}
+.allocation h3:first-of-type {padding-bottom:0}
+@media (min-width:1201px) and (min-height:761px) {
+  .allocation h3:first-of-type {margin-top:-10px}
+}
+.allocationRows {margin-bottom:8px}
+.allocation .line {min-height:0;padding:2px 0}
+.plan [data-game-tooltip],.removePosition {position:relative}
+.plan [data-game-tooltip]:is(:hover,:focus-visible,:focus-within)::after {
+  content:attr(data-game-tooltip);
+  position:absolute;
+  z-index:20;
+  inset:auto auto calc(100% + 4px) 0;
+  width:max-content;
+  max-width:230px;
+  padding:4px 7px;
+  border:1px solid var(--ink);
+  border-radius:4px;
+  background:var(--surface);
+  color:var(--ink);
+  font:600 11px/1.3 var(--font-space-mono, monospace);
+  white-space:normal;
+  box-shadow:0 3px 10px #0003;
+  pointer-events:none;
+}
+.tools [data-game-tooltip]::after,.row > button:last-child::after {left:auto;right:0}
+.confirmation {
+  position:absolute;
+  z-index:50;
+  right:0;
+  top:calc(100% + 8px);
+  width:16rem;
+  display:grid;
+  gap:12px;
+  padding:16px;
+  border:2px solid var(--ink);
+  border-radius:4px;
+  background:var(--surface);
+  color:var(--ink);
+  box-shadow:0 8px 20px #0004;
+  font:700 10px/1.5 var(--font-space-mono, monospace);
+}
+.plan .confirmation button {
+  flex:1;
+  height:26px;
+  border:1.5px solid var(--ink);
+  text-transform:uppercase;
+  font-size:9px;
+}
+.plan .confirmation button:first-child {background:var(--danger,#b42318);color:white}
+.line {min-height:4.3cqh}
+@media(max-height:760px),(max-width:1200px){
+  .plan {--column-gap:6px;font-size:11px}
+  .plan section {padding:6px}
+  .plan button,.tools select,.row input {padding:1px 2px}
+  .plan header {padding:3px 10px}
+  .plan h3 {font-size:14px;margin-bottom:3px}
+  .plan small,.plan h3 button {font-size:10px}
+}

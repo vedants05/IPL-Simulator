@@ -1,7 +1,7 @@
 import { isT20IRetiredOn, isT20IEligible } from "./internationalRetirements";
 import type { Player } from "@/lib/types";
 import type { InternationalCareerState, InternationalPlayerProfile } from "@/lib/logic/international";
-import { INTERNATIONAL_TEAMS } from "@/lib/logic/international";
+import { INTERNATIONAL_TEAMS, bowlingFamily, internationalMerit, isInternationalBattingOption, isInternationalOpener } from "@/lib/logic/international";
 
 export interface SelectionPerformance {
   matches: number;
@@ -15,7 +15,7 @@ export type InternationalCareerStatus =
   | "Call-Up Expected" | "Selection Contender" | "On the Selection Radar"
   | "Distant from Selection" | "T20I Retired" | "Selection Untracked";
 
-const clamp = (value: number) => Math.max(0, Math.min(100, value));
+
 
 export function getLastInternationalSelection(player: Player, career: InternationalCareerState | null | undefined, date: string) {
   if (isT20IRetiredOn(player, date)) return { label: "Retired", date: player.t20iRetirement?.effectiveOn };
@@ -34,12 +34,15 @@ export function getLastInternationalSelection(player: Player, career: Internatio
   const squad = key ? nationalTeam.seriesSquads?.[key] ?? nationalTeam.squad : nationalTeam.squad;
   const latestXI = latest && (latest.teamA === nation.id ? latest.xiA : latest.xiB);
   if (latestXI?.includes(id) || !latest && nationalTeam.preferredXI.includes(id)) return { label: "Playing", date: latest?.date };
+  const decision = nationalTeam.latestSelection;
+  if (decision && decision.key === key && decision.unavailable.includes(id)) return { label: "Unavailable", date: latest?.date };
   if (squad.includes(id)) return { label: "Selected", date: latest?.date };
   if (key && nationalTeam.seriesRested?.[key]?.includes(id)) return { label: "Rested", date: latest?.date };
+  if (decision && decision.key === key) return { label: decision.reserves.includes(id) ? "Nearly selected" : "Not selected", date: latest?.date };
   const profile = career.profiles[id];
   if (!profile || !isT20IEligible(profile, date)) return { label: "Not selected", date: latest?.date };
-  const peers = Object.values(career.profiles).filter((candidate) => candidate.countryId === nation.id && roleOf(candidate) === roleOf(profile) && isT20IEligible(candidate, date))
-    .sort((a, b) => merit(b, undefined, undefined) - merit(a, undefined, undefined) || a.id.localeCompare(b.id));
+  const peers = Object.values(career.profiles).filter((candidate) => candidate.countryId === nation.id && qualifies(candidate, roleOf(profile)) && isT20IEligible(candidate, date))
+    .sort((a, b) => internationalMerit(b, routeSkill(roleOf(profile)), nationalTeam.internationalStanding[b.id]) - internationalMerit(a, routeSkill(roleOf(profile)), nationalTeam.internationalStanding[a.id]) || a.id.localeCompare(b.id));
   const priorAppearances = fixtures.filter((fixture) => fixture.played && (!latest || fixture.date < latest.date)).slice(0, 5)
     .filter((fixture) => (fixture.teamA === nation.id ? fixture.xiA : fixture.xiB)?.includes(id)).length;
   const roleRank = peers.findIndex((candidate) => candidate.id === id);
@@ -48,35 +51,31 @@ export function getLastInternationalSelection(player: Player, career: Internatio
   return { label: outside.findIndex((candidate) => candidate.id === id) < 2 && outside.some((candidate) => candidate.id === id) ? "Nearly selected" : "Not selected", date: latest?.date };
 }
 
-function roleOf(profile: InternationalPlayerProfile): string {
-  if (profile.role === "WK-Batsman" || profile.isWicketkeeper) return "keeper";
-  if (profile.role === "Pace Bowler") return "pace";
-  if (profile.role === "Spin Bowler") return "spin";
-  if (profile.role === "All-Rounder") return "all-rounder";
-  return profile.isOpener || profile.battingPositions?.some((position) => position <= 2) ? "opener" : "batter";
+function roleOf(p: InternationalPlayerProfile) {
+  if (p.bowling > p.batting && internationalMerit(p, "bowl") >= 50) return bowlingFamily(p) ?? "bowl";
+  if (isInternationalOpener(p)) return "open";
+  return p.isWicketkeeper ? "keep" : "bat";
 }
 
-function merit(profile: InternationalPlayerProfile, player: Player | undefined, performance: SelectionPerformance | undefined): number {
-  const role = roleOf(profile);
-  const bowling = role === "pace" || role === "spin";
-  const allRounder = role === "all-rounder";
-  const ability = allRounder ? profile.batting * 0.5 + profile.bowling * 0.5
-    : bowling ? profile.bowling : profile.batting;
-  const matches = performance?.matches ?? player?.careerState?.lastSeasonMatches ?? 0;
-  const runs = performance?.runs ?? player?.careerState?.lastSeasonRuns ?? 0;
-  const wickets = performance?.wickets ?? player?.careerState?.lastSeasonWickets ?? 0;
-  const battingImpact = clamp(matches ? runs / matches / 0.5 : 50);
-  const bowlingImpact = clamp(matches ? wickets / matches / 0.025 : 50);
-  const seasonImpact = allRounder ? (battingImpact + bowlingImpact) / 2 : bowling ? bowlingImpact : battingImpact;
-  const recent = performance?.recent.slice(0, 5) ?? [];
-  const recentBatting = recent.length ? clamp(recent.reduce((sum, row) => sum + row.runs, 0) / recent.length / 0.5) : 50;
-  const recentBowling = recent.length ? clamp(recent.reduce((sum, row) => sum + row.wickets, 0) / recent.length / 0.025) : 50;
-  const recentImpact = allRounder ? (recentBatting + recentBowling) / 2 : bowling ? recentBowling : recentBatting;
-  // A short season is blended with a neutral result so one match does not dominate.
-  const seasonWeight = Math.min(1, matches / 5);
-  const recentWeight = Math.min(1, recent.length / 5);
-  return ability * 0.5 + (50 + (seasonImpact - 50) * seasonWeight) * 0.35
-    + (50 + (recentImpact - 50) * recentWeight) * 0.15;
+type Route = ReturnType<typeof roleOf>;
+const routes: Record<Route, string> = {
+  open: "Opening batters", bat: "Batters", keep: "Wicketkeepers",
+  pace: "Pace bowlers", spin: "Spin bowlers", bowl: "Bowlers",
+};
+
+function qualifies(p: InternationalPlayerProfile, route: Route) {
+  switch (route) {
+    case "open": return isInternationalOpener(p) && isInternationalBattingOption(p);
+    case "bat": return isInternationalBattingOption(p);
+    case "keep": return Boolean(p.isWicketkeeper);
+    case "bowl": return internationalMerit(p, "bowl") >= 50;
+    default: return bowlingFamily(p) === route && internationalMerit(p, "bowl") >= 50;
+  }
+}
+
+function routeSkill(route: Route) {
+  if (route === "open") return "open";
+  return route === "keep" || route === "bat" ? "bat" : "bowl";
 }
 
 export function internationalSelectionCompetition(player: Player, career: InternationalCareerState | null | undefined, players: Record<string, Player>, performance: Record<string, SelectionPerformance>, date: string) {
@@ -85,9 +84,17 @@ export function internationalSelectionCompetition(player: Player, career: Intern
   const team = profile && career?.teams[profile.countryId];
   if (!career || !profile || !team) return { message: "Squad selection is not tracked for this player." } as const;
   if (!isT20IEligible(profile, date)) return { message: "Currently unavailable for international selection." } as const;
-  const score = (candidate: InternationalPlayerProfile) => merit(candidate, candidate.fullPlayerId ? players[candidate.fullPlayerId] : undefined, candidate.fullPlayerId ? performance[candidate.fullPlayerId] : undefined);
-  const peers = Object.values(career.profiles).filter((candidate) => candidate.countryId === profile.countryId && roleOf(candidate) === roleOf(profile) && isT20IEligible(candidate, date))
-    .sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  const pool = Object.values(career.profiles).filter(p => p.countryId === profile.countryId && isT20IEligible(p, date));
+  const rank = (route: Route) => {
+    const score = (p: InternationalPlayerProfile) => internationalMerit(p, routeSkill(route), team.internationalStanding[p.id]);
+    return pool.filter(p => qualifies(p, route)).sort((a,b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  };
+  const primary = roleOf(profile);
+  const peers = rank(primary);
+  const rankings = (Object.keys(routes) as Route[]).filter(route => qualifies(profile, route)
+    && !(route === "bowl" && bowlingFamily(profile))).map(route => ({
+      label: routes[route], rank: rank(route).findIndex(p => p.id === profile.id) + 1,
+    }));
   const selected = team.squad.includes(profile.id);
   const squad = peers.filter((candidate) => team.squad.includes(candidate.id));
   const challengers = peers.filter((candidate) => !team.squad.includes(candidate.id));
@@ -96,14 +103,13 @@ export function internationalSelectionCompetition(player: Player, career: Intern
   const row = (candidate: InternationalPlayerProfile) => ({
     id: candidate.id, playerId: candidate.fullPlayerId, name: candidate.name,
     age: candidate.age,
-    rating: candidate.role === "Pace Bowler" || candidate.role === "Spin Bowler" ? candidate.bowling
-      : candidate.role === "All-Rounder" ? Math.round((candidate.batting + candidate.bowling) / 2) : candidate.batting,
+    rating: routeSkill(primary) === "bowl" ? candidate.bowling : candidate.batting,
     detail: team.captainId === candidate.id ? "Captain" : team.preferredXI.includes(candidate.id) ? "First XI" : team.squad.includes(candidate.id) ? "Squad" : "Challenger",
   });
   return {
     selected, ahead: ahead.map(row), vulnerable: vulnerable && row(vulnerable),
     squad: squad.map(row), challengers: challengers.slice(0, 3).map(row),
-    role: ({ keeper: "Wicketkeepers", pace: "Pace bowlers", spin: "Spin bowlers", "all-rounder": "All-rounders", opener: "Opening batters", batter: "Middle-order batters" } as Record<string, string>)[roleOf(profile)],
+    role: routes[primary], rankings,
   };
 }
 
@@ -125,15 +131,12 @@ export function getInternationalCareerStatus(
   const profile = career.profiles[id];
   if (!profile) return "Distant from Selection";
   const role = roleOf(profile);
-  const score = merit(profile, player, performance[player.id]);
-  const peers = Object.values(career.profiles).filter((candidate) =>
-    candidate.countryId === nation.id && isT20IEligible(candidate, career.reconciledOn ?? `${career.season - 1}-06-01`) && roleOf(candidate) === role);
-  const outside = peers.filter((candidate) => !team.squad.includes(candidate.id))
-    .sort((a, b) => merit(b, b.fullPlayerId ? players[b.fullPlayerId] : undefined, b.fullPlayerId ? performance[b.fullPlayerId] : undefined)
-      - merit(a, a.fullPlayerId ? players[a.fullPlayerId] : undefined, a.fullPlayerId ? performance[a.fullPlayerId] : undefined));
-  const squadScores = peers.filter((candidate) => team.squad.includes(candidate.id))
-    .map((candidate) => merit(candidate, candidate.fullPlayerId ? players[candidate.fullPlayerId] : undefined,
-      candidate.fullPlayerId ? performance[candidate.fullPlayerId] : undefined));
+  const merit = (p: InternationalPlayerProfile) => internationalMerit(p, routeSkill(role), team.internationalStanding[p.id]);
+  const score = merit(profile);
+  const peers = Object.values(career.profiles).filter(candidate =>
+    candidate.countryId === nation.id && isT20IEligible(candidate, career.reconciledOn ?? String(career.season - 1) + "-06-01") && qualifies(candidate, role));
+  const outside = peers.filter(candidate => !team.squad.includes(candidate.id)).sort((a,b) => merit(b) - merit(a));
+  const squadScores = peers.filter(candidate => team.squad.includes(candidate.id)).map(merit);
   const cutoff = squadScores.length ? Math.min(...squadScores) : nation.strength;
   const matches = performance[player.id]?.matches ?? player.careerState?.lastSeasonMatches ?? 0;
   const runs = performance[player.id]?.runs ?? player.careerState?.lastSeasonRuns ?? 0;
@@ -143,8 +146,7 @@ export function getInternationalCareerStatus(
     || (Math.max(player.currentBatting, player.currentBowling) >= Math.max(78, nation.strength - 13)
       && matches >= 5 && (runs >= 250 || wickets >= 12));
   const outsideRank = outside.findIndex((candidate) => candidate.id === id);
-  if (team.pendingDebuts[id] !== undefined || player.internationalCallUpSeason !== undefined && !player.internationalDebutDate
-    || callUpQualified && outsideRank >= 0 && outsideRank < 2) return "Call-Up Expected";
+  if (callUpQualified && outsideRank >= 0 && outsideRank < 2 && score >= cutoff - 3) return "Call-Up Expected";
   if (score >= cutoff - 8) return "Selection Contender";
   if (score >= cutoff - 18) return "On the Selection Radar";
   return "Distant from Selection";

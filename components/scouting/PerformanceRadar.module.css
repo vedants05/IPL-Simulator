@@ -1,0 +1,182 @@
+.dashboard {
+  display: grid;
+  flex: 1 1 0;
+  grid-template-columns: minmax(0, .95fr) minmax(0, .95fr) minmax(0, 1.4fr);
+  grid-template-rows: minmax(0, 1.95fr) minmax(0, 1.06fr) minmax(0, .65fr);
+  grid-template-areas: "lead lead ledger" "domestic international domesticResults" "fixtures fixtures fixtures";
+  gap: 12px;
+  min-height: 0;
+  padding: 16px;
+  overflow: clip;
+  container-type: size;
+}
+
+.panel {
+  min-width: 0;
+  min-height: 0;
+  padding: clamp(7px, 1cqh + 4px, 14px);
+  overflow: clip;
+  font-size: clamp(10px, 1cqh + 6px, 13px);
+  line-height: 1.3;
+}
+
+.lead { grid-area: lead; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.ledger { grid-area: ledger; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.domestic { grid-area: domestic; }
+.international { grid-area: international; }
+.fixtures { grid-area: fixtures; }
+.domesticResults { grid-area: domesticResults; }
+
+.header, .byline, .itemHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.header {
+  min-height: 26px;
+  margin-bottom: 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 48%, transparent);
+  line-height: 1.1;
+}
+
+.header h2 { font-size: clamp(12px, 2.2cqh, 17px); }
+
+.arrows {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  font: 600 10px/1.1 var(--font-space-mono), monospace;
+}
+.arrows button, .action { border: 1px solid currentColor; border-radius: 4px; }
+.arrows button { width: 23px; height: 21px; font-size: 13px; }
+.arrows button:disabled { opacity: .35; }
+.action { flex: none; padding: 3px 6px; font-size: 10px; line-height: 1.25; }
+.arrows button:not(:disabled):hover, .action:hover { opacity: .7; }
+.playerName { font-weight: 750; text-align: left; }
+.playerName:hover { text-decoration: underline; }
+
+.article, .empty { display: grid; align-content: start; gap: clamp(4px, 1.3cqh, 10px); }
+.article:has(.scorecards) { grid-template-rows: auto auto auto minmax(min-content, 1fr); }
+.scorecards { align-self: end; }
+.empty { justify-items: start; padding: 5px; }
+
+.kicker, .season, .pickLabel {
+  font: 700 clamp(9px, 1cqh + 4px, 11px)/1.25 var(--font-space-mono), monospace;
+  text-transform: uppercase;
+}
+.season, .note { opacity: .78; }
+
+.masthead {
+  padding: clamp(6px, 1.6cqh, 15px);
+  border-radius: 4px;
+  background: #15352c;
+  color: #f7efd8;
+}
+.masthead .kicker { color: #e9c478; }
+.masthead h3 {
+  margin-top: 4px;
+  font-family: var(--font-anton), sans-serif;
+  font-size: clamp(16px, 4.4cqh, 34px);
+  line-height: 1.12;
+}
+.storyDetails { display: grid; gap: clamp(3px, 1cqh, 9px); }
+.statLine { display: flex; flex-wrap: wrap; gap: 5px; }
+.statLine > div {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 6%);
+}
+.statLine dt { font: 600 9px/1.1 var(--font-space-mono), monospace; text-transform: uppercase; opacity: .78; }
+.statLine dd { font-weight: 750; }
+.summary { max-width: 78ch; text-wrap: pretty; }
+
+.scorecards {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+.scorecards > div {
+  display: grid;
+  gap: 2px;
+  padding: 5px 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 5%);
+}
+.scorecards span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scorecards strong { font: clamp(12px, 2.5cqh, 19px)/1.2 var(--font-anton), sans-serif; }
+.scorecards small { font-size: 9px; opacity: .82; }
+.scorecards i { height: 3px; border-radius: 2px; background: var(--accent); }
+
+.ledgerRows, .deskRows { display: grid; gap: 6px; }
+.ledgerRows { align-content: stretch; }
+.ledgerRows li {
+  display: grid;
+  gap: clamp(2px, .9cqh, 6px);
+  padding: clamp(5px, 1.1cqh, 10px);
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: rgb(0 0 0 / 3%);
+}
+.ledgerRows .playerName { font-size: clamp(12px, 2.3cqh, 18px); }
+.status { font-size: 10px; font-weight: 650; text-align: right; }
+.figures { font-weight: 650; white-space: nowrap; }
+
+.deskRows { grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 0; }
+.deskRows li { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 4px 0; min-width: 0; }
+.deskRows li > div { min-width: 0; }
+.deskRows li .note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deskRows li + li { border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
+
+.fixtureStrip, .resultsStrip { display: grid; gap: 7px; }
+.fixtureStrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.fixtureStrip > div, .resultsStrip > div { display: grid; gap: 3px; min-width: 0; padding: 5px 7px; border-radius: 4px; background: rgb(0 0 0 / 4%); }
+.resultsStrip { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.resultsStrip > .smatCard {
+  gap: 1px;
+  align-content: start;
+  padding: clamp(3px, .7cqh, 6px) 6px;
+  font-size: clamp(9px, 1.1cqh + 4px, 12px);
+  line-height: 1.12;
+}
+.smatCategory, .smatName, .smatMeta, .smatMetric { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.smatName > button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.smatCategory { font: 700 9px/1.12 var(--font-space-mono), monospace; text-transform: uppercase; }
+.smatMeta { opacity: .78; }
+.smatMetric { color: var(--text-primary); font-weight: 650; }
+
+@media (max-width: 760px) {
+  .dashboard {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 2fr) minmax(0, 1.42fr) minmax(0, 1fr) minmax(0, .92fr);
+    grid-template-areas: "lead lead" "ledger ledger" "domestic international" "fixtures domesticResults";
+    gap: 6px;
+    padding: 6px;
+  }
+  .panel { padding: 6px; }
+  .header { margin-bottom: 4px; min-height: 23px; }
+  .masthead h3 { font-size: clamp(16px, 3.1cqh, 23px); }
+  .deskRows li { gap: 3px; padding: 2px 0; }
+  .deskRows .figures { white-space: normal; text-align: right; }
+  .fixtureStrip { gap: 3px; }
+  .fixtureStrip > div, .resultsStrip > div { padding-inline: 3px; }
+}
+
+@container (max-height: 520px) {
+  .header { margin-bottom: 4px; min-height: 23px; }
+  .article { gap: 4px; }
+  .scorecards small, .fixtureStrip .note, .statLine { display: none; }
+  .resultsStrip > .smatCard { padding-block: 2px; }
+  .smatCategory { display: none; }
+  .scorecards > div { padding-block: 2px; }
+  .ledgerRows li { padding-block: 4px; }
+}

@@ -1,5 +1,5 @@
 "use client";
-import { IPL_AVAILABILITY, isIplAuctionWithdrawn, iplAvailabilityWindow, type AvailabilityPeriod } from "@/lib/logic/matchAvailability";
+import { IPL_AVAILABILITY, isIplAuctionWithdrawn, iplAvailabilityWindow, isOffseasonInjuryCheckDate, type AvailabilityPeriod } from "@/lib/logic/matchAvailability";
 import { generateSeasonAvailability, reviewSeasonAvailability } from "@/lib/logic/seasonAvailabilityReview";
 import { internationalProgrammePreview, type InternationalCareerState } from "@/lib/logic/international";
 import { type PitchPreparationPlan, type PitchPreparations } from "@/lib/logic/pitchPreparation";
@@ -545,6 +545,7 @@ interface GameActions {
     season: number;
     seed: string;
     generationEnabled: boolean;
+    offseason?: boolean;
     preseason?: boolean;
     preseasonStartDate?: string;
     firstFixtureDate?: string;
@@ -2598,6 +2599,14 @@ export const useGameStore = create<Store>()(
         const updatedTeams = { ...teams };
 
         let activeSets = auction.sets;
+        if (activeSets?.length && !auction.currentPlayer && auction.currentSetIndex === 0
+          && !auction.soldPlayerIds.length && !auction.unsoldPlayerIds.length
+          && activeSets.every(set => set.currentIndex === 0 && !set.id.startsWith("accelerated"))) {
+          activeSets = buildAuctionSets(auction.allPlayerIds.flatMap(id => {
+            const player = players[id];
+            return player && !isIplAuctionWithdrawn(id, auction.season, get().availabilityPeriods) ? [player] : [];
+          }));
+        }
         if (!activeSets || activeSets.length === 0) {
           const resolvedPlayerIds = [...auction.soldPlayerIds, ...auction.unsoldPlayerIds];
           const availablePlayerIds = getAvailableAuctionPlayerIds(players, teams, auction.season, get().availabilityPeriods, resolvedPlayerIds);
@@ -2641,6 +2650,7 @@ export const useGameStore = create<Store>()(
           auction: state.auction
             ? {
                 ...state.auction,
+                sets: activeSets,
                 currentSetIndex: next.setIndex,
                 currentPlayer: player,
                 currentBid: player.basePrice,
@@ -5196,12 +5206,25 @@ export const useGameStore = create<Store>()(
           }).state;
           await stage(`Retention 8/11 · Reconciling injuries and repricing ${Object.keys(preparedPool.players).length} players...`);
           const retiredIds = new Set(careerRetirements.map((record) => record.playerId));
-          const reconciledInjuries = reconcileInjuryRecoveries({
-            activeInjuries: withoutRetiredInjuries(state.activeInjuries, retiredIds),
-            injuryHistory: withoutRetiredInjuryHistory(state.injuryHistory, retiredIds),
-            processedInjuryMatchIds: state.processedInjuryMatchIds,
-            processedInjuryDateKeys: state.processedInjuryDateKeys,
-          }, dates.retentionDate).state;
+          const liveMedical = get();
+          let offseasonMedical: InjurySystemState = {
+            activeInjuries: withoutRetiredInjuries(liveMedical.activeInjuries, retiredIds),
+            injuryHistory: withoutRetiredInjuryHistory(liveMedical.injuryHistory, retiredIds),
+            processedInjuryMatchIds: liveMedical.processedInjuryMatchIds,
+            processedInjuryDateKeys: liveMedical.processedInjuryDateKeys,
+          };
+          const squadPlayers = Object.values(liveMedical.players).flatMap(player =>
+            player.currentTeamId && !retiredIds.has(player.id) ? [{ player, teamId: player.currentTeamId }] : []);
+          let injuryCheckDate = addInjuryDays(liveMedical.currentDate, 1);
+          while (injuryCheckDate <= dates.retentionDate && !isOffseasonInjuryCheckDate(injuryCheckDate)) {
+            injuryCheckDate = addInjuryDays(injuryCheckDate, 1);
+          }
+          for (; injuryCheckDate <= dates.retentionDate; injuryCheckDate = addInjuryDays(injuryCheckDate, 7)) {
+            offseasonMedical = resolveBackgroundInjuries(offseasonMedical, {
+              date: injuryCheckDate, season: completedSeason, seed: state.fixtureSeed, generationEnabled: true, offseason: true, squadPlayers,
+            }).state;
+          }
+          const reconciledInjuries = reconcileInjuryRecoveries(offseasonMedical, dates.retentionDate).state;
           const miniSquadIds = new Set(Object.values(preparedPool.teams).flatMap((team) => team.squad));
           let resetPlayers = withAdaptiveBasePrices(Object.fromEntries(Object.entries(preparedPool.players).map(([id, player]) => [
             id,
@@ -5369,7 +5392,8 @@ export const useGameStore = create<Store>()(
             careerT20ProcessedMatchKeys: [],
             careerIplTrackingSeason: nextSeason,
             activeInjuries: reconciledInjuries.activeInjuries,
-            injuryHistory: [],
+            injuryHistory: reconciledInjuries.injuryHistory.filter(injury =>
+              injury.sourceMatchId?.startsWith("International:") || injury.sourceMatchId?.startsWith("SMAT:")),
             processedInjuryMatchIds: [],
             processedInjuryDateKeys: [],
             tradeNegotiations: [],

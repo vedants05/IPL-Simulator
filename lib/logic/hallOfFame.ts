@@ -98,15 +98,15 @@ export function evaluateHallOfFameSource(
     + (stats.matches >= 200 ? 2 : 0));
   const awardLegacy = Math.min(18, orangeCaps * 6 + purpleCaps * 6 + seasonMvps * 5);
   const score = Math.round(Math.min(100, longevity + production + peak + sustainedExcellence + reputationLegacy + careerMilestones + awardLegacy) * 10) / 10;
-  const minimumCareer = stats.matches >= 50 && (
-    stats.runs >= 5000
-    || stats.wickets >= 150
-    || (stats.runs >= 2000 && stats.wickets >= 90)
+  const minimumCareer = stats.matches >= 100 && (
+    stats.runs >= 6000
+    || stats.wickets >= 200
+    || (stats.runs >= 3000 && stats.wickets >= 120)
   );
   const foundingMember = foundingMemberNames.has(normalizeName(source.name));
   const qualificationReasons: string[] = [];
   if (foundingMember) qualificationReasons.push("Existing Hall of Fame member");
-  const threshold = isRetired ? 55 : 65;
+  const threshold = isRetired ? 70 : 80;
   if (minimumCareer && score >= threshold) qualificationReasons.push(`${score.toFixed(1)} Hall of Fame score`);
 
   return {

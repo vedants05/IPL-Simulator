@@ -15,6 +15,16 @@ type BattingPositionPlayer = Pick<Player,
 
 export const MIN_NON_BATTER_POSITION_RATING = 65;
 
+export function getBattingRoleFit(
+  player: Pick<Player, "isCoreBatter" | "isFinisher" | "hasBattedAt5">,
+  position: number,
+): number {
+  if (position === 3 || position === 4) return player.isCoreBatter && !player.isFinisher ? 2 : 0;
+  if (position === 5) return player.isFinisher ? Number(!!player.hasBattedAt5) : Number(!!player.isCoreBatter);
+  if (position === 6 || position === 7) return player.isFinisher ? 2 : 0;
+  return 0;
+}
+
 export function correctWillJacksOpeningRole<T extends Player>(player: T): T {
   if (player.id !== "will-jacks" || (!player.isOpener && !player.onlyOpensOrBenched)) return player;
   return { ...player, isOpener: false, onlyOpensOrBenched: false };

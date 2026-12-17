@@ -14,7 +14,7 @@ const nationalBoards: Record<string, string> = {
   PAK: "the Pakistan Cricket Board", ZIM: "Zimbabwe Cricket", IRE: "Cricket Ireland",
 };
 
-function seasonWindow(season: number) {
+export function seasonWindow(season: number) {
   const opener = getLeagueSeasonStartDate(season);
   const lastLeagueDay = getLeagueFixtureSlot(opener, LEAGUE_FIXTURE_COUNT - 1).date;
   const final = generateKnockoutFixtures(lastLeagueDay, season).find(fixture => fixture.stage === "final")!.date;

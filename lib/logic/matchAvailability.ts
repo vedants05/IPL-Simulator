@@ -1,5 +1,51 @@
 import { formatDisplayDate } from "./displayDate";
-import { isPlayerMajorInjured, type PlayerInjury } from "./injuries";
+import { isPlayerMajorInjured, processMatchInjuries, reconcileInjuryRecoveries, type InjurySystemState, type MatchInjuryParticipant, type PlayerInjury } from "./injuries";
+import type { Player } from "@/lib/types";
+import type { InjuryActivity } from "@/lib/data/injuryReasons";
+
+export type MatchPlayerAvailable = (playerId: string, date: string) => boolean;
+export type MatchMedicalCheck = (id: string, date: string, playerIds: string[], evidence?: ReadonlyMap<string, InjuryActivity[]>) => void;
+
+export function createNonIplMedicalBatch(initial: InjurySystemState, players: Readonly<Record<string, Player>>,
+  competition: "International" | "SMAT", season: number, seed: string) {
+  let state = initial;
+  let available = createMedicalMatchAvailability(state.activeInjuries, state.injuryHistory, competition === "International");
+  const checkMatch: MatchMedicalCheck = (id, date, playerIds, evidence) => {
+    const participants: MatchInjuryParticipant[] = Array.from(new Set(playerIds)).flatMap(playerId => {
+      const player = players[playerId];
+      return player ? [{ player, teamId: player.currentTeamId || competition, activities: evidence?.get(playerId) }] : [];
+    });
+    if (!participants.length) return;
+    const processed = processMatchInjuries(state, {
+      matchId: `${competition}:${id}`, date, season, seed, participants, teamIds: [competition, competition], competition,
+    });
+    state = processed.state;
+    if (processed.result.created.length || processed.result.worsened.length) {
+      available = createMedicalMatchAvailability(state.activeInjuries, state.injuryHistory, competition === "International");
+    }
+  };
+  return {
+    checkMatch,
+    available: (id: string, date: string) => available(id, date),
+    finish: (date: string) => state === initial ? initial : reconcileInjuryRecoveries(state, date).state,
+  };
+}
+
+export function isOffseasonInjuryCheckDate(date: string): boolean {
+  return new Date(`${date}T00:00:00Z`).getUTCDay() === 1;
+}
+
+export function createMedicalMatchAvailability(active: Readonly<Record<string, PlayerInjury>>, history: readonly PlayerInjury[], includeMinor = false): MatchPlayerAvailable {
+  const byPlayer = new Map<string, PlayerInjury[]>();
+  for (const injury of [...history, ...Object.values(active)]) {
+    if (!includeMinor && injury.category !== "major") continue;
+    const entries = byPlayer.get(injury.playerId) ?? [];
+    entries.push(injury);
+    byPlayer.set(injury.playerId, entries);
+  }
+  return (id, date) => !byPlayer.get(id)?.some(injury =>
+    injury.startedOn <= date && date < (injury.endedOn ?? injury.actualReturnDate));
+}
 
 export interface AvailabilityPeriod {
   id: string;
@@ -7,6 +53,7 @@ export interface AvailabilityPeriod {
   season: number;
   reason:
     | "Season withdrawal"
+    | "Banned until 2028 auction"
     | "Preparing for international commitments"
     | "International duty"
     | "National board release withheld"
@@ -26,6 +73,14 @@ export interface AvailabilityPeriod {
 
 // Date-free windows cover the full IPL season, including the playoffs.
 export const IPL_AVAILABILITY: readonly AvailabilityPeriod[] = [
+  {
+    id: "brook-2027",
+    playerId: "harry-brook",
+    season: 2027,
+    reason: "Banned until 2028 auction",
+    status: "confirmed",
+    detail: "Delhi Capitals bought Brook at the 2025 auction. He withdrew before the season to prepare for England commitments, triggering the IPL’s two-season ban for withdrawing after being bought.",
+  },
   { id: "head-2027", playerId: "travis-head", season: 2027, reason: "Preparing for international commitments", status: "confirmed", detail: "Cricket Australia requested an Ashes preparation block." },
   { id: "starc-2027", playerId: "mitchell-starc", season: 2027, reason: "Preparing for international commitments", status: "confirmed", detail: "Cricket Australia requested an Ashes preparation block." },
 ];

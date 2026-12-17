@@ -1,4 +1,4 @@
-// IPL 2027 retained and released player sheets, published 18 November 2026. All amounts are in lakh.
+// IPL 2027 retained and released player sheets, published 18 November 2026, with the December 9 trade applied. All amounts are in lakh.
 export const OPENING_MINI_SEASON = 2027;
 export const OPENING_MINI_CAP = 13_000;
 
@@ -18,7 +18,7 @@ export const OPENING_RETENTIONS: Readonly<Record<string, ClubRetention>> = {
     released: [["abishek-porel", 400], ["ajay-mandal", 30], ["dushmantha-chameera", 75], ["karun-nair", 50], ["mitchell-starc", 1175], ["nitish-rana", 420], ["pathum-nissanka", 400], ["rehan-ahmed", 75], ["sahil-parakh", 30]],
   },
   GT: { deduction: 0,
-    kept: [["anuj-rawat", 30], ["ashok-sharma", 90], ["glenn-phillips", 200], ["gurnoor-singh-brar", 130], ["harshal-patel", 400], ["jason-holder", 700], ["jayant-yadav", 75], ["jos-buttler", 1575], ["kagiso-rabada", 1075], ["kumar-kushagra", 65], ["manav-suthar", 30], ["mohammed-siraj", 1225], ["mohd-arshad-khan", 130], ["nishant-sindhu", 30], ["prasidh-krishna", 950], ["r-sai-kishore", 200], ["rahul-tewatia", 400], ["rashid-khan", 1800], ["sai-sudharsan", 850], ["shubman-gill", 1650], ["tom-banton", 200], ["washington-sundar", 320]],
+    kept: [["anuj-rawat", 30], ["ashok-sharma", 90], ["glenn-phillips", 200], ["suryansh-shedge", 100], ["harshal-patel", 400], ["jason-holder", 700], ["jayant-yadav", 75], ["jos-buttler", 1575], ["kagiso-rabada", 1075], ["kumar-kushagra", 65], ["manav-suthar", 30], ["mohammed-siraj", 1225], ["mohd-arshad-khan", 130], ["nishant-sindhu", 30], ["prasidh-krishna", 950], ["r-sai-kishore", 200], ["rahul-tewatia", 400], ["rashid-khan", 1800], ["sai-sudharsan", 850], ["shubman-gill", 1650], ["tom-banton", 200], ["washington-sundar", 320]],
     released: [["connor-esterhuizen", 75], ["luke-wood", 75], ["ishant-sharma", 75], ["kulwant-khejroliya", 30], ["yarra-prithvi-raj", 30], ["shahrukh-khan", 400]],
   },
   KKR: { deduction: 600,
@@ -34,7 +34,7 @@ export const OPENING_RETENTIONS: Readonly<Record<string, ClubRetention>> = {
     released: [["allah-ghazanfar", 480], ["atharva-ankolekar", 30], ["danish-malewar", 30], ["deepak-chahar", 925], ["keshav-maharaj", 75], ["krish-bhagat", 30], ["mahipal-lomror", 50], ["mayank-markande", 30], ["mayank-rawat", 30], ["mohammad-salahuddin-izhar", 30], ["robin-minz", 65], ["ruchit-ahir", 30], ["trent-boult", 1250]],
   },
   PBKS: { deduction: 0,
-    kept: [["azmatullah-omarzai", 240], ["ben-dwarshuis", 440], ["cooper-connolly", 300], ["hardik-pandya", 1800], ["harnoor-singh", 30], ["harpreet-brar", 150], ["marco-jansen", 700], ["marcus-stoinis", 1100], ["musheer-khan", 30], ["prabhsimran-singh", 400], ["priyansh-arya", 380], ["shashank-singh", 550], ["shreyas-iyer", 2675], ["suryansh-shedge", 30], ["vishnu-vinod", 95], ["vijaykumar-vyshak", 180], ["xavier-bartlett", 80], ["yash-thakur", 160], ["yuzvendra-chahal", 1800]],
+    kept: [["azmatullah-omarzai", 240], ["ben-dwarshuis", 440], ["cooper-connolly", 300], ["hardik-pandya", 1800], ["harnoor-singh", 30], ["harpreet-brar", 150], ["marco-jansen", 700], ["marcus-stoinis", 1100], ["musheer-khan", 30], ["prabhsimran-singh", 400], ["priyansh-arya", 380], ["shashank-singh", 550], ["shreyas-iyer", 2675], ["gurnoor-singh-brar", 130], ["vishnu-vinod", 95], ["vijaykumar-vyshak", 180], ["xavier-bartlett", 80], ["yash-thakur", 160], ["yuzvendra-chahal", 1800]],
     released: [["lockie-ferguson", 200], ["mitchell-owen", 300], ["nehal-wadhera", 420], ["pravin-dubey", 30], ["pyla-avinash", 30], ["vishal-nishad", 30]],
   },
   RR: { deduction: 0,
