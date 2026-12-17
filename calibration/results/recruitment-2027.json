@@ -1,0 +1,246 @@
+{
+  "setup": "2027 opening mini auction, local roster and staff snapshots plus reviewed players, GT delegated, seed 1234567 + index * 99991",
+  "definitions": "War = at least two franchises bid at or above 5 Cr in the recorded sale trail. Youth = age <= 23, batting or bowling potential >= 88. Means exclude unsold lots. All frequencies are observed counts.",
+  "before": {
+    "auctions": 30,
+    "squadsBelowMinimum": 0,
+    "auctionsWithYouthWar": 5,
+    "auctionsWith28CrSale": 0,
+    "youth": {
+      "listed": 146,
+      "sold": 111,
+      "wars": 5,
+      "meanSaleCr": 1.25,
+      "maxCr": 8,
+      "atLeast10Cr": 0,
+      "atLeast20Cr": 0,
+      "atLeast28Cr": 0
+    },
+    "watched": {
+      "Siddharth Joon": {
+        "listed": 30,
+        "sold": 30,
+        "wars": 4,
+        "meanSaleCr": 1.58,
+        "maxCr": 8,
+        "atLeast10Cr": 0,
+        "atLeast20Cr": 0,
+        "atLeast28Cr": 0
+      },
+      "Matheesha Pathirana": {
+        "listed": 30,
+        "sold": 30,
+        "wars": 30,
+        "meanSaleCr": 12.07,
+        "maxCr": 14.5,
+        "atLeast10Cr": 27,
+        "atLeast20Cr": 0,
+        "atLeast28Cr": 0
+      },
+      "Ben Stokes": {
+        "listed": 30,
+        "sold": 3,
+        "wars": 0,
+        "meanSaleCr": 1,
+        "maxCr": 1,
+        "atLeast10Cr": 0,
+        "atLeast20Cr": 0,
+        "atLeast28Cr": 0
+      }
+    }
+  },
+  "sameSeeds": {
+    "auctions": 30,
+    "squadsBelowMinimum": 0,
+    "auctionsWithYouthWar": 28,
+    "auctionsWith28CrSale": 7,
+    "youth": {
+      "listed": 146,
+      "sold": 136,
+      "wars": 54,
+      "meanSaleCr": 4.65,
+      "maxCr": 14.25,
+      "atLeast10Cr": 10,
+      "atLeast20Cr": 0,
+      "atLeast28Cr": 0
+    },
+    "watched": {
+      "Siddharth Joon": {
+        "listed": 30,
+        "sold": 30,
+        "wars": 14,
+        "meanSaleCr": 4.55,
+        "maxCr": 9.75,
+        "atLeast10Cr": 0,
+        "atLeast20Cr": 0,
+        "atLeast28Cr": 0,
+        "twoOrMoreShortlistsForJoonOrAllOutForSeniors": {
+          "listed": 27,
+          "sold": 27,
+          "wars": 13,
+          "meanSaleCr": 4.81,
+          "maxCr": 9.75,
+          "atLeast10Cr": 0,
+          "atLeast20Cr": 0,
+          "atLeast28Cr": 0
+        }
+      },
+      "Matheesha Pathirana": {
+        "listed": 30,
+        "sold": 30,
+        "wars": 30,
+        "meanSaleCr": 15.22,
+        "maxCr": 40.75,
+        "atLeast10Cr": 30,
+        "atLeast20Cr": 3,
+        "atLeast28Cr": 3,
+        "twoOrMoreShortlistsForJoonOrAllOutForSeniors": {
+          "listed": 4,
+          "sold": 4,
+          "wars": 4,
+          "meanSaleCr": 27.88,
+          "maxCr": 40.75,
+          "atLeast10Cr": 4,
+          "atLeast20Cr": 3,
+          "atLeast28Cr": 3
+        }
+      },
+      "Ben Stokes": {
+        "listed": 30,
+        "sold": 30,
+        "wars": 29,
+        "meanSaleCr": 14.16,
+        "maxCr": 31.75,
+        "atLeast10Cr": 26,
+        "atLeast20Cr": 4,
+        "atLeast28Cr": 3,
+        "twoOrMoreShortlistsForJoonOrAllOutForSeniors": {
+          "listed": 9,
+          "sold": 9,
+          "wars": 9,
+          "meanSaleCr": 19.94,
+          "maxCr": 31.75,
+          "atLeast10Cr": 8,
+          "atLeast20Cr": 4,
+          "atLeast28Cr": 3
+        }
+      }
+    },
+    "allOutPlans": 67,
+    "allOutWins": 36,
+    "sharedAllOutAuctions": 13,
+    "roleGoals": 586,
+    "met": 343,
+    "improved": 356,
+    "grades": {
+      "B+": 25,
+      "A": 58,
+      "B-": 21,
+      "D": 53,
+      "C+": 12,
+      "A+": 53,
+      "C-": 4,
+      "A-": 33,
+      "B": 18,
+      "F": 18,
+      "C": 5
+    }
+  },
+  "expanded": {
+    "auctions": 60,
+    "squadsBelowMinimum": 0,
+    "auctionsWithYouthWar": 56,
+    "auctionsWith28CrSale": 10,
+    "youth": {
+      "listed": 295,
+      "sold": 276,
+      "wars": 109,
+      "meanSaleCr": 4.73,
+      "maxCr": 16,
+      "atLeast10Cr": 21,
+      "atLeast20Cr": 0,
+      "atLeast28Cr": 0
+    },
+    "watched": {
+      "Siddharth Joon": {
+        "listed": 60,
+        "sold": 60,
+        "wars": 30,
+        "meanSaleCr": 4.86,
+        "maxCr": 10,
+        "atLeast10Cr": 1,
+        "atLeast20Cr": 0,
+        "atLeast28Cr": 0,
+        "twoOrMoreShortlistsForJoonOrAllOutForSeniors": {
+          "listed": 57,
+          "sold": 57,
+          "wars": 29,
+          "meanSaleCr": 5,
+          "maxCr": 10,
+          "atLeast10Cr": 1,
+          "atLeast20Cr": 0,
+          "atLeast28Cr": 0
+        }
+      },
+      "Matheesha Pathirana": {
+        "listed": 60,
+        "sold": 60,
+        "wars": 60,
+        "meanSaleCr": 14.47,
+        "maxCr": 40.75,
+        "atLeast10Cr": 60,
+        "atLeast20Cr": 4,
+        "atLeast28Cr": 3,
+        "twoOrMoreShortlistsForJoonOrAllOutForSeniors": {
+          "listed": 6,
+          "sold": 6,
+          "wars": 6,
+          "meanSaleCr": 24.92,
+          "maxCr": 40.75,
+          "atLeast10Cr": 6,
+          "atLeast20Cr": 4,
+          "atLeast28Cr": 3
+        }
+      },
+      "Ben Stokes": {
+        "listed": 60,
+        "sold": 60,
+        "wars": 58,
+        "meanSaleCr": 13.62,
+        "maxCr": 31.75,
+        "atLeast10Cr": 48,
+        "atLeast20Cr": 7,
+        "atLeast28Cr": 6,
+        "twoOrMoreShortlistsForJoonOrAllOutForSeniors": {
+          "listed": 19,
+          "sold": 19,
+          "wars": 19,
+          "meanSaleCr": 19.03,
+          "maxCr": 31.75,
+          "atLeast10Cr": 18,
+          "atLeast20Cr": 7,
+          "atLeast28Cr": 6
+        }
+      }
+    },
+    "allOutPlans": 133,
+    "allOutWins": 75,
+    "sharedAllOutAuctions": 24,
+    "roleGoals": 1174,
+    "met": 678,
+    "improved": 706,
+    "grades": {
+      "B+": 50,
+      "A": 117,
+      "B-": 38,
+      "D": 100,
+      "C+": 21,
+      "A+": 116,
+      "C-": 9,
+      "A-": 53,
+      "B": 37,
+      "F": 37,
+      "C": 22
+    }
+  }
+}
