@@ -9475,13 +9475,13 @@ This record has been officially verified and added to the IPL Minor Records arch
                       <div className="mt-2 flex shrink-0 items-center justify-between font-space-mono text-[9px] font-bold uppercase text-accent"><span>Open interactive maps</span><span>→</span></div>
                     </div>
 
-                    <button type="button" onClick={() => setActiveSubTab("nextopponent")} className="col-span-12 row-start-4 min-[1000px]:col-span-3 min-[1000px]:col-start-6 min-[1000px]:row-start-2 min-[1000px]:-translate-y-[88px] min-[1000px]:h-[calc(100%+88px)] flex min-h-0 cursor-pointer flex-col overflow-hidden rounded-lg border-2 border-border bg-surface p-4 text-left transition-colors hover:border-accent focus-visible:outline-accent">
+                    <button type="button" onClick={() => setActiveSubTab("nextopponent")} className="col-span-12 row-start-4 min-[1000px]:col-span-3 min-[1000px]:col-start-6 min-[1000px]:row-start-1 min-[1000px]:row-span-2 min-[1000px]:mt-[186px] flex min-h-0 cursor-pointer flex-col overflow-hidden rounded-lg border-2 border-border bg-surface p-4 text-left transition-colors hover:border-accent focus-visible:outline-accent">
                       <div className="flex w-full shrink-0 items-center justify-between gap-2 border-b border-border pb-2">
                         <h4 className="font-anton text-[14px] uppercase">Next opponent scouting</h4>
                         <span className="font-space-mono text-[8px] font-bold uppercase text-accent">Open report →</span>
                       </div>
                       {scoutingClub ? (
-                        <div className="grid min-h-0 w-full flex-1 grid-rows-[1fr_auto] gap-2 pt-2">
+                        <div className="grid min-h-0 w-full flex-1 grid-rows-[minmax(0,1fr)_auto] gap-1 pt-1">
                           <div className="flex min-w-0 items-center gap-3 rounded border border-border/30 bg-black/[.035] px-3 py-2">
                             <span className="rounded px-2 py-1 font-anton text-base" style={{ backgroundColor: scoutingClub.primaryColor, color: scoutingClub.secondaryColor }}>{scoutingClub.shortName}</span>
                             <div className="min-w-0">
@@ -9504,27 +9504,27 @@ This record has been officially verified and added to the IPL Minor Records arch
                       )}
                     </button>
 
-                    <div onClick={() => setActiveSubTab("playeranalysis")} className="col-span-4 col-start-6 row-start-1 flex min-h-0 h-full max-h-[170px] self-start cursor-pointer flex-col overflow-hidden rounded-lg border-2 border-border bg-surface p-4 transition-colors hover:border-accent">
+                    <div onClick={() => setActiveSubTab("playeranalysis")} className="col-span-4 col-start-6 row-start-1 flex min-h-0 min-[1000px]:h-[170px] cursor-pointer flex-col overflow-hidden rounded-lg border-2 border-border bg-surface p-4 transition-colors hover:border-accent">
                       <div className="flex items-center justify-between border-b border-[#16130f]/10 pb-2"><h4 className="font-anton text-[14px] uppercase">Player analysis</h4><span className="font-space-mono text-[8px] font-bold uppercase text-accent">Compare</span></div>
                       <div className="mt-3 grid min-h-0 flex-1 grid-cols-2 gap-3">
                         {featuredScoutingPlayers.map(({ player, stats }) => <div key={player.id} className="rounded border border-border bg-bg/40 p-3"><div className="truncate font-barlow text-[12px] font-bold text-text-primary">{player.name}</div><div className="mt-1 font-space-mono text-[7px] font-bold uppercase text-text-secondary">{player.role} · {teams[player.currentTeamId ?? ""]?.shortName ?? "Former"}</div><div className="mt-3 flex justify-between font-space-mono text-[8px] uppercase"><span>{stats ? `${stats.matches} matches` : "IPL career"}</span><span className="font-bold text-accent">{stats ? `${stats.runs} runs · ${stats.wickets} wkts` : `${player.iplStats.matches} matches`}</span></div></div>)}
                       </div>
                     </div>
 
-                    <div onClick={() => setActiveSubTab("leaguescouting")} className="col-span-3 col-start-10 row-start-1 flex min-h-0 h-full max-h-[170px] self-start cursor-pointer flex-col overflow-hidden rounded-lg border-2 border-border bg-surface p-4 transition-colors hover:border-accent">
+                    <div onClick={() => setActiveSubTab("leaguescouting")} className="col-span-3 col-start-10 row-start-1 flex min-h-0 min-[1000px]:h-[170px] cursor-pointer flex-col overflow-hidden rounded-lg border-2 border-border bg-surface p-4 transition-colors hover:border-accent">
                       <div className="flex items-center justify-between border-b border-[#16130f]/10 pb-2"><h4 className="font-anton text-[14px] uppercase">League scouting</h4><span className="font-space-mono text-[8px] font-bold uppercase text-accent">IPL database</span></div>
                       <div className="mt-3 grid grid-cols-3 gap-2 text-center"><div className="rounded border border-border bg-bg/40 p-2"><div className="font-anton text-[18px] text-text-primary">{Object.values(players).filter((player) => player.iplHistory.some((entry) => entry.teamId !== "UNSOLD")).length}</div><div className="font-space-mono text-[7px] font-bold uppercase text-text-secondary">IPL players</div></div><div className="rounded border border-border bg-bg/40 p-2"><div className="font-anton text-[18px] text-text-primary">{scoutingReports.length}</div><div className="font-space-mono text-[7px] font-bold uppercase text-text-secondary">Reports</div></div><div className="rounded border border-border bg-bg/40 p-2"><div className="font-anton text-[18px] text-text-primary">{shortlist.length}</div><div className="font-space-mono text-[7px] font-bold uppercase text-text-secondary">Shortlisted</div></div></div>
                       <div className="mt-auto flex items-center justify-between font-space-mono text-[8px] font-bold uppercase text-text-secondary"><span>Search attributes and performance</span><span className="text-accent">→</span></div>
                     </div>
 
-                    <Link href="/game/overview?tab=scouting&subtab=performanceradar" aria-labelledby="scouting-radar-heading" className="col-span-12 row-start-5 flex min-h-0 flex-col rounded-lg border-2 border-border bg-surface p-4 transition-colors hover:border-accent focus-visible:outline-accent min-[1000px]:col-span-4 min-[1000px]:col-start-9 min-[1000px]:row-start-2 min-[1000px]:-translate-y-[88px] min-[1000px]:h-[calc(100%+88px)]">
+                    <Link href="/game/overview?tab=scouting&subtab=performanceradar" aria-labelledby="scouting-radar-heading" className="col-span-12 row-start-5 flex min-h-0 flex-col rounded-lg border-2 border-border bg-surface p-4 transition-colors hover:border-accent focus-visible:outline-accent min-[1000px]:col-span-4 min-[1000px]:col-start-9 min-[1000px]:row-start-1 min-[1000px]:row-span-2 min-[1000px]:mt-[186px]">
                       <h4 id="scouting-radar-heading" className="flex shrink-0 items-center justify-between gap-2 border-b border-border pb-2 font-anton text-[14px] uppercase">
                         Performance radar
                         <span aria-hidden="true" className="font-space-mono text-[9px] font-bold text-accent">Open radar →</span>
                       </h4>
-                      <div className="mt-2 grid flex-1 gap-1.5">
+                      <div className="mt-1 grid min-h-0 flex-1 grid-rows-3 gap-1">
                         {scoutingRadar.map(({ name, leader }) => (
-                          <div key={name} className="flex min-w-0 items-center justify-between gap-2 rounded border border-border/30 bg-black/[.035] px-3 py-1.5">
+                          <div key={name} className="flex min-h-0 min-w-0 items-center justify-between gap-2 rounded border border-border/30 bg-black/[.035] px-3 py-0.5">
                             <div className="min-w-0">
                               <div className="font-space-mono text-[9px] font-bold uppercase text-accent">{name} · Prospect watch</div>
                               <div className="truncate text-xs font-bold">{leader ? `${leader.player.name} · Age ${leader.player.age}` : "No prospect has stood out yet"}</div>
