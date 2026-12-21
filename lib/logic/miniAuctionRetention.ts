@@ -1,3 +1,5 @@
+import { curve, similarity } from "./auctionBenchmarks";
+import { replacementEstimate } from "./auctionEconomics";
 import { isIplAuctionWithdrawn, type AvailabilityPeriod } from "./matchAvailability";
 import { calculateInjuryAbsenceShares, type PlayerInjury } from "./injuries";
 import type { Player, Team } from "@/lib/types";
@@ -435,12 +437,14 @@ function severelyUnderperformed(player: Player, performance: SeasonPerformance |
 }
 
 export function reviewAIMiniAuctionRetentions(team: Team, players: Record<string, Player>, season: number,
-  availabilityPeriods?: readonly AvailabilityPeriod[], injuries: readonly PlayerInjury[] = []) {
+  availabilityPeriods?: readonly AvailabilityPeriod[], injuries: readonly PlayerInjury[] = [],
+  lastFinish?: number) {
   const candidates = team.squad.map((playerId) => players[playerId]).filter((player): player is Player => Boolean(player && player.currentTeamId === team.id));
   const majorInjuries = injuries.filter(injury => injury.category === "major");
   const missed = calculateInjuryAbsenceShares(majorInjuries, `${season - 1}-03-20`, `${season - 1}-06-01`);
   const earlierMissed = calculateInjuryAbsenceShares(majorInjuries, `${season - 2}-03-20`, `${season - 2}-06-01`);
   const releases: Record<string, string> = {};
+  const releaseReasons: Record<string, "performance" | "cover" | "cost" | "availability" | "restructure"> = {};
   const estimatedKeepers = candidates.filter(player => !player.setForRelease && !isIplAuctionWithdrawn(player.id, season, availabilityPeriods)
     && evaluateMiniAuctionRetention(player, team, players, season).shouldKeep);
   const kept = candidates.filter(player => {
@@ -479,20 +483,30 @@ export function reviewAIMiniAuctionRetentions(team: Team, players: Record<string
     const expensive = evaluation.components.salaryValue <= -4;
     const salary = getMiniAuctionContractPrice(player, team.id, season);
     // Allow for competition above reserve and the cost of losing the first choice.
-    const replacementCost = (other: Player) => {
-      const skill = Math.max(other.currentBatting,other.currentBowling);
-      return Math.max(other.basePrice, 50 + Math.max(0,skill-70)**2 * 2.5) * 1.2;
-    };
-    const continuity = !expensive && !severe && (protectedProspect ||
-      (previous && previous.matches >= 6) || (salary <= 100 && rating >= 72 && !blocked));
-    const alternatives = expensive ? Object.values(players).filter(other => other.currentTeamId === null
+    const scale = getMiniAuctionPurseLakhs(team,season)/13000;
+    const alternatives = Object.values(players).filter(other => other.currentTeamId === null
+      && !other.isRetained && other.id!==player.id
       && (player.nationality === "Overseas" || other.nationality !== "Overseas")
       && !isIplAuctionWithdrawn(other.id, season, availabilityPeriods)
-      && roles.length > 0 && roles.every(category => category.qualifies(other))
-      && Math.max(other.currentBatting, other.currentBowling) >= rating - 4 && replacementCost(other) < salary) : [];
-    // A single cheap substitute is a fragile plan, especially for regulars.
-    const failureCost = (previous && previous.matches >= 6 ? .65 : .35) / Math.max(1,alternatives.length);
-    const affordableAlternative = alternatives.some(other=>replacementCost(other)*(1+failureCost)<salary);
+      && roles.length > 0 && roles.every(category => category.qualifies(other)));
+    const comparable = alternatives.map(other=>{
+      const fit=similarity(player,other)*curve((Math.max(other.currentBatting,other.currentBowling)-rating+3)/1.5);
+      return {fit, cost:replacementEstimate(other,scale)/Math.max(.01,fit)};
+    }).filter(x=>x.fit>0).sort((a,b)=>a.cost-b.cost);
+    const regular = (previous?.matches??0)>=6;
+    const failureRisk = (regular ? .65 : .35) / Math.sqrt(1+comparable.reduce((sum,x)=>sum+x.fit,0));
+    const replacement = comparable[0]?.cost ?? replacementEstimate(player,scale);
+    const expected = replacement*(1+failureRisk);
+    const affordableAlternative = expensive && comparable.length>0 && comparable[0].cost*(1+failureRisk)<salary;
+    const stability = lastFinish ? clamp((5.5-lastFinish)/4.5,-1,1) : 0;
+    const tenure = player.iplHistory.filter(h=>h.teamId===team.id && Number(h.season)<season).length;
+    const continuityValue = (regular?9:0)+Math.min(6,tenure*2)+stability*6
+      + (blocked?-7:4)+(young?4:0)+clamp((expected-salary)/Math.max(50,expected)*15,-15,15);
+    const recentInvestment = salary >= 800*scale && tenure === 1 && !blocked && !stalled
+      && (regular || young) && evaluation.value + continuityValue >= (young ? 38 : 43);
+    const continuity = !severe && !partialAbsence && (recentInvestment || (!expensive && (protectedProspect ||
+      regular || (salary <= 100 && rating >= 72 && !blocked))) ||
+      (!affordableAlternative && evaluation.value+continuityValue>=46 && (!unused || salary<=expected)));
     const reason = player.setForRelease ? "Marked for release."
       : committed ? undefined
       : isIplAuctionWithdrawn(player.id, season, availabilityPeriods) ? "Confirmed to miss the entire upcoming IPL season."
@@ -505,19 +519,24 @@ export function reviewAIMiniAuctionRetentions(team: Team, players: Record<string
       : affordableAlternative && blocked && evaluation.value < 65 ? "The role is covered and a comparable free agent has a lower expected acquisition cost."
       : !evaluation.shouldKeep ? "The club’s review found insufficient value for the salary and squad role."
       : undefined;
-    if (reason) releases[player.id] = reason;
+    if (reason) {
+      releases[player.id] = reason;
+      releaseReasons[player.id] = player.setForRelease ? "restructure"
+        : struggledInBothSeasons || severe ? "performance"
+        : partialAbsence ? "availability" : unused ? "cover" : "cost";
+    }
     return !reason;
   });
   const keptIds = enforceMiniAuctionRetentionLimits(team, kept.map(player => player.id), players, season);
   kept.forEach(player => {
     if (!keptIds.includes(player.id)) releases[player.id] = "Released to meet purse or squad limits.";
   });
-  return { keptIds, releases };
+  return { keptIds, releases, releaseReasons };
 }
 
 export function selectAIMiniAuctionKeeps(team: Team, players: Record<string, Player>, season: number,
-  availabilityPeriods?: readonly AvailabilityPeriod[], injuries?: readonly PlayerInjury[]): string[] {
-  return reviewAIMiniAuctionRetentions(team, players, season, availabilityPeriods, injuries).keptIds;
+  availabilityPeriods?: readonly AvailabilityPeriod[], injuries?: readonly PlayerInjury[], lastFinish?: number): string[] {
+  return reviewAIMiniAuctionRetentions(team, players, season, availabilityPeriods, injuries, lastFinish).keptIds;
 }
 
 /** Normalize a retention-phase save created by older builds into a legal state. */

@@ -110,6 +110,7 @@ export interface T20IStats {
 }
 
 export interface IPLHistoryEntry {
+  purseLakhs?: number;
   teamId: string;
   season: string;
   price: number;
@@ -261,6 +262,8 @@ export interface Player {
   /** Career season in which openingContractPrice applies. */
   openingContractSeason?: number;
   basePrice: number;
+  /** Asking price is fixed from registration through all recalls and reloads. */
+  registrationSeason?: number;
   isCapped: boolean;
   /** First season in which this player became internationally capped in the career save. */
   internationalDebutSeason?: number;
@@ -383,6 +386,7 @@ export interface FranchiseDNA {
 }
 
 export interface Team {
+  missedRecruitmentTargets?: { season: number; ids: string[] };
   /** Fixed purse charge carried into the official opening mini auction. */
   openingRetentionDeduction?: number;
   id: string;

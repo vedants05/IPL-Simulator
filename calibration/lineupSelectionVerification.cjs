@@ -65,7 +65,13 @@ const core = player("core-order", 77, { isCoreBatter: true });
 const specialistFinisher = { ...finisher, hasBattedAt5: false };
 const orderFixture = [captain, keeper, flexible, reserve, extraBat, core, specialistFinisher, battingAR, ...bowlers.slice(0, 3)];
 const lowerOrder = ai.orderStartingXI(orderFixture, [captain, keeper], "battingFirst");
-assert.equal(lowerOrder[7].id, battingAR.id, "a suitable all-rounder should bat at eight");
+// The two finishers have preferred places at six and seven. Test lower
+// order depth separately when the all-rounder has no finishing assignment.
+assert.deepEqual(lowerOrder.slice(5, 7).map(p => p.id).sort(), [battingAR.id, specialistFinisher.id].sort());
+assert.equal(lowerOrder[7].id, extraBat.id);
+const withoutFinishingRole = orderFixture.map(p => p === battingAR ? { ...p, isFinisher: false } : p);
+assert.equal(ai.orderStartingXI(withoutFinishingRole, [captain, keeper], "battingFirst")[7].id, battingAR.id,
+  "a suitable non-finishing all-rounder should bat at eight");
 assert.ok(lowerOrder.indexOf(core) < lowerOrder.indexOf(specialistFinisher), "keep a suitable core batter ahead of a finisher");
 assert.deepEqual(lowerOrder.map(p => p.id).sort(), orderFixture.map(p => p.id).sort(), "ordering must preserve the selected players");
 const raghuvanshi = player("angkrish-raghuvanshi", 81, { isCoreBatter: true, hasBattedAt3: true, hasBattedAt4: true, hasBattedAt5: true });

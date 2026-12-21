@@ -6,8 +6,18 @@ export function correctOpeningPotential(player: Player): Player {
   return {...player, potentialBowling: 85, auctionPotentialRating: undefined};
 }
 export const openingAbilityLimits: Readonly<Record<string, number>> = {
+  "aman-hakim-khan": 73,
+  "fazalhaq-farooqi": 78,
   "mustafizur-rahman": 79,
-  "matt-henry": 79,
+  "matt-henry": 77,
+  "anrich-nortje": 78,
+  "shimron-hetmyer": 78,
+  "shahrukh-khan": 74,
+  "nehal-wadhera": 77,
+  "wanindu-hasaranga": 78,
+  "trent-boult": 79,
+  "abishek-porel": 76,
+  "zak-foulkes": 76,
   "keshav-maharaj": 75,
   "lockie-ferguson": 76,
   "kusal-mendis": 76,
@@ -46,8 +56,20 @@ export const openingAbilityLimits: Readonly<Record<string, number>> = {
   "kuldip-yadav": 67,
 };
 
+export const openingBattingRatings: Readonly<Record<string, Pick<Player, "currentBatting" | "potentialBatting">>> = {
+  "uday-saharan": { currentBatting: 73, potentialBatting: 85 },
+};
+
 export function applyOpeningAbility(player: Player): Player {
+  const batting = openingBattingRatings[player.id];
+  if (batting) return { ...player, ...batting };
+  const bowling = player.id === "avesh-khan" ? 80 : player.id === "akash-deep" ? 76 : undefined;
+  if (bowling !== undefined) return { ...player, currentBowling: bowling, potentialBowling: bowling };
   player = correctOpeningPotential(player);
+  // Older roster snapshots still carry Jakhar's original 70/70 profile.
+  if (player.id === "samant-jakhar" && player.currentBatting === 70 && player.currentBowling === 70) {
+    return { ...player, currentBatting: 72, currentBowling: 73 };
+  }
   const limit = openingAbilityLimits[player.id];
   if (limit === undefined) return player;
   return {

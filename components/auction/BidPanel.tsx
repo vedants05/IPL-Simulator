@@ -29,6 +29,9 @@ export default function BidPanel() {
     if (timerRef.current) clearInterval(timerRef.current);
     if (!playerId || hasRtm || hasSoldFlash || hasUnsoldFlash) return;
 
+    // The save retains the lot and bids, but browser timers do not survive
+    // a reload. Resume this lot without resetting its price or history.
+    useGameStore.getState().startAuction();
     timerRef.current = setInterval(() => {
       const s = useGameStore.getState();
       if (!s.auction?.currentPlayer || s.auction.rtm || s.auction.soldFlash || s.auction.unsoldFlash) {

@@ -10,7 +10,7 @@ import { simulateSmatInnings } from "./smatInnings";
 import { isT20IEligible, isT20IRetiredOn, mergeT20IRetirement, retirementRoll, t20iRetirementProbability } from './internationalRetirements';
 import { worldRules } from './worldRules';
 import { sourceT20IRetirement } from '../data/t20iRetirementStatus';
-export const INTERNATIONAL_SELECTION_REVISION = 12;
+export const INTERNATIONAL_SELECTION_REVISION = 13;
 const INTERNATIONAL_VENUE_REVISION = 1;
 
 export type InternationalRole = Player["role"];
@@ -264,6 +264,27 @@ function isCredibleInternationalBowlingOption(profile: InternationalPlayerProfil
   return profile.bowlingUsage !== "does_not_bowl" && profile.bowlingUsage !== "emergency"
     && profile.bowling >= internationalBowlingFloor(profile);
 }
+function specialistBatter(p: InternationalPlayerProfile) {
+  return p.role === "Batsman" || p.role === "WK-Batsman" || !isCredibleInternationalBowlingOption(p);
+}
+
+export function internationalAttack(xi: InternationalPlayerProfile[]) {
+  const ranked = xi.filter(isCredibleInternationalBowlingOption)
+    .sort((a,b) => b.bowling - a.bowling);
+  const regulars = ranked.filter(p => p.bowlingUsage !== "part_time" && !specialistBatter(p));
+  const attack = regulars.length >= 5 ? regulars : [...regulars, ...ranked.filter(p => !regulars.includes(p))].slice(0,5);
+  const pair = (phase: "powerplayBowling" | "middleOversBowling" | "deathBowling") => {
+    const score = (p: InternationalPlayerProfile) => {
+      const preferred = phase === "middleOversBowling" ? "spin" : "pace";
+      return p.bowling + ((p[phase] ?? 50)-50)*.45 + (bowlingFamily(p) === preferred ? 18 : 0)
+        - (p.bowlingUsage === "part_time" ? 22 : 0);
+    };
+    return [...attack].sort((a,b) => score(b)-score(a)).slice(0,2);
+  };
+  const pairs = [pair("powerplayBowling"), pair("middleOversBowling"), pair("deathBowling")];
+  const bowlers = Array.from(new Set([...pairs.flat(), ...attack])).slice(0,6);
+  return { bowlers, pairs };
+}
 export function isInternationalBattingOption(profile: InternationalPlayerProfile): boolean {
   return profile.batting >= internationalBowlingFloor(profile) - 5;
 }
@@ -288,8 +309,7 @@ function battingPositionFit(profile: InternationalPlayerProfile, position: numbe
     if (position === 3) return 3;
     if (position === 4) return -12;
     if (position === 5) return -22;
-    if (position === 6) return -32;
-    if (position === 7) return -42;
+    if (position >= 6) return -150;
   }
   if (position <= 2) return -18 - nearest * 4;
   return -nearest * 7;
@@ -304,7 +324,10 @@ function optimizeTopSeven(players: InternationalPlayerProfile[]): { order: Inter
     const batter = isInternationalBattingOption(player);
     if (position <= 2 && openerCount >= 2 && !isInternationalOpener(player)) return -Infinity;
     if (position <= Math.min(7, battingCount) && !batter) return -Infinity;
-    return player.batting + battingPositionFit(player, position) + (batter ? 0 : -100);
+    const specialist = specialistBatter(player);
+    const finishing = position >= 6 && (player.isFinisher || profileBattingPositions(player).includes(position));
+    return player.batting + battingPositionFit(player, position) + (batter ? 0 : -100)
+      + (specialist ? 80 : 0) + (specialist && position <= 5 ? 12 : 0) + (finishing ? 8 : 0);
   }));
   // The number of occupied slots uniquely determines the next position.
   const memo = new Map<number, { score: number; ids: string[] }>();
@@ -459,6 +482,7 @@ function selectSquad(country: InternationalTeamDefinition, profiles: Internation
   ensure(p => p.id === captainId, 1);
   ensure(keep, 1);
   ensure(dualSkill, 1);
+  ensure(p => p.role === "Pace Bowler", 2, attack);
   ensure(pace, 2, attack);
   ensure(spin, 1, attack);
   ensure(isCredibleInternationalBowlingOption, 5, attack);
@@ -522,7 +546,8 @@ function selectXI(squad: string[], profiles: Record<string, InternationalPlayerP
   // A player occurs in thousands of candidate XIs. Evaluate their roles once
   // and carry the totals down the search, retaining the original tie order.
   const options = rows.map(row => {
-    const bowl = Number(isCredibleInternationalBowlingOption(row));
+    const bowl = Number(isCredibleInternationalBowlingOption(row) && row.bowlingUsage !== "part_time"
+      && !specialistBatter(row));
     let positions = 0;
     for (const position of profileBattingPositions(row)) {
       if (position >= 3 && position <= 7) positions |= 1 << (position - 3);
@@ -535,6 +560,7 @@ function selectXI(squad: string[], profiles: Record<string, InternationalPlayerP
     const opportunity = row.id === dueDebut?.id ? 3 : 0;
     return { row, ability: selectionAbility(row), bonus: (standing[row.id] ?? 0) * 0.55 + lowerOrderValue + pitchFit + opportunity, required: Number(requiredIds.has(row.id)),
       open: Number(isInternationalOpener(row) && isInternationalBattingOption(row)), keep: Number(Boolean(row.isWicketkeeper)), bat: Number(isInternationalBattingOption(row)),
+      quick: row.role === "Pace Bowler" ? bowl : 0, specialist: Number(specialistBatter(row)),
       pace: family === "pace" ? bowl : 0, spin: family === "spin" ? bowl : 0, bowl, positions };
   });
   // Sorted suffix bounds let us skip branches that cannot beat a balanced XI.
@@ -548,21 +574,22 @@ function selectXI(squad: string[], profiles: Record<string, InternationalPlayerP
   }
   const picked: InternationalPlayerProfile[] = [];
   const combinations = (start: number, ability: number, required: number, openers: number, keepers: number,
-    batters: number, pace: number, spin: number, bowling: number, positions: number) => {
+    batters: number, pace: number, spin: number, bowling: number, positions: number, quicks: number, specialists: number) => {
     const slots = 11 - picked.length;
     if (chosen && (batters + slots < 7 || bowling + slots < 5 || openers + slots < 2
       || ability + prefix[start + slots] - prefix[start] + 35 < bestScore)) return;
     const missingRequired = requiredIds.size - required;
     if (requiredRemaining[start] < missingRequired || 11 - picked.length < missingRequired) return;
     if (picked.length === 11) {
-      const fallbackScore = ability
+      const balance = Math.max(0, 2-quicks)*24 + Math.max(0, specialists-5)*28;
+      const fallbackScore = ability - balance
         - Math.max(0, 2 - openers) * 500 - Math.max(0, 1 - keepers) * 500
         - Math.max(0, 7 - batters) * 10_000 - Math.max(0, 5 - bowling) * 10_000
         - Math.max(0, 2 - pace) * 200 - Math.max(0, 1 - spin) * 200;
       if (fallbackScore > bestFallbackScore) { bestFallbackScore = fallbackScore; fallback = [...picked]; }
       if (openers < 2 || keepers < 1 || batters < 7 || pace < 2 || spin < 1 || bowling < 5) return;
-      const score = ability
-        + Math.min(2, batters - 7) * 5 + Math.min(2, bowling - 5) * 2
+      const score = ability - balance
+        + Math.min(2, bowling - 5) * 2
         + coverage[positions] * 3;
       if (score > bestScore) {
         bestScore = score;
@@ -575,11 +602,12 @@ function selectXI(squad: string[], profiles: Record<string, InternationalPlayerP
       const option = options[index];
       picked.push(option.row);
       combinations(index + 1, ability + option.ability + option.bonus, required + option.required, openers + option.open,
-        keepers + option.keep, batters + option.bat, pace + option.pace, spin + option.spin, bowling + option.bowl, positions | option.positions);
+        keepers + option.keep, batters + option.bat, pace + option.pace, spin + option.spin, bowling + option.bowl, positions | option.positions,
+        quicks + option.quick, specialists + option.specialist);
       picked.pop();
     }
   };
-  combinations(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  combinations(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   if (!chosen) chosen = fallback ?? rows.slice(0, 11);
   if (unordered) return chosen.map(p => p.id);
   const optimized = optimizeTopSeven(chosen);
@@ -789,10 +817,10 @@ function simulateInnings(
   target?: number,
   superOver = false,
 ): { score: [number, number]; card: InternationalInningsScorecard; stats: Record<string, InternationalPlayerStats> } {
-  const bowlers = bowling.filter(isCredibleInternationalBowlingOption)
-    .sort((a, b) => b.bowling - a.bowling).slice(0, 6);
+  const { bowlers, pairs } = internationalAttack(bowling);
   const { runs, wickets, card } = simulateSmatInnings(batting, bowlers, randomFor(seed), pitchRuns * 0.0023, {
     players, target, final: knockout, profile: pitch, superOver,
+    phaseLeaders: pairs.map(pair => pair.map(p => p.id)),
     boundaryBoost: 0.026, wicketAdjustment: -0.014, matchupScale: 0.65,
   });
   const stats: Record<string, InternationalPlayerStats> = {};

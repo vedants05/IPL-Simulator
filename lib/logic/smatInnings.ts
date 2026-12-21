@@ -17,6 +17,7 @@ const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(h
 const phases = ["powerplay", "middle", "death"] as const;
 
 interface InningsOptions {
+  phaseLeaders?: string[][];
   players?: Record<string, Player>;
   target?: number;
   superOver?: boolean;
@@ -41,7 +42,7 @@ export function simulateSmatInnings(
   bowlers: InningsPlayer[],
   roll: () => number,
   pitch: number,
-  { players, target, superOver = false, final = false, profile, boundaryBoost = 0, wicketAdjustment = 0, matchupScale = 1, domestic = false }: InningsOptions = {},
+  { players, target, superOver = false, final = false, profile, boundaryBoost = 0, wicketAdjustment = 0, matchupScale = 1, domestic = false, phaseLeaders }: InningsOptions = {},
 ): { runs: number; wickets: number; card: SmatInningsScorecard } {
   const batting: SmatInningsScorecard["batting"] = batters.map(({ id, name }) => ({
     playerId: id, name, runs: 0, balls: 0, dismissed: false,
@@ -127,7 +128,12 @@ export function simulateSmatInnings(
         const phaseFit = style === "Spin Bowler" ? (powerplay || death ? -7 : 5)
           : style === "Pace Bowler" && (powerplay || death) ? 4 : 0;
         const traits = bowlerTraits[index];
-        const value = bowlers[index].bowling + phaseFit + (traits ? traits.phase[phase] + traits.form + traits.occasion : 0) + roll() * 10;
+        const id = bowlers[index].id;
+        const priority = phaseLeaders?.[phase].includes(id) ? 20 : 0;
+        const reserve = !death && phaseLeaders?.[2].includes(id)
+          && bowling[index].balls >= (phaseLeaders[2][0] === id ? 6 : 12);
+        const value = bowlers[index].bowling + phaseFit + priority - (reserve ? 80 : 0)
+          + (traits ? traits.phase[phase] + traits.form + traits.occasion : 0) + roll() * 10;
         if (value > best) {
           best = value;
           activeBowler = index;

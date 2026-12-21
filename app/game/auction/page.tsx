@@ -1707,11 +1707,8 @@ function TeamSquadCard({
   });
   const captainId = captainCandidates[0]?.id;
 
-  // Left vs Right layout variables
-  const isLeftCol = positionIndex % 2 === 0;
-
   return (
-    <div className="auction-squad-layout relative flex flex-col items-stretch gap-y-4 lg:gap-y-0">
+    <div className="auction-squad-layout relative flex flex-col gap-4" data-side={positionIndex % 2 === 0 ? "left" : "right"}>
       {/* Main Squad Card (Takes full column width) */}
       <div
         style={{ border: isUser ? "3px solid var(--ink)" : "2px solid var(--ink)" }}
@@ -1863,15 +1860,10 @@ function TeamSquadCard({
       {lineup.length > 0 && (
         <div
           style={{ backgroundColor: "var(--surface)" }}
-          className={`auction-potential-xii w-full lg:w-[170px] shrink-0 p-2.5 border-2 border-[var(--ink)] shadow-xl flex flex-col gap-1.5 transition-all duration-200 lg:hover:-translate-y-1 hover:shadow-2xl z-10
-            ${isLeftCol 
-              ? "lg:absolute lg:right-full lg:mr-5 lg:top-0 rounded lg:rounded-r-none" 
-              : "lg:absolute lg:left-full lg:ml-5 lg:top-0 rounded lg:rounded-l-none"}
-          `}
+          className="auction-potential-xii w-full min-w-0 shrink-0 p-2.5 border-2 border-[var(--ink)] shadow-xl flex flex-col gap-1.5 rounded z-10"
         >
           <div className="font-space-mono text-[8.5px] tracking-widest text-[var(--ink)] uppercase font-bold border-b border-[var(--ink)]/15 pb-1 flex items-center justify-between">
             <span>★ Potential XII</span>
-            <span className="text-[8px] opacity-75">{lineup.filter(p => p.nationality === "Overseas").length} OS</span>
           </div>
           <div className="flex flex-col gap-0.5">
             {lineup.map((p, idx) => {
@@ -1881,7 +1873,7 @@ function TeamSquadCard({
                 <div key={p.id} className="flex justify-between items-center text-[10px] py-[1px] border-b border-[var(--ink)]/5 last:border-0 leading-tight">
                   <div className="flex items-center gap-1 min-w-0">
                     <span className="text-[8px] font-space-mono text-[var(--ink)]/50 w-3.5 shrink-0">{idx + 1}</span>
-                    <span className="font-medium text-[var(--ink)] truncate" title={p.name}>
+                    <span className="min-w-0 font-medium text-[var(--ink)] [overflow-wrap:anywhere]" title={p.name}>
                       {p.name}{isCaptain ? " (C)" : ""}
                     </span>
                     {p.nationality === "Overseas" && <span className="text-[7px] text-[#1d55c4] font-extrabold shrink-0" title="Overseas Player">OS</span>}

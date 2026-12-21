@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>IPL Simulator • Auction review</title>
+<style>
+/* LOCAL_FONTS */
+:root{--bg:#d8d0b6;--paper:#e3dcc3;--alt:#f2ecd5;--ink:#172019;--dim:#56584a;--green:#14372f;--gold:#cd9024;--muted:#9b9479;--rule:#b9b295;--mono:Mono,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px Barlow,Arial,sans-serif}
+.wrap{max-width:1540px;padding:0 clamp(14px,3vw,50px);margin:auto}
+header{background:var(--green);color:var(--alt);border-bottom:3px solid var(--gold)}
+header .wrap{min-height:78px;display:flex;align-items:center;justify-content:space-between;gap:24px}
+h1,h2,h3,.value{font-weight:400;font-family:Anton,Impact,sans-serif;margin:0;line-height:1.2}
+h1{font-size:clamp(22px,2.8vw,32px);text-transform:uppercase;display:flex;align-items:center;gap:14px}
+h1 b{font:700 13px var(--mono);border-radius:2px;background:var(--gold);color:var(--ink);padding:6px 8px}
+h2{font-size:21px;text-transform:uppercase}
+h3{font-size:18px}
+small,.label,nav button,th,.tag{font:700 11px var(--mono);text-transform:uppercase;letter-spacing:.04em}
+small,.label{color:var(--dim)}
+header .label{color:#f4db9f;text-align:right}
+nav{background:var(--paper);border-bottom:1px solid var(--muted)}
+nav .wrap{display:flex;gap:7px;padding-top:10px;padding-bottom:10px;flex-wrap:wrap}
+button,input,select{font:inherit;color:inherit;border:1px solid var(--muted);background:var(--alt);padding:8px 12px;border-radius:3px;min-height:35px}
+button,select,summary{cursor:pointer}
+button:hover{background:#f3e7bb}
+nav button{background:transparent;border-color:transparent}
+nav button[aria-pressed=true]{background:var(--ink);color:var(--alt)}
+:focus-visible{outline:3px solid #087394;outline-offset:2px}
+main{margin-top:22px!important;padding-bottom:38px!important}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:18px}
+.panel{border:1.5px solid var(--ink);background:var(--paper);padding:16px;border-radius:6px;min-width:0}
+.value{font-size:32px;line-height:1.5}
+.note,p{font-size:15px;color:var(--dim);margin:6px 0 0;line-height:1.45}
+a{color:#144f41;font-weight:700}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--ink);padding-bottom:12px;margin-bottom:10px}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input{width:215px}
+input,select{max-width:100%;font-size:15px}
+.tablebox{overflow:auto;max-height:65vh}
+table{border-collapse:separate;border-spacing:0;width:100%;text-align:right;font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{padding:9px;border-bottom:1px solid var(--rule)}
+th{background:var(--alt);color:var(--dim);position:sticky;top:0;z-index:2}
+td:first-child,th:first-child{text-align:left}
+td:first-child{font-weight:700}
+tbody tr:hover{background:#f4edd6}
+tr.active{background:#f3df9f}
+table button{border:0;background:transparent;min-height:0;padding:0;text-align:left;font-weight:700}
+.tag{display:inline-block;padding:2px 5px;background:var(--green);color:var(--alt);border-radius:2px;margin-left:6px;font-size:10px}
+.track,.range{display:inline-block;width:clamp(140px,17vw,255px);height:10px;position:relative;background:#ccc4a7;border-radius:2px}
+.track i,.range i{position:absolute;left:0;top:0;height:100%;border-radius:2px;background:#31725c}
+.range b{position:absolute;top:-4px;bottom:-4px;width:3px;background:#101612}
+.range em{position:absolute;top:-3px;bottom:-3px;width:3px;background:#a55216}
+.legend{display:inline-block;width:14px;height:9px;background:#31725c;margin:0 5px 0 10px;border-radius:1px}
+.orange{background:#a55216}
+.black{background:#101612}
+.detail{background:var(--alt);padding:14px 16px;border:1px solid var(--muted);border-radius:4px;margin:14px 0}
+.detail .top{border:0;padding:0;margin:0}
+.bins{display:grid;grid-template-columns:repeat(7,1fr);gap:12px;margin:14px 0 0}
+.bin{font:700 11px var(--mono);display:flex;flex-direction:column;gap:6px;text-align:center}
+.bin i{height:9px;background:#d6cdb0;display:block}
+.bin b{height:100%;display:block;background:#31725c}
+.bin:first-child b{background:#a55216}
+.bin strong{font-size:14px}
+.bin span{color:var(--dim)}
+section+.panel{margin-top:18px}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:0 0 18px}
+[hidden]{display:none!important}
+footer{border-top:1px solid var(--muted);padding:14px 0;font-size:14px;color:var(--dim);margin-top:18px}
+@media(max-width:920px){.grid{grid-template-columns:1fr 1fr}.split{grid-template-columns:1fr}.bins{grid-template-columns:repeat(4,1fr)}.filters{width:100%}}
+@media(max-width:560px){.panel{padding:11px}.grid{gap:9px}header .wrap{display:block;padding-block:12px}header .label{text-align:left;margin-top:8px}.value{font-size:26px}nav button{padding:6px 7px}nav .wrap{gap:2px}h2{font-size:18px}.filters>*{flex-grow:1}td:first-child,th:first-child{position:sticky;left:0;background:var(--paper);z-index:1}th:first-child{z-index:3;background:var(--alt)}}
+@media print{nav,.filters,button:not(td button){display:none}.tablebox{overflow:visible;max-height:none}th,td{font-size:10px;padding:4px}.range{width:90px}.grid{grid-template-columns:repeat(4,1fr)}}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1><b>2027</b> Auction review</h1><div id="sample" class="label"></div></div></header>
+<nav aria-label="Auction analysis"><div class="wrap" id="tabs">
+<button aria-pressed="true" data-tab="players">Player prices</button>
+<button aria-pressed="false" data-tab="teams">Franchise purses</button>
+<button aria-pressed="false" data-tab="market">Market</button>
+<button aria-pressed="false" data-tab="careers">Careers</button>
+</div></nav>
+<main class="wrap">
+<div class="grid" id="cards"></div>
+<section id="players" class="panel">
+<div class="top"><h2>Player prices</h2>
+<div class="filters">
+<input type="search" id="query" placeholder="Search players" aria-label="Search players">
+<select id="origin" aria-label="Player origin"><option value="">All players</option><option>Indian</option><option>Overseas</option></select>
+<select id="role" aria-label="Player role"><option value="">All roles</option></select>
+<select id="order" aria-label="Sort by"><option value="price">Highest median</option><option value="gap">Largest reference gap</option><option value="rise">Biggest rise</option><option value="fall">Biggest fall</option><option value="wars">Most bidding wars</option><option value="name">Player name</option></select>
+</div></div>
+<p>Choose a player to inspect the distribution. Prices in ₹ Cr. <i class="legend"></i>10th to 90th percentile <i class="legend black"></i>Median <i class="legend orange"></i>Real sale</p>
+<div id="detail" class="detail" aria-live="polite"></div>
+<div class="tablebox" id="list"></div>
+<p id="found"></p>
+</section>
+<section id="teams" class="panel" hidden></section>
+<section id="market" class="panel" hidden></section>
+<section id="careers" class="panel" hidden></section>
+<footer>All figures use simulated auctions from detached saves. <a href="https://www.iplt20.com/auction/2027/sold">IPL 2027 results</a> provide a comparison for the opening auction. A single real price can sit outside a realistic simulated range. <a href="organic-auction-players.csv" download>Download player CSV</a></footer>
+</main>
+<script type="application/json" id="source">__AUCTION_DATA__</script>
+<script>
+"use strict";
+const $=s=>document.getElementById(s);
+const data=JSON.parse($("source").textContent);
+const esc=x=>String(x).replace(/[&<>"']/g,k=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[k]));
+const fmt=x=>x==null||x==="—"?"—":Number(x).toFixed(2);
+const percent=(num,total)=>total?(num*100/total).toFixed(1)+"%":"—";
+const val=(n,fallback=-1)=>Number.isFinite(Number(n))?Number(n):fallback;
+const title=(text,caption)=>'<div class="top"><h2>'+esc(text)+'</h2><small>'+esc(caption)+'</small></div>';
+const mkTable=(heads,rows)=>'<table><thead><tr>'+heads.map(x=>'<th scope="col">'+esc(x)+'</th>').join("")+'</tr></thead><tbody>'+rows.map(x=>'<tr>'+x.map(c=>'<td>'+c+'</td>').join("")+'</tr>').join("")+'</tbody></table>';
+const scroller=(h,r)=>'<div class="tablebox">'+mkTable(h,r)+'</div>';
+const bar=(v,max)=>'<span class="track"><i style="width:'+Math.min(100,Math.max(0,100*v/max))+'%"></i></span>';
+const m=data.metrics.at(-1);
+$("sample").textContent=data.n+" opening auctions · "+data.careerCount+" career seasons";
+$("cards").innerHTML=[
+  ["Mean spend","₹"+m["League spend"]+" Cr","League total per auction"],
+  ["Players sold",m["Sales"],m["Sales at base"]+" at base price"],
+  ["Mean purse left","₹"+m["Average closing purse"]+" Cr",m["Clubs left with at least 20"]+" of clubs kept ₹20 Cr or more"],
+  ["Big contests",m["Two or more bidders at 10+"],"Multiple teams bid ₹10 Cr or more"]
+].map(x=>'<div class="panel"><div class="label">'+x[0]+'</div><div class="value">'+x[1]+'</div><div class="note">'+x[2]+'</div></div>').join("");
+$("tabs").addEventListener("click",event=>{
+  const tab=event.target.closest("button");
+  if(!tab)return;
+  for(const b of $("tabs").querySelectorAll("button")){
+    b.setAttribute("aria-pressed",String(b===tab));
+    $(b.dataset.tab).hidden=b!==tab;
+  }
+});
+$("teams").innerHTML=title("Franchise purses","Remaining cash · ₹ Cr")+
+  scroller(["Team","Opening","Previous mean","Revised mean","Share left","P90","₹20 Cr+","Avg squad","Avg OS","All-out"],data.clubs.map(c=>[
+    esc(c.name),fmt(c.opening),fmt(c.before),"<b>"+fmt(c.after)+"</b>",bar(c.after,c.opening),fmt(c.p90),c.large,fmt(c.size),fmt(c.os),c.focus]))+
+  '<p>Share left uses each team’s own opening purse. P90 is the balance that 90% of runs finish at or below. All-out shows how often a franchise designated an all-out target.</p>';
+$("market").innerHTML=title("Opening market","2027 mini auction")+
+  scroller(["Metric","Previous","Matched","New seeds","Revised total"],Object.keys(m).map(key=>[esc(key),...data.metrics.map(x=>esc(x[key]))]))+
+  '<p>Previous and matched use the same '+data.paired+' seeds. New seeds are independent of the paired comparison. Price accuracy compares the same '+data.common+' players across samples, giving each player equal weight.</p>';
+$("careers").innerHTML=title("Career seasons",data.chains+" careers · "+(data.careerCount*74).toLocaleString("en-IN")+" matches")+
+  scroller(["Season","Type","Auctions","Sales","Spent","Mean left","P90 left","Highest left","₹10 Cr+ outside rotation"],data.years)+
+  '<p>Each career contains 74 matches per season. Prices and balances in ₹ Cr. The last column totals signings outside the projected match rotation after the auction.</p>'+
+  '<br>'+title("Actual playing time","Signings of ₹10 Cr or more")+
+  scroller(["Auction","Signings","No matches","7+ matches","Mean appearances","Mean starts"],data.usage)+
+  '<p>These counts come from the matches played after each auction. Impact Players can appear without starting. Injuries and availability can also affect playing time.</p>';
+const players=data.players.filter(p=>p.lots).map((p,i)=>({...p,id:i}));
+const roles=[...new Set(players.map(p=>p.role).filter(Boolean))].sort();
+for(const role of roles){const el=document.createElement("option");el.value=el.textContent=role;$("role").append(el)}
+const priceMax=Math.ceil(Math.max(...players.map(p=>Math.max(val(p.high),val(p.real))))/5)*5;
+const mark=n=>100*val(n,0)/priceMax;
+function range(p) {
+  if(!p.sold)return "—";
+  return '<span aria-hidden="true" class="range"><i style="left:'+mark(p.low)+'%;width:'+Math.max(.7,mark(p.high)-mark(p.low))+
+    '%"></i><b style="left:'+mark(p.median)+'%"></b>'+(p.real==="—"?'':'<em style="left:'+mark(p.real)+'%"></em>')+'</span>';
+}
+let selection=players[0]?.id;
+function showDetail(p) {
+  $("detail").hidden=!p;
+  if(!p)return;
+  const tags=[p.origin,p.role].filter(Boolean).join(" · ");
+  const labels=["Unsold","Up to 1","Over 1–2","Over 2–5","Over 5–10","Over 10–20","Over 20"];
+  $("detail").innerHTML='<div class="top"><h3>'+esc(p.name)+'</h3><small>'+esc(tags)+' · '+p.sold+' of '+p.lots+' sold · '+p.clubs+' winning clubs</small></div>'+
+    '<div class="bins">'+labels.map((l,i)=>'<div class="bin"><span>'+l+'</span><i><b style="width:'+(100*p.bins[i]/p.lots)+'%"></b></i><strong>'+percent(p.bins[i],p.lots)+'</strong></div>').join("")+'</div>'+
+    '<p>Median base ₹'+p.base+' Cr. '+(p.sold?'Highest sale ₹'+p.max+' Cr. '+p.atBase+' sales at base. '+p.wars+' of sales saw multiple ₹10 Cr bids. '+p.rotation+' made the final rotation.':'No sales in this sample.')+'</p>';
+}
+function render() {
+  const q=$("query").value.trim().toLowerCase(),role=$("role").value,origin=$("origin").value,order=$("order").value;
+  const rows=players.filter(p=>p.name.toLowerCase().includes(q)&&(!role||p.role===role)&&(!origin||p.origin===origin));
+  const score=p=>{
+    if(!p.sold)return -1000;
+    if(order==="gap")return p.real==="—"?-999:Math.abs(p.median-p.real);
+    if(order==="wars")return parseFloat(p.wars);
+    if(order==="rise"||order==="fall")return p.previous==="—"?-999:(p.median-p.previous)*(order==="rise"?1:-1);
+    return val(p.median);
+  };
+  rows.sort((a,b)=>(order==="name"?0:score(b)-score(a))||a.name.localeCompare(b.name));
+  const selected=rows.find(p=>p.id===selection)??rows[0];
+  selection=selected?.id;
+  showDetail(selected);
+  $("list").innerHTML=mkTable(["Player","Sold","Base","Previous","Median","Price range · 0–"+priceMax,"P10–P90","Real","Wars","In rotation"],
+    rows.map(p=>['<button data-id="'+p.id+'">'+esc(p.name)+'</button>'+(p.origin==="Overseas"?'<span class="tag">OS</span>':''),
+    percent(p.sold,p.lots),p.base,p.previous,'<b>'+p.median+'</b>',range(p),p.sold?p.low+" – "+p.high:"—",p.real,p.wars,p.rotation]));
+  for (const b of $("list").querySelectorAll("button")) b.closest("tr").classList.toggle("active", Number(b.dataset.id)===selection);
+  $("found").textContent=rows.length+" entries. Sold includes all registrations. Medians, bidding wars and selection use completed sales only.";
+}
+$("list").addEventListener("click",event=>{
+  const item=event.target.closest("button");if(!item)return;
+  selection=Number(item.dataset.id);
+  showDetail(players[selection]);
+  for(const row of $("list").querySelectorAll("tbody tr"))row.classList.toggle("active",row===item.closest("tr"));
+});
+for(const id of ["query","role","origin","order"])$(id).addEventListener("input",()=>{selection=null;$("list").scrollTop=0;render()});
+render();
+</script>
+</body>
+</html>

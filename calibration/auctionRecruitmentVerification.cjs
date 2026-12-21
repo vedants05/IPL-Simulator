@@ -48,6 +48,22 @@ while(true){
 assert.deepEqual([leader,price],["KKR",2800]);
 assert(!can({...teams.KKR,squad:squad.slice(0,16)},2800));
 assert(!can({...teams.KKR,remainingPurse:2799},2800));
+{
+  const {liveOffer}=require("../lib/logic/auctionRecruitment");
+  const restored=JSON.parse(JSON.stringify(boards));
+  const buyer=teams.KKR;
+  const plan=restored.KKR;
+  assert.deepEqual(plan.finance,boards.KKR.finance);
+  for(const [key,value] of Object.entries(boards.KKR.assessments.star))
+    assert.deepEqual(plan.assessments.star[key],value);
+  assert.equal(Object.values(plan.finance.budget).reduce((s,v)=>s+v,0)+plan.finance.depth+plan.finance.flexible,plan.purse);
+  const offer=(market,remaining)=>liveOffer(market,buyer,players.other,players,[],remaining,new Set(),450,false);
+  assert.equal(offer(restored,["star"]),offer(boards,["star"]));
+  plan.commitment="Unrestricted";
+  plan.limit=buyer.remainingPurse;
+  assert.equal(offer(restored,["star"]),0);
+  assert(offer(restored,[])>0,"release the hold after the preferred lot leaves the market");
+}
 // A rare unrestricted signing remains possible above 40 Cr. The lower
 // commitment levels must each keep a different amount unspent.
 for (let i=0;i<100;i++) {

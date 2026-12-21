@@ -8666,6 +8666,15 @@ This record has been officially verified and added to the IPL Minor Records arch
                       {userTeam.squad
                         .map(id => players[id])
                         .filter(Boolean)
+                        .sort((a, b) => {
+                          const ability = (player: Player) => {
+                            if (player.role === "All-Rounder") return getPlayerRating(player);
+                            return player.role === "Pace Bowler" || player.role === "Spin Bowler"
+                              ? player.currentBowling
+                              : player.currentBatting;
+                          };
+                          return ability(b) - ability(a) || a.name.localeCompare(b.name);
+                        })
                         .slice(0, visibleSquadOverviewCount)
                         .map(player => (
                           <div
@@ -11398,7 +11407,7 @@ This record has been officially verified and added to the IPL Minor Records arch
                 </div>
                 <h3 className="truncate font-anton text-[28px] uppercase leading-none text-text-primary">{detailedPlayer.name}</h3>
                 <p className="mt-2 font-space-mono text-[10px] uppercase text-text-secondary">
-                  {detailedPlayer.role} · Age {detailedPlayer.age} · {teams[detailedPlayer.currentTeamId ?? ""]?.name ?? "No current club"}
+                  {detailedPlayer.role} · Age {detailedPlayer.age} · {detailedPlayer.isIplRetired ? "Retired from IPL" : teams[detailedPlayer.currentTeamId ?? ""]?.name ?? "No current club"}
                 </p>
               </div>
               <button

@@ -6,7 +6,7 @@ import { internationalMatchVenues, worldCupHosts } from "@/lib/data/internationa
 import { formatDisplayDate } from "@/lib/logic/displayDate";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Activity, ArrowDown, ArrowUp, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Globe2, History, ListOrdered, MapPin, Search, Trophy, Users } from "lucide-react";
-import { getInternationalLeaders,INTERNATIONAL_TEAMS,internationalProfileName,internationalProgrammePreview,internationalRankingMovement,internationalTeamName,orderedInternationalRankings,type InternationalCareerState,type InternationalFixture,type InternationalPlayerProfile,type InternationalPlayerStats,type InternationalSeries } from "@/lib/logic/international";
+import { internationalAttack,getInternationalLeaders,INTERNATIONAL_TEAMS,internationalProfileName,internationalProgrammePreview,internationalRankingMovement,internationalTeamName,orderedInternationalRankings,type InternationalCareerState,type InternationalFixture,type InternationalPlayerProfile,type InternationalPlayerStats,type InternationalSeries } from "@/lib/logic/international";
 import { useGameStore } from "@/lib/store/gameStore";
 import type { CareerStaffContract } from "@/lib/logic/staffContracts";
 
@@ -751,16 +751,13 @@ function Squad({ career, team, player }: { career: InternationalCareerState; tea
   );
 }
 
-const BOWLING_PHASES = [
-  ["New ball", "powerplayBowling"], ["Middle overs", "middleOversBowling"], ["Death overs", "deathBowling"],
-] as const;
+const BOWLING_PHASES = ["New ball", "Middle overs", "Death overs"] as const;
 
 function XI({ career, team, player }: { career: InternationalCareerState; team: CountryState; player: OpenInternationalPlayer }) {
   const xi = team.preferredXI.flatMap((id, index) => career.profiles[id] ? [{ profile: career.profiles[id], position: index + 1 }] : []);
-  const bowlers = xi.map(row => row.profile).filter(bowler);
-  const phaseOptions = BOWLING_PHASES.flatMap(([phase, attribute]) => [...bowlers]
-    .sort((a, b) => (b[attribute] ?? 50) - (a[attribute] ?? 50))
-    .slice(0, 2).map(profile => ({ phase, profile })));
+  const { pairs } = internationalAttack(xi.map(row => row.profile));
+  const phaseOptions = BOWLING_PHASES.flatMap((phase, index) =>
+    pairs[index].map(profile => ({ phase, profile })));
   return (
     <div className="grid h-full min-h-0 grid-rows-[minmax(0,3fr)_minmax(0,2fr)] gap-2 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] md:grid-rows-1">
       <CountryTable title="Preferred playing XI" headings={["#", "Player", "Position", "Bat", "Bowl"]} columns="grid-cols-[1.5rem_minmax(0,1fr)_minmax(0,.6fr)_2.5rem_2.5rem]"
@@ -769,7 +766,7 @@ function XI({ career, team, player }: { career: InternationalCareerState; team: 
           <>
             <span className="font-space-mono text-text-secondary">{position}</span>
             <strong className="truncate" title={profile.name}>{profile.name}{profile.id === team.captainId ? " (c)" : ""}</strong>
-            <span className="truncate text-text-secondary">{position <= 2 ? "Opener" : position === 3 ? "No. 3" : position <= 6 ? "Middle order" : bowler(profile) ? "Bowler" : "All-rounder"}</span>
+            <span className="truncate text-text-secondary">{position <= 2 ? "Opener" : position === 3 ? "No. 3" : profile.role === "All-Rounder" ? "All-rounder" : profile.role === "Batsman" ? "Middle order" : profile.role}</span>
             <strong className="font-space-mono">{profile.batting}</strong><strong className="font-space-mono">{profile.bowling}</strong>
           </>
         )} />

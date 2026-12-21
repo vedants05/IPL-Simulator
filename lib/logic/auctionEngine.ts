@@ -1,4 +1,6 @@
-import { priceForSquad, readyForAuction, recruitmentValue, type Boards } from "./auctionRecruitment";
+import { priceAuctionLot } from "./auctionPricing";
+import { auctionDraw } from "./auctionRandom";
+import { liveOffer, priceForSquad, readyForAuction, recruitmentValue, type Boards } from "./auctionRecruitment";
 import { Player, Team, SegmentFocus, type AuctionType } from "@/lib/types";
 import { getNextBidAmount, canTeamBidOnPlayer, canTeamAffordBid, getCappedRetentionSlabsForCount } from "./auctionRules";
 import {
@@ -18,10 +20,12 @@ import { worldRules } from "./worldRules";
 // Per-lot valuation cache — computed once per team per player lot
 // ---------------------------------------------------------------------------
 let _cachedLotId: string | null = null;
+let _cachedBoard: Boards | undefined;
 const _valuationCache: Record<string, number> = {};
 
 export function resetLotCache() {
   _cachedLotId = null;
+  _cachedBoard = undefined;
   Object.keys(_valuationCache).forEach((k) => delete _valuationCache[k]);
 }
 
@@ -937,10 +941,8 @@ function intrinsicValue(
   
   let finalVal = applyQualityCeiling(raw, anchor, effQ, player);
   
-  // Cap low-rated overseas players to at most 1 Cr above their base price.
-  if (player.nationality === "Overseas" && rating <= 74) {
-    const baseLakhs = player.basePrice ?? 50;
-    finalVal = Math.min(finalVal, baseLakhs + 100);
+  if (player.nationality === "Overseas") {
+    finalVal *= .25 + .75/(1+Math.exp((74-rating)/2));
   }
 
   // Soften elite-pacer prices above ₹5 Cr without affecting the first ₹5 Cr
@@ -970,7 +972,7 @@ let _teamPlans: Record<string, TeamPlan> = {};
 
 export function getTeamPlan(team: Team, allPlayers: Record<string, Player>, board?: Boards[string]): TeamPlan {
   if (board) {
-    const targetSquad = team.softSquadTarget ?? 24;
+    const targetSquad = board.finance?.preferredSize ?? team.softSquadTarget ?? 24;
     const maxBid: Record<string,number> = {};
     for (const need of board.needs) {
       if (need.options.some(id=>team.squad.includes(id))) continue;
@@ -1081,16 +1083,16 @@ function getRoleDepthMultiplier(player: Player, comp: SquadComp): number {
 }
 
 function applyQualityCeiling(raw: number, base: number, quality: number, player?: Player): number {
-  let ceilMult: number, carry: number, hardCap = Infinity;
+  let ceilMult: number, carry: number;
 
   const hasElitePotential = player && potentialOf(player) >= 88 && player.age <= 25;
 
   if (quality <= 55) {
     ceilMult = u(1.70, 2.60); carry = u(0.08, 0.20);
   } else if (quality <= 65) {
-    ceilMult = u(1.20, 1.50); carry = u(0.04, 0.10); hardCap = u(650, 850);
+    ceilMult = u(1.20, 1.50); carry = u(0.04, 0.10);
   } else if (quality <= 75) {
-    ceilMult = u(1.14, 1.40); carry = u(0.04, 0.10); hardCap = u(800, 1050);
+    ceilMult = u(1.14, 1.40); carry = u(0.04, 0.10);
   } else if (quality <= 85) {
     ceilMult = u(1.12, 1.36); carry = u(0.05, 0.12);
   } else {
@@ -1117,7 +1119,7 @@ function applyQualityCeiling(raw: number, base: number, quality: number, player?
 
   const softCeil = base * ceilMult;
   const capped = raw > softCeil ? softCeil + (raw - softCeil) * carry : raw;
-  return Math.min(capped, hardCap);
+  return capped;
 }
 
 // ---------------------------------------------------------------------------
@@ -1213,7 +1215,7 @@ export function computeTeamValuation(
     const overseasKeepers = squad.filter(candidate =>
       candidate.nationality === "Overseas" && isKeeper(candidate)
     ).length;
-    if (overseasKeepers >= 3) return 0;
+    if (!ctx.recruitment?.[team.id]?.finance && overseasKeepers >= 3) return 0;
   }
 
   const excess = getRoleExcess(player.role, comp);
@@ -1611,10 +1613,9 @@ export function computeTeamValuation(
     }
   }
 
-  // Absolute franchise cap — no one player eats the whole purse
-  const absCap = team.totalPurse * (0.20 + (team.dna.commitmentToTargets / 100) * 0.09) * u(0.92, 1.08);
-
-  let value = Math.min(base, affordabilityCap, absCap, team.remainingPurse);
+  // A slot budget guides the ordinary bid without flattening the premium.
+  const excessBid = Math.max(0,base-affordabilityCap);
+  let value = base-excessBid*(.8-.3*(team.dna.commitmentToTargets??50)/100);
   value *= eliteOverseasDuplicateMultiplier;
 
   // Soft franchise-specific overseas budget envelope (26-36% of the original
@@ -1631,9 +1632,7 @@ export function computeTeamValuation(
     const overseasBudget = team.totalPurse * quirks.overseasBudgetPct;
     const projectedOverseasSpend = overseasSpend + value;
     const overspendPct = Math.max(0, (projectedOverseasSpend - overseasBudget) / team.totalPurse);
-    if (overspendPct > 0.06) value *= 0.25;
-    else if (overspendPct > 0.03) value *= 0.50;
-    else if (overspendPct > 0) value *= 0.75;
+    value *= .25+.75*Math.exp(-overspendPct*12);
   }
 
   // Project the final squad using a realistic ₹50L depth slot, then penalise
@@ -1664,30 +1663,7 @@ export function computeTeamValuation(
     value *= Math.max(0.65, squadSizeMultiplier);
   }
 
-  // Soft premium-price compression: preserve the first ₹4 Cr of every
-  // valuation, then retain 80% of only the excess. This returns a modest
-  // amount of purse to squad depth without changing auction eligibility,
-  // bidding increments, set order, or the relative quality hierarchy.
-  if (value > 400) {
-    value = 400 + (value - 400) * 0.80;
-  }
-
-  // Pass, skip and live bidding all open at the listed base.
   if (shouldFloorPriorityPlayerToBase) value = Math.max(value, player.basePrice);
-  const pricingRating = allRounderPrimarySkillQuality(player);
-  if (pricingRating >= 70 && pricingRating <= 83) {
-    // A continuous, rating-scaled market ceiling prevents the old threshold
-    // inversion where a 76-rated player was uncapped but a 77-83 priority
-    // player was restricted to the same flat 1.75x purse-per-slot ceiling.
-    // Elite primary-skill all-rounders use that skill for the ceiling so an
-    // 85 batter is not price-capped as an ordinary 82-rated squad option.
-    const ratingMarketMultiplier = 1.35 + (pricingRating - 70) * 0.12;
-    const ratingMarketCeiling = Math.max(
-      getNextBidAmount(player.basePrice),
-      avgPerSlot * ratingMarketMultiplier,
-    );
-    value = Math.min(value, ratingMarketCeiling);
-  }
 
   // Late depth-bundle rule: when three or more target places remain, an
   // ordinary sub-77 backup should not consume the budget for several
@@ -1702,7 +1678,7 @@ export function computeTeamValuation(
     planned === undefined &&
     !isEmergency;
   if (isOrdinaryLateDepthPlayer) {
-    value = Math.min(value, 80 + acceleratedRelaxation * 10);
+    value = player.basePrice + Math.max(0,value-player.basePrice)*(.12+.08*acceleratedRelaxation);
   }
 
   return Math.round(Math.max(0, value));
@@ -1718,55 +1694,70 @@ export function getLotValuation(
   allPlayers: Record<string, Player>,
   ctx: AuctionContext
 ): number {
-  if (lotId !== _cachedLotId) {
+  if (lotId !== _cachedLotId || _cachedBoard !== ctx.recruitment) {
     resetLotCache();
     _cachedLotId = lotId;
+    _cachedBoard = ctx.recruitment;
   }
   if (_valuationCache[team.id] === undefined) {
-    let value = computeTeamValuation(player, team, allPlayers, ctx);
-
-    // Apply discount if this player is in the team's backups list
-    const state = (globalThis as any).__getGameStoreState ? (globalThis as any).__getGameStoreState() : null;
-    if (!state || state.userTeamId !== team.id) {
-      value = Math.round(value * (worldRules().aiBiddingAggressionPercent / 100));
+    if (ctx.recruitment?.[team.id]?.marketSeed) {
+      const decision = priceAuctionLot(ctx.recruitment, team, player, allPlayers, ctx,
+        segmentFocusOf(team, player), worldRules().aiBiddingAggressionPercent / 100);
+      _valuationCache[team.id] = decision.ceiling;
+      return decision.ceiling;
     }
-    if (state && state.aiAcceleratedBackups && state.aiAcceleratedBackups[team.id]?.includes(player.id)) {
-      const mainTargets = state.aiAcceleratedTargets[team.id] ?? [];
-      const hasBoughtMainTarget = mainTargets.some((targetId: string) => {
-        const p = allPlayers[targetId];
-        return p && p.currentTeamId === team.id;
-      });
-
-      const mainTargetsStillActive = mainTargets.some((targetId: string) => {
-        const p = allPlayers[targetId];
-        return p && !p.currentTeamId;
-      });
-
-      if (hasBoughtMainTarget) {
-        // Already bought main target -> backup is low priority (30% cut)
-        value = Math.round(value * 0.70);
-      } else if (mainTargetsStillActive) {
-        // Main target is still active -> backup is medium priority (15% cut to save budget)
-        value = Math.round(value * 0.85);
-      } else {
-        // Main target is gone/bought by someone else -> backup becomes active/normal (no discount)
-      }
-    }
-
-    const board = ctx.recruitment?.[team.id];
-    if (board && worldRules().aiBiddingAggressionPercent > 0) {
-      value = recruitmentValue(board, team, player, allPlayers, new Set(ctx.unsold), value,
-        ctx.isAcceleratedPhase ? 1 : ctx.currentLotIndex/Math.max(1,ctx.totalLots));
-    }
-    const adjusted = priceForSquad(value,team,player,allPlayers,ctx.remainingPlayerIds,ctx.unsold,
-      board?.assessments?.[player.id], board?.allOut === player.id && value >= (board.limit ?? Infinity)*0.7);
-    const reserve = Math.max(0,team.minSquadSize-team.squad.length-1)*50;
-    const limit = board?.allOut===player.id ? board.limit ?? value : value;
-    // Preserve the money set aside for an active target.
-    _valuationCache[team.id] = Math.max(0, Math.min(adjusted, team.remainingPurse-reserve,
-      board?.allOut && !allPlayers[board.allOut]?.currentTeamId && !ctx.unsold?.includes(board.allOut) ? limit : Infinity));
+    _valuationCache[team.id] = legacyLotValuation(team, player, allPlayers, ctx);
   }
   return _valuationCache[team.id];
+}
+
+// Retain the pricing model of auctions already in progress on older saves.
+export function legacyLotValuation(
+  team: Team, player: Player, allPlayers: Record<string, Player>, ctx: AuctionContext,
+): number {
+  let value = computeTeamValuation(player, team, allPlayers, ctx);
+
+  // Apply discount if this player is in the team's backups list
+  const state = (globalThis as any).__getGameStoreState ? (globalThis as any).__getGameStoreState() : null;
+  if (!state || state.userTeamId !== team.id) {
+    value = Math.round(value * (worldRules().aiBiddingAggressionPercent / 100));
+  }
+  if (state && state.aiAcceleratedBackups && state.aiAcceleratedBackups[team.id]?.includes(player.id)) {
+    const mainTargets = state.aiAcceleratedTargets[team.id] ?? [];
+    const hasBoughtMainTarget = mainTargets.some((targetId: string) => {
+      const p = allPlayers[targetId];
+      return p && p.currentTeamId === team.id;
+    });
+
+    const mainTargetsStillActive = mainTargets.some((targetId: string) => {
+      const p = allPlayers[targetId];
+      return p && !p.currentTeamId;
+    });
+
+    if (hasBoughtMainTarget) {
+      // Already bought main target -> backup is low priority (30% cut)
+      value = Math.round(value * 0.70);
+    } else if (mainTargetsStillActive) {
+      // Main target is still active -> backup is medium priority (15% cut to save budget)
+      value = Math.round(value * 0.85);
+    } else {
+      // Main target is gone/bought by someone else -> backup becomes active/normal (no discount)
+    }
+  }
+
+  const board = ctx.recruitment?.[team.id];
+  if (board && worldRules().aiBiddingAggressionPercent > 0) {
+    value = recruitmentValue(board, team, player, allPlayers, new Set(ctx.unsold), value,
+      ctx.isAcceleratedPhase ? 1 : ctx.currentLotIndex/Math.max(1,ctx.totalLots), !!board.finance);
+  }
+  const adjusted = priceForSquad(value,team,player,allPlayers,ctx.remainingPlayerIds,ctx.unsold,
+    board?.assessments?.[player.id], board?.allOut === player.id && value >= (board.limit ?? Infinity)*0.7);
+  const reserve = Math.max(0,team.minSquadSize-team.squad.length-1)*50;
+  const offer = board?.finance && ctx.recruitment && worldRules().aiBiddingAggressionPercent > 0
+    ? liveOffer(ctx.recruitment, team, player, allPlayers, ctx.soldPlayerIds, ctx.remainingPlayerIds,
+        new Set(ctx.unsold), adjusted, !!ctx.isAcceleratedPhase)
+    : adjusted;
+  return Math.max(0,Math.min(offer,team.remainingPurse-reserve));
 }
 
 export function previewTeamValuation(
@@ -1775,6 +1766,11 @@ export function previewTeamValuation(
   allPlayers: Record<string, Player>,
   ctx: AuctionContext
 ): { base: number; chaos: number } {
+  if (ctx.recruitment?.[team.id]?.marketSeed) {
+    const { ceiling } = priceAuctionLot(ctx.recruitment, team, player, allPlayers, ctx,
+      segmentFocusOf(team, player), worldRules().aiBiddingAggressionPercent / 100);
+    return { base: ceiling, chaos: ceiling };
+  }
   const base = computeTeamValuation(player, team, allPlayers, ctx);
   const chaos = Math.round(base * 1.22 + Math.max(0, player.basePrice - base) * 0.35);
   return { base, chaos };
@@ -1828,15 +1824,15 @@ export function canAIBidAtAmount(
   const isPriorityOpeningBid = isMandatoryPlayer && nextBid === player.basePrice;
   const board = ctx.recruitment?.[team.id];
   const focused = board?.allOut === player.id;
-  const planningReserve = focused || isPriorityOpeningBid
+  const planningReserve = board?.finance || focused || isPriorityOpeningBid
     ? Math.max(0, (team.minSquadSize ?? worldRules().minSquadSize) - team.squad.length - 1) * 50
     : minimumReserveLakhs(team, allPlayers);
   if (team.remainingPurse - nextBid < planningReserve) return reject("reserve");
-  if ((focused || nextBid > 50) && !canTeamAffordBid(
+  if ((board?.finance || focused || nextBid > 50) && !canTeamAffordBid(
     team,
     nextBid,
     allPlayers,
-    (focused || ctx.isAcceleratedPhase || isPriorityOpeningBid) ? "accelerated-5-plus-5" : "original", player
+    board?.marketSeed ? "planned" : (board?.finance || focused || ctx.isAcceleratedPhase || isPriorityOpeningBid) ? "accelerated-5-plus-5" : "original", player
   )) return reject("reserve");
 
   const squad = team.squad
@@ -1848,9 +1844,13 @@ export function canAIBidAtAmount(
   if (indianBattersStillNeeded >= openSquadSlots && !isIndianSpecialistBatter(player)) {
     return reject("squad-rule");
   }
+  if (board?.marketSeed) {
+    const limit = getLotValuation(lotId, team, player, allPlayers, ctx);
+    return nextBid <= limit || reject(limit ? "valuation" : "no-interest");
+  }
   // Earmark the cheapest available starting-quality domestic bat before
   // spending on optional depth. Release the reserve when the market dries up.
-  if (!focused && nextBid > 100 && !domesticBattingPriority(player, comp.domesticNeeds)
+  if (!board?.finance && !focused && nextBid > 100 && !domesticBattingPriority(player, comp.domesticNeeds)
     && squad.length >= 8 && comp.domesticNeeds.starters > 0 && !doesPlayerFillNeed(player, comp)) {
     let reserve = Infinity;
     for (const id of ctx.remainingPlayerIds ?? []) {
@@ -1869,7 +1869,7 @@ export function canAIBidAtAmount(
   // Compare an ordinary purchase with a balanced pair of cheap alternatives.
   // This encodes the opportunity cost of paying ₹1Cr for one fifth-choice
   // player when a ₹50L batter and ₹50L bowler can fill two squad places.
-  if (!isRequiredRolePickup && !isDesignatedTarget && ratingOf(player) < 80 && nextBid > 50) {
+  if (!board?.finance && !isRequiredRolePickup && !isDesignatedTarget && ratingOf(player) < 80 && nextBid > 50) {
     const usefulCheapAlternatives = (ctx.remainingPlayerIds ?? [])
       .map(id => allPlayers[id])
       .filter((candidate): candidate is Player =>
@@ -1899,7 +1899,7 @@ export function canAIBidAtAmount(
   // still available. Only ₹30-50L players count as depth; ₹75L/₹1Cr players
   // are deliberately excluded from this reserve calculation.
   if (
-    nextBid > 100 &&
+    !board?.finance && nextBid > 100 &&
     targetPlacesRemaining >= 3 &&
     ratingOf(player) < 77 &&
     !isRequiredRolePickup &&
@@ -1924,7 +1924,7 @@ export function canAIBidAtAmount(
 
   // ---- WICKETKEEPER-OPENER EXCLUSION RULE ----
   const isOpenerWK = isKeeper(player) && (player.isOpener || player.onlyOpensOrBenched);
-  if (isOpenerWK && !isMandatoryPlayer) {
+  if (!board?.finance && isOpenerWK && !isMandatoryPlayer) {
     const playerRating = ratingOf(player);
     const openersAboveRating = squad.filter(p => p.isOpener && ratingOf(p) > playerRating).length;
 
@@ -1953,11 +1953,11 @@ export function canAIBidAtAmount(
     const overseasKeepers = squad.filter(candidate =>
       candidate.nationality === "Overseas" && isKeeper(candidate)
     ).length;
-    if (overseasKeepers >= 3) return reject("keeper-cap");
+    if (!board?.finance && overseasKeepers >= 3) return reject("keeper-cap");
   }
   if (squad.length >= RULES.maxTotal) return reject("squad-full");
 
-  if (player.onlyOpensOrBenched && !isMandatoryPlayer &&
+  if (!board?.finance && player.onlyOpensOrBenched && !isMandatoryPlayer &&
       squad.filter(p => p.isOpener && ratingOf(p) >= ratingOf(player)).length >= 2) return reject("opener-fit");
 
   const valuation = getLotValuation(lotId, team, player, allPlayers, ctx);
@@ -1968,7 +1968,7 @@ export function canAIBidAtAmount(
     const report = board?.assessments?.[player.id];
     const conviction = Math.max(0,(report?.opinion ?? 0)+(report?.sentiment ?? 0));
     const stretch = conviction * .018 * ((team.dna.commitmentToTargets ?? 50)/50);
-    if (!board || board.commitment || nextBid<=player.basePrice || valuation<player.basePrice ||
+    if (!board || board.finance || board.commitment || nextBid<=player.basePrice || valuation<player.basePrice ||
         nextBid>valuation*(1+stretch)) return reject("valuation");
   }
 
@@ -1983,23 +1983,19 @@ export function pickBiddingTeam(
   player: Player,
   lotId: string,
   allPlayers: Record<string, Player>,
-  ctx: AuctionContext
+  ctx: AuctionContext,
+  nextBid = player.basePrice,
 ): Team | null {
   if (interestedTeams.length === 0) return null;
 
-  // Only a small group competes for mandatory Indian lots. This avoids every
-  // franchise reserving for every player while still guaranteeing real bids.
-  const bidderPool = isPriorityAuctionSale(player)
-    ? [...interestedTeams]
-        .sort((a, b) => getLotValuation(lotId, b, player, allPlayers, ctx) - getLotValuation(lotId, a, player, allPlayers, ctx))
-        .slice(0, 3)
-    : interestedTeams;
-
+  const bidderPool = interestedTeams;
   const weights = bidderPool.map(t =>
     Math.max(1, getLotValuation(lotId, t, player, allPlayers, ctx))
   );
   const total = weights.reduce((a, b) => a + b, 0);
-  let r = Math.random() * total;
+  const seed = ctx.recruitment?.[bidderPool[0].id]?.marketSeed;
+  const draw = seed ? auctionDraw(seed, "bidder", player.id, ctx.isAcceleratedPhase ? 1 : 0, nextBid) : Math.random();
+  let r = draw * total;
   for (let i = 0; i < bidderPool.length; i++) {
     r -= weights[i];
     if (r <= 0) return bidderPool[i];

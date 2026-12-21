@@ -19,7 +19,7 @@ export default function RecruitmentReview({auction,teams,players,user}: Props) {
   })),[visible,boards,teams,players,sales]);
   const result = results.find(r=>r.team.id===selected) ?? results[0];
   if(!visible || !boards || !result) return null;
-  const {team,plan,rows,grade,score,valid,hits,targets,buys,prices} = result;
+  const {financialReview,team,plan,rows,grade,score,valid,hits,targets,buys,prices} = result;
   const name = (id:string) => players[id]?.name ?? id;
   const outcome = (id:string) => {
     const s=sales.get(id);
@@ -43,6 +43,11 @@ export default function RecruitmentReview({auction,teams,players,user}: Props) {
       <div>
         <h3 className="font-bold text-xl">{team.name} · {grade} {valid ? score+"/100" : "· Squad requirements missed"}</h3>
         <p>{money(plan.purse)} opening purse · {money(buys.reduce((sum,s)=>sum+s.price,0))} spent · {buys.length} signings · {hits}/{targets.length} {plan.userTargets ? "manager targets" : "first choices"} signed</p>
+        {plan.finance && !plan.userTargets && <>
+          <p>Planned {money(financialReview.planned ?? 0)} · Depth {money(plan.finance.depth)} · Flexible {money(plan.finance.flexible)} · Preferred squad {plan.finance.preferredSize}</p>
+          <p>Remaining {money(financialReview.remaining)} · Signed below allocation by {money(financialReview.savings)} in total</p>
+          <p>{financialReview.missed} first choices missed · {financialReview.alternatives} alternatives signed · Outstanding roles {financialReview.unresolved.join(", ") || "none"}</p>
+        </>}
         {plan.strategy && <p>Recruitment strategy · {plan.strategy}</p>}
         {plan.scouting && <p>Staff judgement · Current ability {plan.scouting.ability}/20 · Potential {plan.scouting.potential}/20</p>}
         {plan.roleDemand && <p>Market demand · {Object.entries(plan.roleDemand).map(([role,change])=>

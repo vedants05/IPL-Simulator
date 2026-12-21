@@ -1,3 +1,4 @@
+import { auctionDraw } from "./auctionRandom";
 import { Player, Team, AuctionSet } from "@/lib/types";
 import { domesticBattingNeeds, getAuctionBowlingRating, getAuctionRating, getRawAuctionPotential, getRawAuctionRating } from "./auctionMarket";
 import { getPlayerSeasonHistory } from "./playerHistory";
@@ -87,17 +88,18 @@ export function getNextBidAmount(currentBid: number): number {
 }
 
 export function roundDownToLegalBid(basePrice: number, requestedAmount: number): number {
-  if (requestedAmount <= basePrice) return basePrice;
-  if (requestedAmount < 100) {
-    return Math.max(basePrice, Math.floor(requestedAmount / 5) * 5);
+  // A 125L lot visits 135, 145, ..., 195, 205. Rounding from zero
+  // would produce ceilings the auctioneer will never call.
+  let bid = basePrice;
+  for (const end of [100, 200, 500, Infinity]) {
+    if (bid >= end) continue;
+    const step = getNextBidAmount(bid) - bid;
+    const steps = Math.min(Math.ceil((end - bid) / step), Math.floor((requestedAmount - bid) / step));
+    if (steps <= 0) break;
+    bid += steps * step;
+    if (bid < end) break;
   }
-  if (requestedAmount < 200) {
-    return Math.max(basePrice, 100 + Math.floor((requestedAmount - 100) / 10) * 10);
-  }
-  if (requestedAmount < 500) {
-    return Math.max(basePrice, 200 + Math.floor((requestedAmount - 200) / 20) * 20);
-  }
-  return Math.max(basePrice, 500 + Math.floor((requestedAmount - 500) / 25) * 25);
+  return bid;
 }
 
 export function formatPrice(lakhs: number): string {
@@ -138,13 +140,19 @@ function getRoleGroup(p: Player): "WK" | "BAT" | "AR" | "PACE" | "SPIN" {
   return "BAT";
 }
 
-export function buildAuctionSets(players: Player[], isAccelerated = false): AuctionSet[] {
+export function buildAuctionSets(players: Player[], isAccelerated = false, seed?: string): AuctionSet[] {
+  const drawOrder = (pool: Player[]) => {
+    if (!seed) return shuffleArray(pool);
+    return pool.map(player => ({ player, draw: auctionDraw(seed, "order", player.id) }))
+      .sort((a,b) => a.draw - b.draw || a.player.id.localeCompare(b.player.id))
+      .map(item => item.player);
+  };
   if (isAccelerated) {
     return [
       {
         id: "accelerated",
         name: "Accelerated Auction",
-        playerIds: shuffleArray(players.map((p) => p.id)),
+        playerIds: drawOrder(players).map((p) => p.id),
         currentIndex: 0,
         isCompleted: false,
       },
@@ -190,8 +198,14 @@ export function buildAuctionSets(players: Player[], isAccelerated = false): Auct
     const upsideBonus = highUpside ? Math.min(6, Math.max(0, potential - ability) * 0.5) : 0;
     return { player, ability, reputation, highUpside, score: ability + reputation * 2 + upsideBonus };
   })
-    .filter(({ ability, reputation, highUpside }) =>
-      ability >= 81 || (reputation >= 8 && ability >= 78) || (highUpside && ability >= 75))
+    .filter(({ player, ability, reputation, highUpside }) => {
+      if (ability >= 81 || (reputation >= 8 && ability >= 78) || (highUpside && ability >= 75)) return true;
+      // A breakout international can be featured early in some auctions.
+      // The draw is independent of any club's interest and later bids.
+      if (!seed || !player.isCapped || ability < 78 || reputation < 6 || player.age > 26) return false;
+      const upside = getRawAuctionPotential(player) - ability;
+      return auctionDraw(seed, "marquee", player.id) < Math.max(0, Math.min(.7, (upside - 3) / 10));
+    })
     .sort((a, b) => b.score - a.score || b.ability - a.ability || a.player.id.localeCompare(b.player.id))
     .slice(0, 30)
     .map(({ player }) => player);
@@ -209,7 +223,7 @@ export function buildAuctionSets(players: Player[], isAccelerated = false): Auct
     rawSets.push({
       id: marqueeTiers.length === 1 ? "marquee" : `marquee_${i + 1}`,
       name: marqueeTiers.length === 1 ? "Marquee" : `Marquee Set ${String.fromCharCode(65 + i)}`,
-      pool: shuffleArray(chunk),
+      pool: drawOrder(chunk),
     });
   });
 
@@ -252,7 +266,7 @@ export function buildAuctionSets(players: Player[], isAccelerated = false): Auct
           name: single
             ? `${titleCase} ${title}`
             : `${titleCase} ${title} Set ${String.fromCharCode(65 + tier)}`,
-          pool: shuffleArray(chunk),
+          pool: drawOrder(chunk),
         });
       });
     }
@@ -294,48 +308,44 @@ export function canTeamBidOnPlayer(
   return { canBid: true };
 }
 
+/** Amount in lakhs that must stay available after bidding on this lot.
+ * Use the same calculation for the AI ceiling and for the live bid gate.
+ * A domestic keeper can also fill one of the specialist batting places. */
+export function reserveForSquad(
+  team: Team, squad: Player[], mode: "planned" | "accelerated-5-plus-5", purchase?: Player,
+): number {
+  const after = purchase && !team.squad.includes(purchase.id) ? [...squad, purchase] : squad;
+  const domestic = domesticBattingNeeds(after);
+  const localSlots = mode === "planned" ? domestic.specialists
+    : purchase ? Math.max(domestic.starters, domestic.core) : 0;
+  const bowlers = after.filter(p => p.role === "Pace Bowler" || p.role === "Spin Bowler").length;
+  const batters = after.filter(p => p.role === "Batsman" || p.role === "WK-Batsman").length;
+  const battingSlots = Math.max(5 - batters, after.some(isKeeper) ? 0 : 1, localSlots);
+  const roles = Math.max(0, 5 - bowlers) + battingSlots;
+  const minimum = (team.minSquadSize ?? 18) - team.squad.length - 1;
+  return Math.max(0, minimum, roles - (purchase ? 0 : 1)) * 50;
+}
+
 export function canTeamAffordBid(
   team: Team,
   bidAmount: number,
   players?: Record<string, Player>,
-  compositionMode: "original" | "accelerated-5-plus-5" = "original",
+  compositionMode: "original" | "accelerated-5-plus-5" | "planned" = "original",
   purchase?: Player
 ): boolean {
-  // Purse Reserve Rule: must keep at least 30 Lakhs for each remaining slot to reach the minimum players
-  // AND satisfy the 5 specialist bowler requirement, 2 spinners, 2 keepers, 4 Indian bowlers, and 5 Indian batters > 74 (with 3 > 77).
+  // Reserve 50 lakh per remaining place. Count overlapping positions once.
   const minSquad = team.minSquadSize ?? 18;
   let slotsNeeded = Math.max(0, minSquad - team.squad.length - 1);
   if (players) {
     const squadPlayers = team.squad.map(id => players[id]).filter(Boolean);
+    if (compositionMode !== "original") {
+      return team.remainingPurse - bidAmount >= reserveForSquad(team, squadPlayers, compositionMode, purchase);
+    }
     if (purchase && !team.squad.includes(purchase.id)) squadPlayers.push(purchase);
     const buying = purchase ? 1 : 0;
     const domesticNeeds = domesticBattingNeeds(squadPlayers);
     const bowlersCount = squadPlayers.filter(p => p.role === "Pace Bowler" || p.role === "Spin Bowler").length;
     const keepersCount = squadPlayers.filter(isKeeper).length;
-
-    if (compositionMode === "accelerated-5-plus-5") {
-      // Accelerated auction: only protect enough purse to finish a legal squad
-      // with 5 specialist bowlers, 5 specialist batters (WKs included), and 1 WK.
-      // AI purchases also reserve room for the remaining domestic batting core.
-      const specialistBattersCount = squadPlayers.filter(
-        p => p.role === "Batsman" || p.role === "WK-Batsman"
-      ).length;
-      const bowlerSlotsNeeded = Math.max(0, 5 - bowlersCount);
-      const batterKeeperSlotsNeeded = Math.max(
-        Math.max(0, 5 - specialistBattersCount),
-        Math.max(0, 1 - keepersCount),
-        purchase ? domesticNeeds.starters : 0,
-        purchase ? domesticNeeds.core : 0
-      );
-      const compositionSlotsNeeded = bowlerSlotsNeeded + batterKeeperSlotsNeeded;
-      const protectedSlotsAfterPurchase = Math.max(
-        0,
-        minSquad - team.squad.length - 1,
-        compositionSlotsNeeded - (1 - buying)
-      );
-
-      return team.remainingPurse - bidAmount >= protectedSlotsAfterPurchase * 50;
-    }
 
     const fullTimeKeepersCount = squadPlayers.filter(isFullTimeKeeper).length;
     const spinnersCount = squadPlayers.filter(p => p.role === "Spin Bowler").length;
@@ -356,11 +366,7 @@ export function canTeamAffordBid(
     const roleSlotsNeeded = bowlerSlotsNeeded + batterKeeperSlotsNeeded;
     slotsNeeded = Math.max(0, minSquad - team.squad.length - 1, roleSlotsNeeded - (1 - buying));
   }
-  const reservePerSlot = (team.squad.length >= 16) ? 50 : 50; // Required reserve is 50L per slot
-  const fillerSlotsNeeded = Math.max(0, minSquad - team.squad.length - 1);
-  const fillerReserve = fillerSlotsNeeded * 30; // Hard reserve only for the official 18-player minimum
-  const reserve = Math.max(Math.max(0, slotsNeeded) * reservePerSlot, fillerReserve);
-  return team.remainingPurse - bidAmount >= reserve;
+  return team.remainingPurse - bidAmount >= slotsNeeded * 50;
 }
 
 export function getSquadConstraintWarnings(team: Team, players: Record<string, Player>): string[] {

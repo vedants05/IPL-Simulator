@@ -1,4 +1,5 @@
 import type { Player } from "@/lib/types";
+import { paceSelectionBonus } from "./paceExperience";
 
 import { MIN_BOWLING_OPTION_RATING } from "./lineupPlanner";
 import { findSpecialOpenerPair, SPECIAL_OPENER_PAIRS } from "./openerPairs";
@@ -851,7 +852,7 @@ function selectionScore(player: Player, mode: AiLineupMode): number {
     : 0;
   // Give a close selection call to a player who can bat deep and bowl.
   const lowerOrderBonus = isLowerOrderAllRounder(player) && countsForBattingDepth(player) && isAiBowlingOption(player) ? 1_500 : 0;
-  return abilityScore + planFit + indianAllRounderBonus + keeperBonus + lowerOrderBonus;
+  return abilityScore + planFit + indianAllRounderBonus + keeperBonus + lowerOrderBonus + 1000 * paceSelectionBonus(player);
 }
 
 function lineupScore(selected: readonly Player[], mode: AiLineupMode): number {
@@ -905,37 +906,49 @@ export function hasBaseBalance(selected: readonly Player[], mode: AiLineupMode) 
 interface SelectionSearchState {
   players: Player[];
   additiveScore: number;
+  counts: number[];
 }
 
-function selectionStateKey(selected: readonly Player[]): string {
-  const allRounders = selected.filter((player) => player.role === "All-Rounder");
-  const hasPace = selected.some((player) => (
-    isAiBowlingOption(player)
-    && (player.role === "Pace Bowler" || player.bowlingStyle === "Pacer")
-  ));
-  const hasSpin = selected.some((player) => (
-    isAiBowlingOption(player)
-    && (player.role === "Spin Bowler" || player.bowlingStyle === "Spinner")
-  ));
+// The auction checks hundreds of possible signings with this same search.
+// Each dimension is a capped count. Compute the flags once per player and
+// update the counts incrementally instead of rescanning every partial XI.
+const selectionDimensions: [number, (player: Player) => boolean][] = [
+  [11, isOverseas],
+  [1, isKeeper],
+  [9, countsForBattingDepth],
+  [6, isAiBowlingOption],
+  [MIN_GENUINE_BATTERS, isGenuineBatter],
+  [MAX_SPECIALIST_BOWLERS + 1, isSpecialistBowler],
+  [4, p => p.role === "All-Rounder"],
+  [2, isOpeningOnly],
+  [2, p => p.role === "All-Rounder" && p.currentBatting > 75],
+  [4, p => isAiBowlingOption(p) && p.currentBowling >= 75],
+  [5, p => isAiBowlingOption(p) && p.currentBowling >= 70],
+  [1, p => p.role === "All-Rounder" && p.currentBowling >= 80],
+  [2, p => p.role === "All-Rounder" && p.currentBowling >= 75],
+  [1, p => isAiBowlingOption(p) && (p.role === "Pace Bowler" || p.bowlingStyle === "Pacer")],
+  [1, p => isAiBowlingOption(p) && (p.role === "Spin Bowler" || p.bowlingStyle === "Spinner")],
+];
 
-  return [
-    selected.length,
-    selected.filter(isOverseas).length,
-    Number(selected.some(isKeeper)),
-    Math.min(9, selected.filter(countsForBattingDepth).length),
-    Math.min(6, selected.filter(isAiBowlingOption).length),
-    Math.min(MIN_GENUINE_BATTERS, selected.filter(isGenuineBatter).length),
-    Math.min(MAX_SPECIALIST_BOWLERS + 1, selected.filter(isSpecialistBowler).length),
-    Math.min(4, allRounders.length),
-    Math.min(2, selected.filter(isOpeningOnly).length),
-    Math.min(2, allRounders.filter((player) => (player.currentBatting ?? 0) > 75).length),
-    Math.min(4, selected.filter((player) => isAiBowlingOption(player) && (player.currentBowling ?? 0) >= 75).length),
-    Math.min(5, selected.filter((player) => isAiBowlingOption(player) && (player.currentBowling ?? 0) >= 70).length),
-    Number(allRounders.some((player) => (player.currentBowling ?? 0) >= 80)),
-    Math.min(2, allRounders.filter((player) => (player.currentBowling ?? 0) >= 75).length),
-    Number(hasPace),
-    Number(hasSpin),
-  ].join("|");
+const selectionLimits = selectionDimensions.map(([limit]) => limit);
+function selectionFlags(player: Player) {
+  return selectionDimensions.map(([, test]) => Number(test(player)));
+}
+
+// Mixed-radix encoding of the same count tuple, including the XI size.
+// 12 sizes * product(limit + 1) fits exactly in a JS safe integer.
+function selectionStateKey(size: number, counts: number[]): number {
+  let key = size;
+  for (let i = 0; i < counts.length; i++) key = key * (selectionLimits[i] + 1) + counts[i];
+  return key;
+}
+
+function addSelectionFlags(counts: number[], flags: number[]) {
+  const next = counts.slice();
+  for (let i = 0; i < counts.length; i++) {
+    if (flags[i] && counts[i] < selectionLimits[i]) next[i]++;
+  }
+  return next;
 }
 
 function additiveSelectionScore(player: Player, mode: AiLineupMode): number {
@@ -1018,31 +1031,30 @@ function selectStartingPlayers(
     }
   };
 
-  let states = new Map<string, SelectionSearchState>();
+  let states = new Map<number, SelectionSearchState>();
   const mandatoryState: SelectionSearchState = {
     players: [...mandatory],
-    additiveScore: mandatory.reduce(
-      (total, player) => total + additiveSelectionScore(player, mode),
-      0,
-    ),
+    additiveScore: mandatory.reduce((total, player) => total + additiveSelectionScore(player, mode), 0),
+    counts: mandatory.reduce((counts, player) => addSelectionFlags(counts, selectionFlags(player)), selectionLimits.map(() => 0)),
   };
-  states.set(selectionStateKey(mandatoryState.players), mandatoryState);
+  states.set(selectionStateKey(mandatory.length, mandatoryState.counts), mandatoryState);
 
+  const maxOverseas = worldRules().maxOverseasInXI;
   optional.forEach((player) => {
-    const nextStates = new Map<string, SelectionSearchState>(states);
+    const nextStates = new Map(states);
+    const flags = selectionFlags(player);
+    const score = additiveSelectionScore(player, mode);
     states.forEach((state) => {
       if (state.players.length >= 11) return;
-      if (isOverseas(player) && state.players.filter(isOverseas).length >= worldRules().maxOverseasInXI) return;
+      if (isOverseas(player) && state.counts[0] >= maxOverseas) return;
       if (player.onlyOpensOrBenched && state.players.filter((p) => p.onlyOpensOrBenched).length >= 2) return;
 
-      const included: SelectionSearchState = {
-        players: [...state.players, player],
-        additiveScore: state.additiveScore + additiveSelectionScore(player, mode),
-      };
-      const key = selectionStateKey(included.players);
+      const counts = addSelectionFlags(state.counts, flags);
+      const key = selectionStateKey(state.players.length + 1, counts);
       const existing = nextStates.get(key);
-      if (!existing || included.additiveScore > existing.additiveScore) {
-        nextStates.set(key, included);
+      const additiveScore = state.additiveScore + score;
+      if (!existing || additiveScore > existing.additiveScore) {
+        nextStates.set(key, { players: [...state.players, player], additiveScore, counts });
       }
     });
     states = nextStates;
@@ -2034,7 +2046,7 @@ function reciprocalMatchPlans(squad: readonly Player[], starters: Player[], batF
         || batter.id === keeper?.id || (batter.reputation ?? 0) >= 10) continue;
       if (isAiBowlingOption(batter) && batter.currentBowling >= bowler.currentBowling) continue;
       const fieldingXI = starters.map(p => p === batter ? bowler : p);
-      const bowling = fieldingXI.filter(isAiBowlingOption).map(p => p.currentBowling).sort((a, b) => b - a);
+      const bowling = fieldingXI.filter(isAiBowlingOption).map(p => p.currentBowling + paceSelectionBonus(p)).sort((a, b) => b - a);
       if (bowling.length < 5) continue;
       const bowlingStrength = bowling.slice(0, 5).reduce((sum, rating) => sum + rating, 0);
       const depth = fieldingXI.filter(countsForBattingDepth).length;

@@ -1,3 +1,4 @@
+import { agingDecline, roleDeclineBase } from "./abilityAging";
 import { calculateCaptaincyDevelopment, captaincyAptitude, captaincyExperienceFloor, recordedCaptaincyExperience, reconcileCaptaincyDevelopment } from "./captaincyDevelopment";
 export { calculateCaptaincyDevelopment, type CaptaincyDevelopmentInput } from "./captaincyDevelopment";
 import type {
@@ -1082,20 +1083,7 @@ export function calculateBowlingSeasonPerformance(stats: CareerSeasonPerformance
   return volume * 0.3 + strikeRate * 0.2 + economy * 0.25 + dotScore * 0.15 + impact * 0.1;
 }
 
-function roleDeclineBase(player: Player, skill: "batting" | "bowling"): number {
-  if (skill === "bowling") {
-    if (player.role === "Spin Bowler" || (player.role === "All-Rounder" && player.bowlingStyle === "Spinner")) return 0.72;
-    if (player.role === "Pace Bowler" || (player.role === "All-Rounder" && player.bowlingStyle === "Pacer")) return 1.16;
-    return 0.9;
-  }
-  if (player.role === "WK-Batsman") return 1.05;
-  return 0.92;
-}
 
-function agingDecline(age: number): number {
-  const yearsIntoDecline = Math.max(0, age - 32);
-  return 0.15 * ((1.32 ** yearsIntoDecline - 1) / 0.32);
-}
 
 function performanceProtection(performance: number, age: number): number {
   const raw = interpolateAnchors(performance, [

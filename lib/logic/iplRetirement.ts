@@ -3,6 +3,7 @@ import type { IplRetirement, Player, Team } from "../types";
 const openingRetirements: Readonly<Record<string, Pick<IplRetirement, "formerTeamId" | "reason">>> = {
   "marco-jansen": { formerTeamId: "PBKS", reason: "international-focus" },
   "mitchell-marsh": { formerTeamId: "LSG", reason: "personal" },
+  "liam-livingstone": { formerTeamId: "CSK", reason: "personal" },
 };
 
 export function recordIplRetirement(

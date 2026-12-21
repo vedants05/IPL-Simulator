@@ -213,6 +213,22 @@ html[data-ui-design="sidebar"] .league-history-columns {
   grid-template-columns: 4rem minmax(14rem, 1.7fr) repeat(4, minmax(6.75rem, .75fr)) 2rem;
 }
 
+.auction-summary { container: auction-results / inline-size; }
+@container auction-results (min-width: 75rem) {
+  html:not([data-ui-design="sidebar"]) .auction-summary-content {
+    max-width: min(72rem, 100cqw - 23rem);
+  }
+  html:not([data-ui-design="sidebar"]) .auction-potential-xii {
+    position: absolute;
+    top: 0;
+    width: max-content;
+    min-width: 170px;
+    max-width: max(11.5rem, 50cqw - 36rem);
+  }
+  .auction-squad-layout[data-side="left"] .auction-potential-xii { right: calc(100% + 1.25rem); }
+  .auction-squad-layout[data-side="right"] .auction-potential-xii { left: calc(100% + 1.25rem); }
+}
+
 /* Auction results reserve space for each Potential XII inside the page.
    The original floating tiles otherwise extend behind the sidebar or offscreen. */
 html[data-ui-design="sidebar"] .app-canvas .auction-summary {
@@ -233,7 +249,7 @@ html[data-ui-design="sidebar"] .auction-squads-grid {
 }
 html[data-ui-design="sidebar"] .auction-squad-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 180px;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%);
   align-items: start;
   gap: 10px;
   min-width: 0;

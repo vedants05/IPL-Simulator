@@ -1,10 +1,11 @@
 import { applyOpeningRetentionContracts, OPENING_PLAYER_PROFILES } from "../data/openingRetentionRoster";
+import { correctOpeningPotential, openingBattingRatings } from "../data/openingRatings";
 import { isRemovedPlayingProfile } from "../data/removedPlayingProfiles";
 import { correctIplCareerStats } from "../data/iplCareerCorrections";
 import { sourceT20IRetirement } from '../data/t20iRetirementStatus';
 import { Player, Nationality, Role, Potential, BowlingType, IPLStats, T20IStats } from "../types";
 import { calculateBasePrice } from "../logic/playerBasePrice";
-import { correctNamanDhirBattingPosition, correctNarineBattingPosition, correctWillJacksOpeningRole, enforceBattingPositionEligibility } from "../logic/playerBattingPositions";
+import { correctNumberSevenBattingPosition, correctNarineBattingPosition, correctWillJacksOpeningRole, enforceBattingPositionEligibility } from "../logic/playerBattingPositions";
 
 export { calculateBasePrice } from "../logic/playerBasePrice";
 
@@ -68,6 +69,38 @@ function readBoolean(value: unknown): boolean {
   return false;
 }
 
+// Also used by the offline opening fixture, which already contains mapped rows.
+const revisedOpeningSkills = {
+  currentBatting: 78, potentialBatting: 88, currentBowling: 73, potentialBowling: 78,
+};
+const stokesCaptaincy = 92;
+const reviewedAuctionRatings: Record<string, Partial<Pick<Player,
+  "currentBatting" | "potentialBatting" | "currentBowling" | "potentialBowling">>> = {
+  ...openingBattingRatings,
+  "avesh-khan": { currentBowling: 80, potentialBowling: 80 },
+  "akash-deep": { currentBowling: 76, potentialBowling: 76 },
+  "shai-hope": { currentBatting: 81, potentialBatting: 83, currentBowling: 0, potentialBowling: 0 },
+  "mahli-beardman": { currentBowling: 76, potentialBowling: 87 },
+  "shamar-joseph": { currentBowling: 78 },
+  "nathan-smith": { currentBowling: 79 },
+  "nikhil-chaudhary": { currentBowling: 71, potentialBowling: 71 },
+  "dan-lawrence": { currentBatting: 78 },
+  "jj-basson": { currentBowling: 74, potentialBowling: 87 },
+};
+
+const bassonProfile = {
+  name: "JJ Basson", nationality: "South Africa", overseas_status: "Overseas",
+  age: 18, date_of_birth: "2008-04-07", status: "Uncapped", primary_role: "Bowler (Pace)",
+  batting_hand: "LHB", bowling_hand: "Left", bowling_type: "Pacer", bowling_usage: "frontline",
+  current_batting: 25, potential_batting: 33, current_bowling: 74, potential_bowling: 87,
+  batting_aggression: 45, powerplay_batting: 42, middle_overs_batting: 40, death_batting: 44,
+  powerplay_bowling: 58, middle_overs_bowling: 48, death_bowling: 51,
+  stamina: 42, consistency: 48, professionalism: 58, injury_proneness: 45,
+  pace_rating: 47, spin_rating: 44, pace_speed_band: "fast_medium",
+  big_match_rating: 47, pressure_rating: 49, fielding_rating: 59,
+  wicketkeeping_rating: 30, reputation: 3, captaincy: 38,
+};
+
 export function mapRowsToPlayers(data: any[]): Player[] {
   const openingProfiles = new Map(OPENING_PLAYER_PROFILES.map(profile => [profile.name, profile]));
   const seenIds = new Set<string>();
@@ -90,10 +123,11 @@ export function mapRowsToPlayers(data: any[]): Player[] {
     const bowlHand = (row.bowling_hand || "").toLowerCase().includes("left") ? "Left-hand" : (row.bowling_hand || "").toLowerCase().includes("right") ? "Right-hand" : null;
 
     const isGurnoorBrar = name === "Gurnoor Singh Brar";
-    const curBat = parseInt(row.current_batting) || 0;
-    const potBat = parseInt(row.potential_batting) || 0;
-    const curBowl = isGurnoorBrar ? 78 : parseInt(row.current_bowling) || 0;
-    const potBowl = isGurnoorBrar ? 84 : parseInt(row.potential_bowling) || 0;
+    const isRachinRavindra = name === "Rachin Ravindra";
+    const curBat = isRachinRavindra ? revisedOpeningSkills.currentBatting : parseInt(row.current_batting) || 0;
+    const potBat = isRachinRavindra ? revisedOpeningSkills.potentialBatting : parseInt(row.potential_batting) || 0;
+    const curBowl = isRachinRavindra ? revisedOpeningSkills.currentBowling : isGurnoorBrar ? 78 : parseInt(row.current_bowling) || 0;
+    const potBowl = isRachinRavindra ? revisedOpeningSkills.potentialBowling : isGurnoorBrar ? 84 : parseInt(row.potential_bowling) || 0;
     
     const reputation = parseInt(row.reputation) || 5;
     const isWicketkeeper = row.can_keep_wickets === true;
@@ -106,7 +140,7 @@ export function mapRowsToPlayers(data: any[]): Player[] {
     const isAnukul = name === "Anukul Roy";
     const isCoreBatter = isRishabhPant ? true : (isRiyanParag ? true : (isAnukul ? false : row.core_batter === true));
     const onlyOpensOrBenched = name === "Finn Allen" ? true : row.only_opener === true;
-    const captaincy = parseInt(row.captaincy) || 50;
+    const captaincy = name === "Ben Stokes" ? stokesCaptaincy : parseInt(row.captaincy) || 50;
     // The source field is a positive desire flag. A false value means that the
     // player must not be offered IPL captaincy.
     const isIplCaptaincyUnavailable = row.ipl_captain_desire === false;
@@ -331,21 +365,46 @@ export function mapRowsToPlayers(data: any[]): Player[] {
         t20iStats,
       }));
     });
-  return players.map(correctNarineBattingPosition).map(correctNamanDhirBattingPosition);
+  return players.map(correctNarineBattingPosition).map(correctNumberSevenBattingPosition);
 }
 
-import { correctOpeningPotential } from "../data/openingRatings";
 
 export function withOpeningRoster(players: Player[]): Player[] {
   const ids = new Set(players.map(player => player.id));
-  const missing = OPENING_PLAYER_PROFILES.filter(profile => !ids.has(toSlug(profile.name)));
+  const missing = [...OPENING_PLAYER_PROFILES, bassonProfile].filter(profile => !ids.has(toSlug(profile.name)));
   return applyOpeningRetentionContracts(
     [...players, ...mapRowsToPlayers(missing)]
       .filter(player => !isRemovedPlayingProfile(player.id, player.name))
+      .map((player): Player => {
+        // Apply the reviewed opening profile to both roster sources.
+        if (player.id === "shai-hope") {
+          return {
+            ...player,
+            bowlingUsage: "does_not_bowl", bowlingEconomyControl: undefined,
+            wicketkeepingRating: 82, fieldingRating: 75, captaincy: 83, reputation: 7,
+            battingAggression: 68, aggression: 68, battingConsistency: 67, stamina: 67,
+            pressureRating: 78, bigMatchRating: 76,
+            powerplayBatting: 55, middleOversBatting: 62, deathBatting: 51,
+            injuryProneness: 38, paceRating: 63, spinRating: 61,
+          };
+        }
+        if (player.id === "ben-stokes") return {...player, captaincy: stokesCaptaincy};
+        if (player.id !== "rachin-ravindra") return player;
+        const {currentBatting, potentialBatting, currentBowling, potentialBowling} = revisedOpeningSkills;
+        return {...player, ...revisedOpeningSkills,
+          potential: genPotential(currentBatting,potentialBatting,currentBowling,potentialBowling,player.age)};
+      })
+      .map(player => {
+        const ratings = reviewedAuctionRatings[player.id];
+        if (!ratings) return player;
+        const updated = { ...player, ...ratings };
+        return { ...updated, potential: genPotential(updated.currentBatting, updated.potentialBatting,
+          updated.currentBowling, updated.potentialBowling, updated.age) };
+      })
       .map(correctOpeningPotential)
       .map(correctIplCareerStats)
       .map(correctNarineBattingPosition)
-      .map(correctNamanDhirBattingPosition),
+      .map(correctNumberSevenBattingPosition),
   );
 }
 let serverCachedPlayers: Player[] | null = null;
@@ -360,7 +419,9 @@ export async function fetchRosterUpdate(etag?: string) {
     if (!response.ok) throw new Error("Unable to check roster updates");
     const data = await response.json();
     if (!Array.isArray(data) || !data.length) throw new Error("The roster is empty");
-    clientCachedPlayers = (data as Player[]).map(correctWillJacksOpeningRole);
+    clientCachedPlayers = (data as Player[])
+      .filter(player => !isRemovedPlayingProfile(player.id, player.name))
+      .map(correctWillJacksOpeningRole);
     return {players:clientCachedPlayers, etag:response.headers.get("etag") ?? undefined};
   } finally { clearTimeout(timeout); }
 }

@@ -6,12 +6,11 @@ Module._load=function(request,...args){
  if(request.includes('storage/gameStateStorage'))return {gameStatePersistStorage:{getItem:async()=>null,setItem:async()=>{},removeItem:async()=>{}}};
  return load.call(this,request,...args);
 };
-globalThis.window={setTimeout};
+globalThis.window ??= {setTimeout};
 const {useGameStore:store}=require('../lib/store/gameStore');
 const sim=require('../lib/logic/matchSimulation');
 const ai=require('../lib/logic/aiLineupSelector');
 const automatic=require('../lib/logic/automaticLineupBuilder');
-const {validateLineup}=require('../lib/logic/lineupPlanner');
 const awards=require('../lib/logic/seasonAwards');
 const pitchData=require('../lib/data/pitchCurator');
 const ground=require('../lib/logic/stadiumManagement');
@@ -20,6 +19,7 @@ const snapshot=JSON.parse(fs.readFileSync('calibration/results/league-realism-in
 const source=fs.readFileSync('app/game/overview/page.tsx','utf8');
 const ast=ts.createSourceFile('page.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 function pageFunction(name,context){
+ context={...require('../lib/logic/worldRules'),...context};
  let expression;
  function visit(node){
   if(ts.isVariableDeclaration(node)&&node.name.getText(ast)===name&&node.initializer)expression=node.initializer.getText(ast);
@@ -59,18 +59,18 @@ function runSeason(year,seed){
  const form=pageFunction('getRecentFormAdjustments',{fixtures});
  let stats={};
  const squad=(id)=>teams[id].squad.map(id=>players[id]).filter(p=>p&&!store.getState().activeInjuries[p.id]);
- const tune=pageFunction('tuneAiPlanForPitch',{players,getSelectableTeamSquad:squad,...automatic,validateLineup,getPlayerRating:p=>Math.max(p.currentBatting,p.currentBowling)});
- const positions={};
+ const positions={},injuredFixtures={};
  function plans(id,pitch){
   const full=teams[id].squad.map(id=>players[id]).filter(Boolean);
   const injuries=store.getState().activeInjuries;
   const healthy=squad(id);
+  for(const p of full) if(injuries[p.id]) injuredFixtures[p.id]=(injuredFixtures[p.id]??0)+1;
   const available=healthy.length>=16?healthy:full.filter(p=>!injuries[p.id]||injuries[p.id].severity==='minor');
   if(available.length<12)throw Error('Too few available '+id);
   const recommended=ai.buildAiMatchLineups(available),selection=automatic.buildAutomaticLineupSelection(available);
   const protectedIds=new Set([recommended.battingFirst.captainId,recommended.battingFirst.viceCaptainId,recommended.bowlingFirst.captainId,recommended.bowlingFirst.viceCaptainId].filter(Boolean));
-  const bat=tune(selection.battingFirstXI,selection.battingFirstImpactSubs,'battingFirst',pitch,protectedIds);
-  const bowl=tune(selection.bowlingFirstXI,selection.bowlingFirstImpactSubs,'bowlingFirst',pitch,protectedIds);
+  const bat={startingXI:selection.battingFirstXI,impactSubs:selection.battingFirstImpactSubs};
+  const bowl={startingXI:selection.bowlingFirstXI,impactSubs:selection.bowlingFirstImpactSubs};
   const rec=ai.reconcileBowlingFirstImpactPlan(available,bowl.startingXI,bowl.impactSubs,protectedIds,{impactPlayerId:recommended.bowlingFirst.impactPlayerId,outgoingPlayerId:recommended.bowlingFirst.likelyOutgoingPlayerId,battingPosition:recommended.bowlingFirst.impactBattingPosition});
   const p=(v,r,impact,out,pos)=>toPlan(v.startingXI,v.impactSubs,impact,out,pos,r.captainId,r.viceCaptainId);
   return {teamId:id,isUserControlled:false,tactics:sim.createIntelligentAiTactics(teams[id],pitch,store.getState().careerStaff),
@@ -105,7 +105,7 @@ function runSeason(year,seed){
  const q2=play({...ko[2],teamA:top[0]===q1?top[1]:top[0],teamB:elim});
  play({...ko[3],teamA:q1,teamB:q2});
  if(fixtures.length!==74||table.some(t=>t.played!==14))throw Error('Incomplete season');
- return {stats,fixtures,standings:standings(fixtures),positions,summary:summary(stats,fixtures),leagueSummary:summary(statsFromFixtures(fixtures.filter(f=>!f.stage),players),fixtures.filter(f=>!f.stage))};
+ return {stats,fixtures,standings:standings(fixtures),positions,injuredFixtures,summary:summary(stats,fixtures),leagueSummary:summary(statsFromFixtures(fixtures.filter(f=>!f.stage),players),fixtures.filter(f=>!f.stage))};
 }
 async function main(){
  const count=Number(process.env.CAREER_AUDIT_SAVES??10),out=process.env.CAREER_AUDIT_OUT??'calibration/results/consecutive-careers';fs.mkdirSync(out,{recursive:true});
@@ -123,10 +123,11 @@ async function main(){
   const auction={type:s.auction.type,season:s.auction.season,phase:s.auction.phase,sold:s.auction.soldPlayerIds.length,unsold:s.auction.unsoldPlayerIds.length,squads:Object.values(s.teams).map(t=>({team:t.id,size:t.squad.length,ids:t.squad}))};
   const after=runSeason(2028,seed);
   const pack=r=>({summary:r.summary,leagueSummary:r.leagueSummary,stats:r.stats,positions:r.positions,fixtures:r.fixtures.map(({simulation,scorecard,...f})=>f)});
-  const report={save:n,seed,userTeam:s.userTeamId,before:pack(before),auction,after:pack(after),method:'Consecutive archive/postseason/retention/mega-auction paths. Page functions extracted at runtime for stats, pitch tuning, form and standings. Per-fixture AI selection/tactics, staff and injury processing. Default venues, no interactive user decisions or international calendar/trades.'};
+  const report={save:n,seed,userTeam:s.userTeamId,before:pack(before),auction,after:pack(after),method:'Consecutive archive/postseason/retention/mega-auction paths. Page functions extracted at runtime for stats, form and standings. Per-fixture AI selection/tactics, staff and injury processing. Default venues, no interactive user decisions or international calendar/trades.'};
   reports.push(report);fs.writeFileSync(path.join(out,`save-${n}.json`),JSON.stringify(report,null,2));
   fs.writeFileSync(path.join(out,'summary.json'),JSON.stringify(reports.map(({before,after,auction,...r})=>({...r,before:before.summary,after:after.summary,leagueBefore:before.leagueSummary,leagueAfter:after.leagueSummary,auction})),null,2));
   console.log(JSON.stringify({save:n,stage:'2028 complete',runs:after.summary.leadingRuns,wickets:after.summary.leadingWickets,auctionSold:auction.sold}));
  }
 }
-main().catch(e=>{console.error(e);process.exitCode=1;});
+module.exports={runSeason};
+if (!module.parent || process.argv.slice(2).some(arg=>path.resolve(arg)===__filename)) main().catch(e=>{console.error(e);process.exitCode=1;});

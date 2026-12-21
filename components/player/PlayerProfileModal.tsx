@@ -918,7 +918,7 @@ export function PlayerProfileModal({
           <div className="min-w-0 flex-1">
             <div className="mb-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
               <p className="inline-flex items-center font-space-mono text-[12px] font-bold uppercase text-text-secondary sm:text-[13px]">
-                {detailedPlayer.role}<span className="mx-0.5">·</span>{currentTeam ? (
+                {detailedPlayer.role}<span className="mx-0.5">·</span>{detailedPlayer.isIplRetired ? "Retired from IPL" : currentTeam ? (
                   <Link
                     href={`/game/teams/${encodeURIComponent(currentTeam.id)}`}
                     aria-label={currentTeam.name}
