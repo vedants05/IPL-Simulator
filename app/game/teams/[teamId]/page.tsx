@@ -253,11 +253,11 @@ function MetricCard({
   return (
     <div className="min-w-0 border border-border bg-surface p-3 shadow-sm">
       <div className="flex items-center justify-between gap-3">
-        <span className="font-space-mono text-[8px] font-bold uppercase tracking-[0.14em] text-text-secondary">{label}</span>
+        <span className="font-space-mono text-[clamp(9px,0.7vw,12px)] font-bold uppercase tracking-[0.14em] text-text-secondary">{label}</span>
         <Icon className="size-3 text-accent" aria-hidden="true" />
       </div>
-      <div className="mt-1.5 truncate font-anton text-[22px] uppercase leading-none text-text-primary">{value}</div>
-      <div className="mt-1 truncate font-space-mono text-[7px] uppercase text-text-secondary">{detail}</div>
+      <div className="mt-1.5 truncate font-anton text-[clamp(22px,1.6vw,30px)] uppercase leading-none text-text-primary">{value}</div>
+      <div className="mt-1 truncate font-space-mono text-[clamp(9px,0.65vw,12px)] uppercase text-text-secondary">{detail}</div>
     </div>
   );
 }
@@ -747,6 +747,12 @@ function MountedTeamProfilePage() {
       const pitchId = stadium ? homePitchSelections[stadium.teamId] ?? stadium.defaultPitchId : undefined;
       const pitch = stadium && pitchId ? getCuratorPitch(pitchId) ?? (customPitchesByTeam[stadium.teamId] ?? []).find(item => item.id === pitchId) ?? getDefaultCuratorPitch(stadium.teamId) : undefined;
       const protectedIds = new Set([generated.battingFirst.captainId, generated.battingFirst.viceCaptainId, generated.bowlingFirst.captainId, generated.bowlingFirst.viceCaptainId].filter((id): id is string => Boolean(id)));
+      if (team.id === "KKR" && designatedCaptainId === "ben-stokes" &&
+          matchSquad.some(player => player.id === "ben-stokes" && player.isOpener)) {
+        for (const id of ["finn-allen", "sunil-narine"]) {
+          if (generated.battingFirst.startingXI.includes(id) || generated.bowlingFirst.startingXI.includes(id)) protectedIds.add(id);
+        }
+      }
       const bat = aiLineupLogic.tuneAiLineupForPitch({ startingXI: selection.battingFirstXI, impactSubs: selection.battingFirstImpactSubs, mode: "battingFirst", pitch, squad: matchSquad, protectedIds });
       const bowl = aiLineupLogic.tuneAiLineupForPitch({ startingXI: selection.bowlingFirstXI, impactSubs: selection.bowlingFirstImpactSubs, mode: "bowlingFirst", pitch, squad: matchSquad, protectedIds });
       const bowlImpact = worldRules().impactPlayerEnabled ? aiLineupLogic.reconcileBowlingFirstImpactPlan(matchSquad, bowl.startingXI, bowl.impactSubs, protectedIds, {
@@ -1430,14 +1436,14 @@ function MountedTeamProfilePage() {
             </div>
 
             <div className="grid min-h-0 flex-1 grid-cols-[1.1fr_0.9fr_1fr] gap-3">
-              <section className="flex min-h-0 flex-col gap-1.5 overflow-hidden border border-border bg-surface p-2.5">
-                <div>
-                  <p className="font-space-mono text-[8px] font-bold uppercase tracking-[0.15em] text-accent">Club identity</p>
-                  <h2 className="mt-0.5 font-anton text-[18px] uppercase leading-none text-text-primary">{team.shortName} details</h2>
-                  <dl className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 text-[9px] leading-tight">
+              <section className="flex min-h-0 flex-col gap-2 overflow-y-auto border border-border bg-surface p-3">
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <p className="font-space-mono text-[clamp(9px,0.7vw,12px)] font-bold uppercase tracking-[0.15em] text-accent">Club identity</p>
+                  <h2 className="mt-1 font-anton text-[clamp(18px,1.3vw,25px)] uppercase leading-none text-text-primary">{team.shortName} details</h2>
+                  <dl className="mt-2 grid min-h-0 flex-1 grid-cols-1 content-evenly gap-x-4 gap-y-1 text-[clamp(11px,0.8vw,15px)] leading-tight xl:grid-cols-2">
                     <div className="flex min-w-0 items-baseline gap-1">
                       <dt className="shrink-0 font-space-mono uppercase text-text-secondary">Home stadium</dt>
-                      <dd className="truncate font-semibold text-text-primary" title={team.homeGround}>{homeStadium ? <Link className="underline underline-offset-2" href={stadiumProfileHref(homeStadium, `/game/teams/${teamId}`)}>{team.homeGround}</Link> : team.homeGround}</dd>
+                      <dd className="min-w-0 break-words font-semibold text-text-primary" title={team.homeGround}>{homeStadium ? <Link className="underline underline-offset-2" href={stadiumProfileHref(homeStadium, `/game/teams/${teamId}`)}>{team.homeGround}</Link> : team.homeGround}</dd>
                     </div>
                     <div className="flex min-w-0 items-baseline gap-1">
                       <dt className="shrink-0 font-space-mono uppercase text-text-secondary">Capacity</dt>
@@ -1465,13 +1471,13 @@ function MountedTeamProfilePage() {
                 </div>
                 {auctionDescriptor && (
                   <div className="mt-auto shrink-0 rounded border border-border bg-bg p-2">
-                    <p className="font-space-mono text-[7.5px] font-bold uppercase tracking-wider text-accent">
+                    <p className="font-space-mono text-[clamp(9px,0.65vw,11px)] font-bold uppercase tracking-wider text-accent">
                       Auction Focus & Tendencies
                     </p>
-                    <h3 className="mt-0.5 font-anton text-[13px] uppercase leading-tight text-text-primary">
+                    <h3 className="mt-0.5 font-anton text-[clamp(14px,1vw,19px)] uppercase leading-tight text-text-primary">
                       {auctionDescriptor.title}
                     </h3>
-                    <p className="mt-0.5 font-barlow text-[10.5px] leading-snug text-text-secondary">
+                    <p className="mt-0.5 font-barlow text-[clamp(11px,0.8vw,15px)] leading-snug text-text-secondary">
                       {auctionDescriptor.detail}
                     </p>
                   </div>
@@ -1484,7 +1490,7 @@ function MountedTeamProfilePage() {
                 <div className="grid min-h-0 flex-1 grid-rows-5 gap-1 pt-2">
                   {(Object.entries(roleCounts) as Array<[Player["role"], number]>).map(([role, count]) => (
                     <div key={role} className="flex min-h-0 flex-col justify-center">
-                      <div className="mb-1 flex items-center justify-between font-space-mono text-[8px] font-bold uppercase">
+                      <div className="mb-1 flex items-center justify-between font-space-mono text-[clamp(10px,0.75vw,14px)] font-bold uppercase">
                         <span className="text-text-secondary">{ROLE_LABELS[role]}</span>
                         <span className="text-text-primary">{count}</span>
                       </div>
@@ -1517,10 +1523,10 @@ function MountedTeamProfilePage() {
                       className="relative flex min-h-0 flex-col justify-between overflow-hidden rounded-[2px] border border-border bg-bg px-2 py-1.5"
                     >
                       <div className="flex items-center">
-                        <span className="truncate font-space-mono text-[8px] font-bold uppercase tracking-[0.06em] text-text-secondary">{label}</span>
+                        <span className="truncate font-space-mono text-[clamp(9px,0.7vw,13px)] font-bold uppercase tracking-[0.06em] text-text-secondary">{label}</span>
                       </div>
                       <div className="flex min-h-0 min-w-0 flex-1 items-end justify-between gap-2 pt-1">
-                        <span className="line-clamp-2 min-w-0 pb-0.5 text-[13px] font-bold leading-[1.1] text-text-primary" title={player?.name}>
+                        <span className="line-clamp-2 min-w-0 pb-0.5 text-[clamp(13px,1vw,19px)] font-bold leading-[1.1] text-text-primary" title={player?.name}>
                           {player ? <ProfileName id={player.id} name={player.name} onOpen={openPlayer} /> : "No player"}
                         </span>
                         <span className="shrink-0 font-anton text-[28px] leading-[0.8] text-accent">
@@ -1588,7 +1594,7 @@ function MountedTeamProfilePage() {
                     })}
                   </div>
                 ) : (
-                  <p className="mt-3 text-[10px] text-text-secondary">No completed fixtures this season.</p>
+                  <p className="mt-3 text-[clamp(11px,0.8vw,15px)] text-text-secondary">No completed fixtures this season.</p>
                 )}
               </section>
 
@@ -1597,7 +1603,7 @@ function MountedTeamProfilePage() {
                 <h2 className="mt-0.5 font-anton text-[18px] uppercase leading-none text-text-primary">Next fixtures</h2>
                 <div ref={nextFixturesListRef} className="mt-1.5 grid min-h-0 flex-1 auto-rows-fr divide-y divide-border overflow-hidden">
                   {!fixturesAnnounced && (
-                    <p className="py-3 text-[10px] text-text-secondary">
+                    <p className="py-3 text-[clamp(11px,0.8vw,15px)] text-text-secondary">
                       Fixtures will be revealed on {safeDateLabel(fixtureAnnouncementDate)}.
                     </p>
                   )}
@@ -1643,7 +1649,7 @@ function MountedTeamProfilePage() {
                     ))}
                   </div>
                 ) : (
-                  <p className="mt-3 text-[10px] text-text-secondary">No season performances recorded yet.</p>
+                  <p className="mt-3 text-[clamp(11px,0.8vw,15px)] text-text-secondary">No season performances recorded yet.</p>
                 )}
               </section>
             </div>

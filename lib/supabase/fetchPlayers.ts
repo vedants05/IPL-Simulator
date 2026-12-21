@@ -2,6 +2,7 @@ import { applyOpeningRetentionContracts, OPENING_PLAYER_PROFILES } from "../data
 import { correctOpeningPotential, openingBattingRatings } from "../data/openingRatings";
 import { isRemovedPlayingProfile } from "../data/removedPlayingProfiles";
 import { correctIplCareerStats } from "../data/iplCareerCorrections";
+import { correctBenStokesIplHistory } from "../logic/playerHistory";
 import { sourceT20IRetirement } from '../data/t20iRetirementStatus';
 import { Player, Nationality, Role, Potential, BowlingType, IPLStats, T20IStats } from "../types";
 import { calculateBasePrice } from "../logic/playerBasePrice";
@@ -403,6 +404,7 @@ export function withOpeningRoster(players: Player[]): Player[] {
       })
       .map(correctOpeningPotential)
       .map(correctIplCareerStats)
+      .map(correctBenStokesIplHistory)
       .map(correctNarineBattingPosition)
       .map(correctNumberSevenBattingPosition),
   );

@@ -33,7 +33,7 @@ import { PlayerCompetitionTile } from "@/components/player/PlayerCompetitionTile
 import { isT20IRetiredOn, t20iRetirementDescription } from "@/lib/logic/internationalRetirements";
 import { getLastInternationalSelection, getInternationalCareerStatus } from "@/lib/logic/internationalCareerStatus";
 import { careerAbilityComment, summarizeCareerSeasons, getPlayerCareerStage } from "@/lib/logic/playerCareerStage";
-import { HISTORICAL_LEAGUE_HISTORY } from "@/lib/data/leagueHistory";
+import { HISTORICAL_LEAGUE_HISTORY, LEAGUE_HISTORY_TEAMS } from "@/lib/data/leagueHistory";
 import { playerHonours } from "@/lib/logic/playerHonours";
 import type { InternationalCareerState } from "@/lib/logic/international";
 import {
@@ -181,7 +181,7 @@ function FittedStatus({ text, inline = false }: { text: string; inline?: boolean
     return () => { active = false; observer.disconnect(); document.fonts.removeEventListener("loadingdone", fit); };
   }, [text]);
 
-  return <div ref={containerRef} className={inline ? "min-w-0 overflow-hidden" : "absolute inset-x-2 bottom-1.5 min-w-0 overflow-hidden"}>
+  return <div ref={containerRef} className={inline ? "min-w-0 overflow-hidden" : "mt-1 min-w-0 overflow-hidden"}>
     <span ref={measureRef} aria-hidden="true" className="pointer-events-none invisible absolute w-max whitespace-nowrap font-barlow-condensed text-[25px] font-bold tracking-tight">{text}</span>
     <p className="whitespace-nowrap pb-0.5 font-barlow-condensed font-bold leading-[1.35] tracking-tight text-accent" style={{ fontSize }}>{text}</p>
   </div>;
@@ -1383,8 +1383,8 @@ export function PlayerProfileModal({
 
             {!isRetired && profileTab === "info" && (
               <div className="col-start-3 row-span-3 row-start-1 flex min-h-0 flex-col gap-2" style={{ paddingTop: 34 / infoLayout.scale }}>
-                <div className="grid min-h-0 flex-1 grid-rows-4 gap-2">
-                  <ExpandableProfileTile key={`international career status-${viewedPlayerId}`} label="international career" fitExpandedContent fitExpandedHeight contentKey={internationalDetailTab} expandedHeight={internationalDetailTab === "selection" ? 320 : 200} expansionScale={1.4}>{(expanded) => <section data-expanded-height
+                <div className="grid min-h-0 shrink-0 auto-rows-auto gap-2">
+                  <ExpandableProfileTile key={`international career status-${viewedPlayerId}`} className="min-w-0 w-full" label="international career" fitExpandedContent fitExpandedHeight contentKey={internationalDetailTab} expandedHeight={internationalDetailTab === "selection" ? 320 : 200} expansionScale={1.4}>{(expanded) => <section data-expanded-height
                     className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded border border-border bg-bg px-2 py-1.5">
                     <h4 className="border-b border-border pb-0.5 pr-5 font-space-mono text-[9px] font-bold uppercase text-text-primary">International Career</h4>
                     {expanded ? <>
@@ -1411,7 +1411,7 @@ export function PlayerProfileModal({
                         onOpenPlayer={(id) => onOpenPlayer ? onOpenPlayer(id) : setLinkedPlayerId(id)} />}
                     </> : <FittedStatus text={internationalCareerStatus ?? "Selection Untracked"} />}
                   </section>}</ExpandableProfileTile>
-                  <ExpandableProfileTile key={`career stage-${viewedPlayerId}`} label="career stage" fitExpandedContent fitExpandedHeight expandedHeight={420} expansionScale={1.4}>{(expanded) => <section data-expanded-height
+                  <ExpandableProfileTile key={`career stage-${viewedPlayerId}`} className="min-w-0 w-full" label="career stage" fitExpandedContent fitExpandedHeight expandedHeight={420} expansionScale={1.4}>{(expanded) => <section data-expanded-height
                     className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded border border-border bg-bg px-2 py-1.5">
                     <h4 className="border-b border-border pb-0.5 pr-5 font-space-mono text-[9px] font-bold uppercase text-text-primary">Career Stage</h4>
                     {expanded ? <>
@@ -1428,7 +1428,7 @@ export function PlayerProfileModal({
                       </div>
                     </> : <FittedStatus text={careerStage ?? "Stage Untracked"} />}
                   </section>}</ExpandableProfileTile>
-                  <ExpandableProfileTile key={`hall of fame-${viewedPlayerId}`} label="ipl status" expandedWidthMultiplier={1.6} expandedHeight={200} expansionScale={1.4}>{(expanded) => <section
+                  <ExpandableProfileTile key={`hall of fame-${viewedPlayerId}`} className="min-w-0 w-full" label="ipl status" expandedWidthMultiplier={1.6} expandedHeight={200} expansionScale={1.4}>{(expanded) => <section
                     className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded border border-border bg-bg px-2 py-1.5">
                     <h4 className="border-b border-border pb-0.5 pr-5 font-space-mono text-[9px] font-bold uppercase text-text-primary">IPL Status {isHallOfFamer && <span className="ml-1 text-amber-500">· HOF Inducted</span>}</h4>
                     {expanded ? <>
@@ -1451,7 +1451,7 @@ export function PlayerProfileModal({
                       </div>
                     </> : <FittedStatus text={hallOfFameStanding(preview ? 95 : hallOfFameEvaluation?.score ?? 0)} />}
                   </section>}</ExpandableProfileTile>
-                  <ExpandableProfileTile key={`club legacy-${viewedPlayerId}`} label="club legacy" expandedWidthMultiplier={1.6} expandedHeightMultiplier={1.15}>{(expanded) => <section
+                  <ExpandableProfileTile key={`club legacy-${viewedPlayerId}`} className="min-w-0 w-full" label="club legacy" expandedWidthMultiplier={1.6} expandedHeightMultiplier={1.15}>{(expanded) => <section
                     className="relative h-full min-h-0 w-full overflow-hidden rounded border border-border bg-bg px-2 py-1.5">
                     <div className="flex items-center gap-1 border-b border-border pb-0.5 pr-5">
                       <h4 className="shrink-0 font-space-mono text-[9px] font-bold uppercase text-text-primary">Club Legacy</h4>
@@ -1473,7 +1473,7 @@ export function PlayerProfileModal({
                     })()}
                   </section>}</ExpandableProfileTile>
                 </div>
-                {viewedPlayerId && <div className="mt-auto h-[330px] shrink-0"><RecentInjuriesTile playerId={viewedPlayerId} currentDate={currentDate} previewInjuries={preview?.injuries} /></div>}
+                {viewedPlayerId && <div className="min-h-[160px] flex-1"><RecentInjuriesTile playerId={viewedPlayerId} currentDate={currentDate} previewInjuries={preview?.injuries} /></div>}
               </div>
             )}
 
@@ -1719,7 +1719,7 @@ export function PlayerProfileModal({
                     >
                       <span className="font-space-mono text-text-secondary">{entry.season}</span>
                       <span className="min-w-0 font-semibold text-text-primary">
-                        <span className="block truncate">{teams[entry.teamId]?.name ?? entry.teamId}</span>
+                        <span className="block truncate">{teams[entry.teamId]?.name ?? LEAGUE_HISTORY_TEAMS[entry.teamId]?.name ?? entry.teamId}</span>
                         {iplStats && (
                           <span className="mt-0.5 block whitespace-nowrap font-space-mono text-[7px] font-bold text-accent">
                             {iplStats.matches} Mts&nbsp;&nbsp;&nbsp;{iplStats.runs} Rs&nbsp;&nbsp;&nbsp;{iplStats.wickets} Ws

@@ -47,6 +47,14 @@ assert.ok(fieldingSide.filter(ai.countsForBattingDepth).length >= 7, "seven batt
 assert.ok(fieldingSide.filter(ai.isAiBowlingOption).length >= 5);
 assert.equal(paired.bowlingFirst.impactPlayerId, paired.battingFirst.likelyOutgoingPlayerId);
 assert.equal(paired.battingFirst.impactPlayerId, paired.bowlingFirst.likelyOutgoingPlayerId);
+const replaceableBatter = paired.battingFirst.startingXI.map(id => lookup.get(id)).filter(p =>
+  p.id !== paired.battingFirst.captainId && p.id !== paired.battingFirst.viceCaptainId &&
+  p.reputation < 10 && !ai.isAiBowlingOption(p) && p.role !== "WK-Batsman" &&
+  !p.isWicketkeeper && !p.isPartTimeWk);
+if (replaceableBatter.length && paired.battingFirst.likelyOutgoingPlayerId) {
+  assert.ok(replaceableBatter.some(p => p.id === paired.battingFirst.likelyOutgoingPlayerId),
+    "a non-bowling batter without leadership or wicketkeeping should make way first");
+}
 assert.equal(ai.countsForBattingDepth({ ...battingAR, currentBatting: 45 }), false);
 const gill = { ...captain, id: "shubman-gill", currentBatting: 90 };
 const sudharsan = { ...young, id: "sai-sudharsan", currentBatting: 90 };
@@ -76,6 +84,16 @@ assert.ok(lowerOrder.indexOf(core) < lowerOrder.indexOf(specialistFinisher), "ke
 assert.deepEqual(lowerOrder.map(p => p.id).sort(), orderFixture.map(p => p.id).sort(), "ordering must preserve the selected players");
 const raghuvanshi = player("angkrish-raghuvanshi", 81, { isCoreBatter: true, hasBattedAt3: true, hasBattedAt4: true, hasBattedAt5: true });
 const green = { ...flexible, id: "cameron-green", currentBatting: 84, currentBowling: 77 };
+const spareBatter = player("pure-batter", 81, { isCoreBatter: true, hasBattedAt3: true });
+const impactXI = [captain, keeper, green, young, finisher, reserve, spareBatter, battingAR, ...bowlers.slice(0, 3)];
+const impactPlayers = Object.fromEntries([...impactXI, bowlers[3]].map(p => [p.id, p]));
+const correctedImpact = projectBatFirstImpact(impactXI.map(p => p.id), impactXI.map(p => p.id), {
+  impactSubs: [bowlers[3].id], plannedImpactPlayerId: bowlers[3].id,
+  plannedOutgoingPlayerId: green.id, captainId: captain.id, viceCaptainId: young.id,
+}, impactPlayers);
+assert.ok(correctedImpact);
+assert.ok([spareBatter.id,finisher.id].includes(correctedImpact.outgoing.id));
+assert.notEqual(correctedImpact.outgoing.id,green.id);
 const patidar = player("rajat-patidar", 88, { isCoreBatter: true, hasBattedAt4: true, hasBattedAt5: true });
 const rcbXI = [captain, keeper, green, patidar, raghuvanshi, finisher, reserve, battingAR, ...bowlers.slice(0, 3)];
 const rcbOrder = ai.orderStartingXI(rcbXI, [captain, keeper], "battingFirst");

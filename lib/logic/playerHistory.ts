@@ -1,6 +1,27 @@
 import type { IPLHistoryEntry, Player, TradeRecord } from "@/lib/types";
 import type { InjuryReplacementRecord } from "./injuryReplacements";
 
+/** Restore known contracts while preserving saved seasons and match records. */
+export function correctBenStokesIplHistory<T extends { id: string; iplHistory: IPLHistoryEntry[] }>(player: T): T {
+  if (player.id !== "ben-stokes") return player;
+  const contracts = [
+    { season: "2023", teamId: "CSK", price: 1625 },
+    ...["2021", "2020", "2019", "2018"].map(season => ({ season, teamId: "RR", price: 1250 })),
+    { season: "2017", teamId: "RPS", price: 1450 },
+  ];
+  const history = [...(player.iplHistory ?? [])];
+  for (const contract of contracts) {
+    const index = history.findIndex(entry => String(entry.season) === contract.season);
+    if (index < 0) history.push(contract);
+    else if (history[index].teamId === "UNSOLD" || !history[index].teamId) {
+      history[index] = { ...history[index], ...contract };
+    } else if (history[index].teamId === contract.teamId && !history[index].price) {
+      history[index] = { ...history[index], price: contract.price };
+    }
+  }
+  return { ...player, iplHistory: history.sort((a,b) => Number(b.season) - Number(a.season)) };
+}
+
 export function getInjuryReplacementHistoryNote(
   entry: IPLHistoryEntry,
   replacementPlayerId: string,

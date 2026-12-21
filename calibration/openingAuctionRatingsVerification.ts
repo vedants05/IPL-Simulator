@@ -2,8 +2,20 @@ import assert from "node:assert/strict";
 import { applyOpeningAbility } from "../lib/data/openingRatings";
 import { applyAuctionMarketRatings, createAuctionMarketProfile, isPlayerAuctionEligible } from "../lib/logic/auctionMarket";
 import { withOpeningRoster } from "../lib/supabase/fetchPlayers";
+import { correctBenStokesIplHistory } from "../lib/logic/playerHistory";
 import { isIplAuctionWithdrawn } from "../lib/logic/matchAvailability";
 import type { Player } from "../lib/types";
+
+const stokes = {id:"ben-stokes", iplHistory:[
+  {season:"2027",teamId:"KKR",price:1800}, {season:"2020",teamId:"UNSOLD",price:0},
+  {season:"2019",teamId:"RR",price:1250,seasonStats:{matches:5}},
+]} as unknown as Player;
+const restoredStokes = correctBenStokesIplHistory(stokes);
+assert.deepEqual(restoredStokes.iplHistory.map(({season,teamId,price})=>[season,teamId,price]),
+  [["2027","KKR",1800],["2023","CSK",1625],["2021","RR",1250],["2020","RR",1250],
+    ["2019","RR",1250],["2018","RR",1250],["2017","RPS",1450]]);
+assert.equal(restoredStokes.iplHistory.find(h=>h.season==="2019")?.seasonStats?.matches,5);
+assert.deepEqual(correctBenStokesIplHistory(restoredStokes),restoredStokes);
 
 const prospect = {
   id: "prospect", role: "Batsman", currentBatting: 71, currentBowling: 40,

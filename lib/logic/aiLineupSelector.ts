@@ -119,7 +119,7 @@ export function selectBattingFirstOutgoingBatter(
     (player.role === "Batsman" || player.role === "WK-Batsman")
     && !isRestricted(player)
   ));
-  const nonBowlingBatters = specialistBatters.filter((player) => !isAiBowlingOption(player));
+  const nonBowlingBatters = specialistBatters.filter((player) => !isAiBowlingOption(player) && !isKeeper(player));
   const battingSort = (left: Player, right: Player) => (
     (left.currentBatting ?? 0) - (right.currentBatting ?? 0)
     || currentAbility(left) - currentAbility(right)
@@ -303,6 +303,9 @@ function getOpeningPair(squad: readonly Player[], captainId?: string | null, vic
   // or conflict with a protected opening-only leader.
   const specialPair = findSpecialOpenerPair(squad);
   const captainPlayer = captainId ? squad.find((player) => player.id === captainId) : undefined;
+  const allen = squad.find(player => player.id === "finn-allen" && player.currentTeamId === "KKR");
+  if (captainPlayer?.id === "ben-stokes" && captainPlayer.currentTeamId === "KKR" &&
+      captainPlayer.isOpener && allen && isRecognisedOpener(allen)) return [allen, captainPlayer];
   const restrictedCaptain = captainPlayer && isOpeningOnly(captainPlayer) ? captainPlayer : undefined;
   const requiredOpeners = squad.filter(player => isOpeningOnly(player) && (player.id === captainId || player.id === viceCaptainId || (player.reputation ?? 0) >= 10));
   const strongerAlternative = specialPair && squad.some(player => isRecognisedOpener(player)
@@ -323,6 +326,8 @@ function getOpeningPair(squad: readonly Player[], captainId?: string | null, vic
         Number(right.id === restrictedCaptain?.id) - Number(left.id === restrictedCaptain?.id)
         || Number(isOpeningOnly(right) && right.id === viceCaptainId) - Number(isOpeningOnly(left) && left.id === viceCaptainId)
         || Number(isOpeningOnly(right) && (right.reputation ?? 0) >= 10) - Number(isOpeningOnly(left) && (left.reputation ?? 0) >= 10)
+        || Number(right.id === "ben-stokes" && right.currentTeamId === "KKR" && rightCap === 1)
+          - Number(left.id === "ben-stokes" && left.currentTeamId === "KKR" && leftCap === 1)
         || (right.currentBatting ?? 0) - (left.currentBatting ?? 0)
         || rightCap - leftCap
         || currentAbility(right) - currentAbility(left)
@@ -1945,8 +1950,11 @@ function buildPlan(
   const hasPlayableProtectedPair = bestScore > -Infinity && specialPair?.every(
     player => openingPair.some(opener => opener.id === player.id),
   );
+  const kkrOpeningPair = captainSelection.player?.id === "ben-stokes" &&
+    captainSelection.player.currentTeamId === "KKR" &&
+    openingPair.some(player => player.id === "finn-allen");
   // A better overall XI score cannot break a playable protected partnership.
-  for (const specialist of hasPlayableProtectedPair ? [] : excludedSpecialists) {
+  for (const specialist of (hasPlayableProtectedPair || (kkrOpeningPair && bestScore > -Infinity)) ? [] : excludedSpecialists) {
     if (openingPair.some((player) => player.id === specialist.id)) continue;
     for (const flexible of [...openingPair].sort((a, b) => (a.currentBatting ?? 0) - (b.currentBatting ?? 0))) {
       if (isOpeningOnly(flexible) || flexible.id === captainSelection.player?.id || flexible.id === viceCaptain?.id || (flexible.reputation ?? 0) >= 10) continue;
@@ -1973,6 +1981,7 @@ function buildPlan(
   ]);
   const hardProtectedIds = new Set<string>([
     ...Array.from(leadershipProtectedIds),
+    ...(kkrOpeningPair ? openingPair.map(player => player.id) : []),
     ...squad
       .filter((player) => (player.reputation ?? 0) >= 10)
       .map((player) => player.id),
@@ -2039,6 +2048,7 @@ function reciprocalMatchPlans(squad: readonly Player[], starters: Player[], batF
     && isImpactPlayerWithinOverseasLimit(starters, p));
   let bestPair: AiMatchLineups | undefined;
   let bestPairScore = -Infinity;
+  let bestOutgoingPriority = -1;
   for (const bowler of incomingBowlers) {
     for (let index = 0; index < starters.length; index++) {
       const batter = starters[index];
@@ -2054,13 +2064,15 @@ function reciprocalMatchPlans(squad: readonly Player[], starters: Player[], batF
         + bowlingStrength * 100 + (bowling[5] ?? 0) * 0.25
         + bowler.currentBowling - (batter.fieldingRating ?? 50) * 0.1 - batter.currentBatting * 0.01
         - (protectedOpeners?.includes(batter) ? 100_000 : 0);
-      if (score <= bestPairScore) continue;
       const battingFirst = { ...batFirstPlan, impactPlayerId: bowler.id, likelyOutgoingPlayerId: batter.id, impactBattingPosition: null };
       const bowlingFirst = { ...batFirstPlan, startingXI: fieldingXI.map(p => p.id), impactPlayerId: batter.id,
         likelyOutgoingPlayerId: bowler.id, impactBattingPosition: index + 1 };
       if (validateLineupPlan(battingFirst, squad, "battingFirst") && validateLineupPlan(bowlingFirst, squad, "bowlingFirst")) {
+        const priority = !isAiBowlingOption(batter) && !isKeeper(batter) ? 2 : !isAiBowlingOption(batter) ? 1 : 0;
+        if (priority < bestOutgoingPriority || (priority === bestOutgoingPriority && score <= bestPairScore)) continue;
         bestPair = { battingFirst, bowlingFirst };
         bestPairScore = score;
+        bestOutgoingPriority = priority;
       }
     }
   }
@@ -2098,6 +2110,7 @@ export function buildAiMatchLineups(
     for (const incoming of squad.filter(p => !starters.includes(p))) {
       for (const outgoing of starters) {
         if (outgoing.id === batFirstPlan.captainId || outgoing.id === batFirstPlan.viceCaptainId || outgoing.reputation === 10) continue;
+        if (batFirstPlan.captainId === "ben-stokes" && outgoing.id === "finn-allen" && outgoing.currentTeamId === "KKR") continue;
         if (protectedOpeners?.includes(outgoing)) continue;
         const xi = starters.map(p => p === outgoing ? incoming : p);
         if (!hasBaseBalance(xi, "battingFirst")) continue;

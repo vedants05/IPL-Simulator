@@ -3520,6 +3520,12 @@ function OverviewPageContent() {
       recommended.bowlingFirst.captainId,
       recommended.bowlingFirst.viceCaptainId,
     ].filter((id): id is string => Boolean(id)));
+    if (teamId === "KKR" && recommended.battingFirst.captainId === "ben-stokes" &&
+        squad.some(player => player.id === "ben-stokes" && player.isOpener)) {
+      for (const id of ["finn-allen", "sunil-narine"]) {
+        if (selection.battingFirstXI.includes(id) || selection.bowlingFirstXI.includes(id)) protectedIds.add(id);
+      }
+    }
     const tunedBattingFirst = tuneAiLineupForPitch({ startingXI: selection.battingFirstXI, impactSubs: selection.battingFirstImpactSubs, mode: "battingFirst", pitch, squad, protectedIds });
     const tunedBowlingFirst = tuneAiLineupForPitch({ startingXI: selection.bowlingFirstXI, impactSubs: selection.bowlingFirstImpactSubs, mode: "bowlingFirst", pitch, squad, protectedIds });
     const reconciledBowlingImpact = reconcileBowlingFirstImpactPlan(

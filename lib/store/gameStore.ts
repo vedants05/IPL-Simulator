@@ -38,6 +38,7 @@ import { recoverHistoricalTrades } from "@/lib/logic/playerHistory";
 import { OPENING_RETENTIONS } from "@/lib/data/openingRetentionLists";
 import { isRemovedPlayingProfile, REMOVED_PLAYING_PROFILE_IDS } from "@/lib/data/removedPlayingProfiles";
 import { correctIplCareerStats } from "@/lib/data/iplCareerCorrections";
+import { correctBenStokesIplHistory } from "@/lib/logic/playerHistory";
 import { fetchTeamsFromSupabase } from "@/lib/supabase/fetchTeams";
 import { correctNumberSevenBattingPosition, correctNarineBattingPosition, correctWillJacksOpeningRole, enforceBattingPositionEligibility } from "@/lib/logic/playerBattingPositions";
 import { addInjuryDays, createPlayerInjury, INJURY_CATALOGUE, normalizeShoulderInjury } from "@/lib/logic/injuries";
@@ -266,6 +267,17 @@ import {
 } from "@/lib/logic/staffContracts";
 
 export const INITIAL_ACTIVE_SEASON = 2027;
+const OPENING_CAPTAINS: Record<string, string> = {
+  CSK: "ruturaj-gaikwad",
+  DC: "kl-rahul",
+  GT: "shubman-gill",
+  LSG: "nicholas-pooran",
+  MI: "rohit-sharma",
+  PBKS: "shreyas-iyer",
+  RR: "riyan-parag",
+  RCB: "rajat-patidar",
+  SRH: "pat-cummins",
+};
 
 export function getSeasonDates(activeSeason: number) {
   const offseasonYear = activeSeason - 1;
@@ -1316,7 +1328,6 @@ function canTeamBidDuringSkip(
     const isOpenerWK = isKeeper(p) && (p.isOpener || p.onlyOpensOrBenched);
     if (isOpenerWK) {
       const specialPairs = [
-        ["sunil-narine", "finn-allen"],
         ["yashasvi-jaiswal", "vaibhav-suryavanshi"],
         ["travis-head", "abhishek-sharma"],
         ["shubman-gill", "sai-sudharsan"],
@@ -1664,6 +1675,8 @@ export const useGameStore = create<Store>()(
           teamsMap[t.id] = {
             ...t,
             squad: teamPlayers.map((p: Player) => p.id),
+            captainContinuityId: teamPlayers.some(p => p.id === OPENING_CAPTAINS[t.id])
+              ? OPENING_CAPTAINS[t.id] : null,
             retainedPlayers: [],
             remainingPurse: getTotalPurseLakhs(),
             spentAmount: 0,
@@ -6292,9 +6305,20 @@ export const useGameStore = create<Store>()(
             seed: state.saveId || state.fixtureSeed,
           }).state;
           const retiredIds = new Set(retirements.map((record) => record.playerId));
+          const stokesJoinsKkr = auction.season === INITIAL_ACTIVE_SEASON && auction.type === "mini" &&
+            auction.saleHistory.some(sale => sale.playerId === "ben-stokes" && sale.teamId === "KKR") &&
+            lifecycle.teams.KKR?.squad.includes("ben-stokes") && !!lifecycle.players["ben-stokes"];
           return {
-            players: lifecycle.players,
-            teams: lifecycle.teams,
+            players: stokesJoinsKkr ? {
+              ...lifecycle.players,
+              "ben-stokes": { ...lifecycle.players["ben-stokes"], isOpener: true },
+              ...(lifecycle.players["sunil-narine"]?.currentTeamId === "KKR" ? {
+                "sunil-narine": { ...lifecycle.players["sunil-narine"], onlyOpensOrBenched: false, hasBattedAt7: true },
+              } : {}),
+            } : lifecycle.players,
+            teams: stokesJoinsKkr && !lifecycle.teams.KKR.captainContinuityId
+              ? { ...lifecycle.teams, KKR: { ...lifecycle.teams.KKR, captainContinuityId: "ben-stokes" } }
+              : lifecycle.teams,
             auction: {
               ...auction,
               allPlayerIds: auction.allPlayerIds.filter((id) => !retiredIds.has(id)),
@@ -6561,6 +6585,32 @@ export const useGameStore = create<Store>()(
           p.players ? { ...p.players } : current.players,
           migratedCurrentSeason - 1,
         );
+        // Careers that completed the opening auction before the KKR role
+        // update need the same positional data as newly completed auctions.
+        const openingStokes = migratedCurrentSeason === INITIAL_ACTIVE_SEASON &&
+          migratedAuction?.season === INITIAL_ACTIVE_SEASON &&
+          migratedAuction.phase === "completed" &&
+          migratedAuction.saleHistory?.some(sale => sale.playerId === "ben-stokes" && sale.teamId === "KKR") &&
+          migratedTeams.KKR?.squad.includes("ben-stokes") &&
+          migratedPlayers["ben-stokes"]?.currentTeamId === "KKR";
+        if (openingStokes) {
+          const stokes = migratedPlayers["ben-stokes"];
+          migratedPlayers["ben-stokes"] = {
+            ...stokes,
+            isOpener: p.playerOverrides?.[stokes.id]?.isOpener ?? true,
+          };
+          const narine = migratedPlayers["sunil-narine"];
+          if (narine?.currentTeamId === "KKR" && migratedTeams.KKR.squad.includes(narine.id)) {
+            migratedPlayers[narine.id] = {
+              ...narine,
+              onlyOpensOrBenched: p.playerOverrides?.[narine.id]?.onlyOpensOrBenched ?? false,
+              hasBattedAt7: p.playerOverrides?.[narine.id]?.hasBattedAt7 ?? true,
+            };
+          }
+          if (!migratedTeams.KKR.captainContinuityId) {
+            migratedTeams.KKR = { ...migratedTeams.KKR, captainContinuityId: stokes.id };
+          }
+        }
         const ghazanfar = migratedPlayers["allah-ghazanfar"];
         if (ghazanfar && migratedCurrentSeason === INITIAL_ACTIVE_SEASON &&
             p.playerOverrides?.[ghazanfar.id]?.potentialBowling === undefined &&
@@ -6599,7 +6649,7 @@ export const useGameStore = create<Store>()(
           id,
           id.startsWith("regen-") ? {
             ...player, name: normalizeRegenName(player.name),
-          } : correctIplCareerStats(player),
+          } : correctBenStokesIplHistory(correctIplCareerStats(player)),
         ]));
         const persistedRetiredPlayerIds = new Set<string>([
           ...REMOVED_PLAYING_PROFILE_IDS,
@@ -6610,7 +6660,7 @@ export const useGameStore = create<Store>()(
         ]);
         persistedRetiredPlayerIds.forEach((playerId) => delete migratedPlayers[playerId]);
         Object.entries(migratedPlayers).forEach(([id, player]) => {
-          const corrected = correctIplCareerStats(player);
+          const corrected = correctBenStokesIplHistory(correctIplCareerStats(player));
           if (!player.isCapped && (player.internationalDebutDate || (player.t20iStats?.matches ?? 0) > 0)) {
             migratedPlayers[id] = { ...corrected, isCapped: true };
           } else {

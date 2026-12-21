@@ -22,6 +22,7 @@ import SkipSetSummaryModal from "@/components/auction/SkipSetSummaryModal";
 import { Lock, Target, X } from "lucide-react";
 import { formatPrice } from "@/lib/logic/auctionRules";
 import { getBattingRoleFit } from "@/lib/logic/playerBattingPositions";
+import { buildAiMatchLineups } from "@/lib/logic/aiLineupSelector";
 import { wasPlayerAcquiredViaRtm } from "@/lib/logic/playerHistory";
 import { getAuctionEndSquadIds } from "@/lib/logic/auctionSquadSnapshot";
 import { careerSnapshotStorageKey, legacyCareerSnapshotStorageKey } from "@/lib/logic/careerSnapshotStorage";
@@ -444,7 +445,6 @@ function selectPotentialLineup(squad: import("@/lib/types").Player[]): import("@
   // 1. Select 2 Openers
   const specialPairs = [
     ["virat-kohli", "phil-salt"],
-    ["sunil-narine", "finn-allen"],
     ["yashasvi-jaiswal", "vaibhav-suryavanshi"],
     ["travis-head", "abhishek-sharma"],
     ["shubman-gill", "sai-sudharsan"],
@@ -1113,7 +1113,6 @@ function selectPotentialLineup(squad: import("@/lib/types").Player[]): import("@
   // Check special pairs for forced opening assignment
   const lineupSpecialPairs = [
     ["virat-kohli", "phil-salt"],
-    ["sunil-narine", "finn-allen"],
     ["yashasvi-jaiswal", "vaibhav-suryavanshi"],
     ["travis-head", "abhishek-sharma"],
     ["shubman-gill", "sai-sudharsan"],
@@ -1690,7 +1689,17 @@ function TeamSquadCard({
   const displayedRemainingPurse = auctionPurse?.remaining ?? team.remainingPurse;
   const displayedSpentAmount = team.totalPurse - displayedRemainingPurse;
   const overseas = squad.filter((p) => p.nationality === "Overseas").length;
-  const lineup = useMemo(() => selectPotentialLineup(squad), [squad]);
+  const openingStokes = team.id === "KKR" && auction?.season === 2027 &&
+    auction.saleHistory.some(sale => sale.playerId === "ben-stokes" && sale.teamId === "KKR") &&
+    (!team.captainContinuityId || team.captainContinuityId === "ben-stokes");
+  const lineup = useMemo(() => {
+    if (!openingStokes) return selectPotentialLineup(squad);
+    const projected = squad.map(p => p.id === "ben-stokes" ? { ...p, isOpener: true }
+      : p.id === "sunil-narine" ? { ...p, onlyOpensOrBenched: false, hasBattedAt7: true } : p);
+    const plan = buildAiMatchLineups(projected, { captainId: "ben-stokes" }).battingFirst;
+    const ids = [...plan.startingXI, ...(plan.impactPlayerId ? [plan.impactPlayerId] : [])];
+    return ids.map(id => projected.find(p => p.id === id)).filter((p): p is Player => !!p);
+  }, [squad, openingStokes]);
 
   // Find the primary wicketkeeper (prefer full-time keeper; fall back to part-time keeper if 0 full-time keepers exist)
   const fullTimeWks = lineup.filter((p) => (p.role === "WK-Batsman" || p.isWicketkeeper) && !p.isPartTimeWk);
@@ -1705,7 +1714,8 @@ function TeamSquadCard({
     if (capDiff !== 0) return capDiff;
     return playerRating(b) - playerRating(a);
   });
-  const captainId = captainCandidates[0]?.id;
+  const captainId = lineup.some(p => p.id === team.captainContinuityId) ? team.captainContinuityId
+    : openingStokes && lineup.some(p => p.id === "ben-stokes") ? "ben-stokes" : captainCandidates[0]?.id;
 
   return (
     <div className="auction-squad-layout relative flex flex-col gap-4" data-side={positionIndex % 2 === 0 ? "left" : "right"}>

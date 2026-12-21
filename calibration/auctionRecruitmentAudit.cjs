@@ -198,6 +198,11 @@ async function run(){
     engine.resetAuctionQuirks();
     await get().initNewGame("GT");
     for(let year=0;year<Number(process.env.AUCTION_YEARS||1);year++){
+      if (!year && local) {
+        const expected = {CSK:"ruturaj-gaikwad", DC:"kl-rahul", GT:"shubman-gill", LSG:"nicholas-pooran",
+          MI:"rohit-sharma", PBKS:"shreyas-iyer", RR:"riyan-parag", RCB:"rajat-patidar", SRH:"pat-cummins"};
+        for (const [id, captain] of Object.entries(expected)) assert.equal(get().teams[id].captainContinuityId, captain);
+      }
       decisions=[];
       monitor={open:null,regular:new Set(),recall:new Set(),last:new Map(),offers:new Map(),passed:new Map(),constraints:{},bids:0,violations:[]};
       const prior=get().players;
@@ -205,6 +210,29 @@ async function run(){
       if(year) assert(await get().beginNextSeasonRetention());
       assert(await get().completeOffseasonAutomatically());
       const {auction:a,teams:t,players}=get();
+      if (!year && a.saleHistory.some(s=>s.playerId==="ben-stokes" && s.teamId==="KKR")) {
+        assert.equal(t.KKR.captainContinuityId,"ben-stokes");
+        assert.equal(players["ben-stokes"].isOpener,true);
+        const state=get();
+        const merge=store.persist.getOptions().merge;
+        const oldSave={...state,playerMigrationVersion:1,players:{...players,
+          "ben-stokes":{...players["ben-stokes"],isOpener:false},
+          "sunil-narine":{...players["sunil-narine"],onlyOpensOrBenched:true,hasBattedAt7:false}}};
+        const restored=merge(oldSave,state);
+        assert.equal(restored.players["ben-stokes"].isOpener,true);
+        assert.equal(restored.players["sunil-narine"].onlyOpensOrBenched,false);
+        assert.equal(restored.players["sunil-narine"].hasBattedAt7,true);
+        const overridden=merge({...oldSave,playerOverrides:{"ben-stokes":{isOpener:false}}},state);
+        assert.equal(overridden.players["ben-stokes"].isOpener,false);
+        const side = require("../lib/logic/aiLineupSelector").buildAiMatchLineups(t.KKR.squad.map(id=>players[id]),{captainId:"ben-stokes"});
+        assert.ok(side.battingFirst.startingXI.slice(0,2).includes("ben-stokes"));
+        assert.ok(side.battingFirst.startingXI.slice(0,2).includes("finn-allen"));
+        for (const lineup of [side.battingFirst,side.bowlingFirst]) {
+          assert.ok(lineup.startingXI.includes("sunil-narine"),JSON.stringify(lineup.startingXI));
+        }
+        if (side.battingFirst.impactPlayerId)
+          assert.notEqual(side.battingFirst.likelyOutgoingPlayerId,"cameron-green");
+      }
       if (!year) {
         checkRatings(players);
         if (local) assert.equal(players["fazalhaq-farooqi"].currentBowling,78);

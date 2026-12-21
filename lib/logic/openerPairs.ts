@@ -1,6 +1,5 @@
 export const SPECIAL_OPENER_PAIRS = [
   ["virat-kohli", "phil-salt"],
-  ["sunil-narine", "finn-allen"],
   ["yashasvi-jaiswal", "vaibhav-suryavanshi"],
   ["travis-head", "abhishek-sharma"],
   ["shubman-gill", "sai-sudharsan"],

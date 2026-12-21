@@ -1,5 +1,5 @@
 import type { Player } from "@/lib/types";
-import { selectBattingFirstOutgoingBatter } from "./aiLineupSelector";
+import { isAiBowlingOption, selectBattingFirstOutgoingBatter } from "./aiLineupSelector";
 import { worldRules } from "./worldRules";
 
 export function projectBatFirstImpact(
@@ -17,7 +17,14 @@ export function projectBatFirstImpact(
   const outgoingCandidates = finalXI.map(id => players[id]).filter((player): player is Player => Boolean(player));
   const protectedIds = new Set([plan.captainId, plan.viceCaptainId].filter((id): id is string => Boolean(id)));
   const plannedOutgoing = plan.plannedOutgoingPlayerId ? players[plan.plannedOutgoingPlayerId] : undefined;
-  const preferredOutgoing = plannedOutgoing && finalXI.includes(plannedOutgoing.id) ? plannedOutgoing : selectBattingFirstOutgoingBatter(outgoingCandidates, protectedIds);
+  const recommended = selectBattingFirstOutgoingBatter(outgoingCandidates, protectedIds);
+  const pureBatterAvailable = recommended && !isAiBowlingOption(recommended) &&
+    recommended.role !== "WK-Batsman" && !recommended.isWicketkeeper && !recommended.isPartTimeWk;
+  const preferredOutgoing = plannedOutgoing && finalXI.includes(plannedOutgoing.id) &&
+    !protectedIds.has(plannedOutgoing.id) &&
+    !(pureBatterAvailable && (isAiBowlingOption(plannedOutgoing) || plannedOutgoing.role === "WK-Batsman" ||
+      plannedOutgoing.isWicketkeeper || plannedOutgoing.isPartTimeWk))
+    ? plannedOutgoing : recommended;
   const incoming = rankedIncoming.find(legalSwap);
   if (!incoming || !preferredOutgoing) return null;
   return { incoming, outgoing: preferredOutgoing, planned };
