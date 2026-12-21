@@ -336,6 +336,7 @@ async function run(){
           const cards=sold.filter(s=>s.teamId===team.id && players[s.playerId].iplHistory.some(h=>h.isRtm && Number(h.season)===a.season)).length;
           check(cards===team.rtmCardsUsed && cards<=team.rtmCardsTotal,"RTM "+team.id);
           const review=require("../lib/logic/auctionRecruitment").reviewPlan(plan,team,players,a.saleHistory);
+          (result.batting??={})[team.id]=review.afterXI.ids.map(id=>players[id].currentBatting).sort((a,b)=>b-a);
           result.finances[team.id]={...review.financialReview,opening:plan.purse,
             focus:plan.allOut,commitment:plan.commitment,preferred:plan.finance?.preferredSize,
             balance:review.components.Balance,overseas:team.overseasPlayersCurrent};

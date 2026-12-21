@@ -170,20 +170,102 @@ export interface OfferDecision {
  * separate from what the club expects to spend on its remaining needs. */
 export function priceAuctionLot(boards:Boards, team:Team, p:Player, players:Players,
   ctx: AuctionContext, segment:number, aggression:number, trace?:(details:Record<string,unknown>)=>void): OfferDecision {
-  const { soldPlayerIds: sold, remainingPlayerIds: remaining } = ctx;
+  const remaining = ctx.remainingPlayerIds;
   const mini = ctx.auctionType === "mini";
-  const accelerated = !!ctx.isAcceleratedPhase;
-  const plan=boards[team.id], f=plan.finance!, seed=plan.marketSeed!;
+  const plan=boards[team.id], f=plan.finance!;
   const squad=team.squad.map(id=>players[id]).filter(Boolean);
   const required=Math.max(0,team.minSquadSize-squad.length-1);
   const reserve=mini ? reserveForSquad(team,squad,"planned",p) : required*50;
   const funds=team.remainingPurse-reserve;
   const pass:OfferDecision={ceiling:0,reason:"pass"};
   if (funds<p.basePrice || !isPlayerAuctionEligible(p) || !canTeamBidOnPlayer(team,p).canBid || aggression<=0) return pass;
-  const report=plan.assessments?.[p.id];
   const imports=team.overseasPlayersMax-team.overseasPlayersCurrent;
   const places=mini ? recruitmentPlaces(squad,team.maxSquadSize,imports) : undefined;
   if (places && !places.fits(p)) return pass;
+  const offer = pricePlannedLot(boards,team,p,players,ctx,segment,aggression,
+    squad,required,reserve,places,trace);
+  const standard = plan.battingStandard;
+  if (!standard || plan.releases?.[p.id]) return offer;
+
+  // A side built around overseas strike bowlers needs more local batting.
+  // Plan for that before the XI is complete, while domestic starters remain.
+  if (!mini && p.nationality==="Indian" && p.currentBatting>=standard) {
+    const strikeImports = squad.filter(q=>q.nationality==="Overseas" &&
+      q.currentBowling>q.currentBatting && q.currentBatting<standard && q.currentBowling>=standard);
+    const cap = worldRules().maxOverseasInXI;
+    const localJobs = 6-Math.max(0,cap-strikeImports.length);
+    const localDepth = squad.filter(q=>q.nationality==="Indian" && q.currentBatting>=standard).length;
+    if (strikeImports.length>cap/2 && localDepth<localJobs &&
+        (squad.length<12 || projectedRotation([...squad,p]).has(p.id))) {
+      const value = (280+45*(p.currentBatting-standard)+45*(localJobs-localDepth))*f.scale*aggression;
+      const ceiling = Math.floor(Math.min(funds,value));
+      if (ceiling>=p.basePrice && ceiling>offer.ceiling) return {ceiling,role:"starter",reason:"value"};
+    }
+  }
+  if (squad.length<12) return offer;
+
+  // A reserve import cannot cover a batting vacancy while stronger imports
+  // occupy the match slots. Use the same selection as the match planner.
+  const crowded = team.overseasPlayersCurrent>worldRules().maxOverseasInXI;
+  const rotation = crowded ? battingRotation(plan,squad) : undefined;
+  const core = squad.filter(q=>q.nationality==="Indian" || !rotation || rotation.has(q.id))
+    .map(q=>q.currentBatting).sort((a,b)=>b-a);
+  if (core.length<6 || core[5]>=standard) return offer;
+
+  const improves = p.currentBatting>=standard && projectedRotation([...squad,p]).has(p.id);
+  const jobs = Math.max(0,6-core.filter(v=>v>=standard).length-Number(improves));
+  // Protect attainable batting upgrades even against an all-out target.
+  let slots = Math.min(jobs,team.maxSquadSize-squad.length-1);
+  let foreign = imports-Number(p.nationality==="Overseas");
+  let protect = 0;
+  if (slots>0) {
+    const options = remaining.map(id=>players[id]).filter(q=>q && q.id!==p.id &&
+      !q.currentTeamId && q.currentBatting>=standard && q.basePrice<=funds &&
+      isPlayerAuctionEligible(q) && !plan.releases?.[q.id])
+      .sort((a,b)=>a.basePrice-b.basePrice);
+    for (const q of options) {
+      if (q.nationality==="Overseas") {
+        if (foreign<=0 || (crowded && !projectedRotation([...squad,q]).has(q.id))) continue;
+        foreign--;
+      }
+      protect+=Math.max(q.basePrice,240*f.scale);
+      if (--slots===0) break;
+    }
+  }
+  const limit = Math.max(p.basePrice,Math.floor(funds-Math.min(funds*.45,protect)));
+  if (improves) {
+    const gain = standard-core[5];
+    const value = (150+75*Math.min(5,gain)+35*(p.currentBatting-standard))*f.scale*aggression;
+    const ceiling = Math.min(limit,Math.floor(value));
+    if (ceiling>=p.basePrice && ceiling>offer.ceiling) return {ceiling,role:"starter",reason:"value"};
+  }
+  return offer.ceiling>limit ? {...offer,ceiling:limit,reason:"budget"} : offer;
+}
+
+// The same squad is priced against many lots before its next purchase.
+const rotationCache = new WeakMap<Boards[string],{squad:Player[]; ids:Set<string>; cap:number}>();
+function battingRotation(plan:Boards[string],squad:Player[]) {
+  const cached=rotationCache.get(plan);
+  const cap=worldRules().maxOverseasInXI;
+  if (cached && cached.cap===cap && cached.squad.length===squad.length &&
+      squad.every((p,i)=>p===cached.squad[i])) return cached.ids;
+  const ids=projectedRotation(squad);
+  rotationCache.set(plan,{squad,ids,cap});
+  return ids;
+}
+
+function pricePlannedLot(boards:Boards, team:Team, p:Player, players:Players,
+  ctx:AuctionContext, segment:number, aggression:number, squad:Player[], required:number,
+  reserve:number, places:ReturnType<typeof recruitmentPlaces>|undefined,
+  trace?:(details:Record<string,unknown>)=>void):OfferDecision {
+  const { soldPlayerIds: sold, remainingPlayerIds: remaining } = ctx;
+  const mini = ctx.auctionType === "mini";
+  const accelerated = !!ctx.isAcceleratedPhase;
+  const plan=boards[team.id], f=plan.finance!, seed=plan.marketSeed!;
+  const funds=team.remainingPurse-reserve;
+  const pass:OfferDecision={ceiling:0,reason:"pass"};
+  const report=plan.assessments?.[p.id];
+  const imports=team.overseasPlayersMax-team.overseasPlayersCurrent;
   const pool=remaining.map(id=>players[id]).filter(q=>q && !q.currentTeamId && q.id!==p.id &&
     q.basePrice<=funds && canTeamBidOnPlayer(team,q).canBid && isPlayerAuctionEligible(q) && (!places || places.fits(q)));
   const available=new Set(pool.map(q=>q.id));
@@ -432,7 +514,10 @@ export function priceAuctionLot(boards:Boards, team:Team, p:Player, players:Play
     // with an independent positive assessment and a place in the side.
     const contest=starter ? clamp((sentiment-1.35)*.46)*clamp((opinion+1)/3) : 0;
     const discount=replaceable*substitute*(1-clamp((heat-1.23)*.32+Number(target)*.55+contest*.58));
-    willingness*=1-.884*discount;
+    // A rebuilding club still has to win its attack. An available alternative
+    // is much less certain than a comparable seamer already under contract.
+    const rebuilding = mini ? 0 : clamp((3-coverCount)/3) * (rank?.role ?? strength);
+    willingness*=1-.884*discount*(1-.85*rebuilding);
   }
   // The underlying rating already blends both skills. Pay for the extra
   // flexibility only to the extent that the second discipline is usable.
@@ -570,6 +655,22 @@ export function priceAuctionLot(boards:Boards, team:Team, p:Player, players:Play
     const contribution = clamp((skill - 69) / 9 + upside * .35);
     const stretch = Math.min(2, surplus / benchmark) * priority * contribution;
     willingness += Math.min(free, willingness * stretch * (1 + conviction));
+    // Price the remaining batting jobs separately. One versatile player can
+    // cover several role tags but can only occupy one place in the top seven.
+    const clubs = Object.keys(boards).length;
+    const bats = pool.filter(q=>!bowler(q)).map(q => q.currentBatting).sort((a,b) => b-a);
+    const standard = bats[Math.min(bats.length-1, clubs*3-1)];
+    if (standard && squad.length < 16) {
+      const core = squad.map(q => q.currentBatting).sort((a,b) => b-a).slice(0,7);
+      const missing = 7 - core.reduce((n,v) => n + clamp(.5+(v-standard)/6),0);
+      const fills = clamp((p.currentBatting - Math.max(standard-3,core[6]??0))/5);
+      const crowded = clamp((squad.filter(q=>bowler(q)).length-2)/2);
+      willingness *= 1 + clamp(missing/3)*(.22*fills - .32*crowded*(1-fills));
+      // Leave room for the remaining starters before bidding for cover.
+      const jobs = Math.max(0, 12-squad.length-1);
+      const reserve = Math.min(funds*.55, jobs*benchmark*.58);
+      willingness = Math.min(willingness, funds-reserve);
+    }
   }
   if (!starter && squad.length>=15) {
     // Bench wages compete with a real place in the XI. Leave some upside

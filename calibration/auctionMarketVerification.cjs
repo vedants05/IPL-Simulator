@@ -37,6 +37,16 @@ const teams = Object.fromEntries(["RCB","KKR"].map((id,i)=>[id,{
 }]));
 const club=teams.RCB;
 
+// A high-reputation 77 must not crowd a stronger current player out of
+// the first rebuild set just because their reputation multipliers differ.
+const rebuildPool = Array.from({length:14}, (_,i) => ({
+  ...backup, id:"rebuild-"+i, reputation:7, currentBowling:i===13 ? 80 : 77,
+  potentialBowling:80, auctionRating:77,
+}));
+const rebuildSets = buildAuctionSets(rebuildPool,false,seed,true);
+assert(rebuildSets[0].playerIds.includes("rebuild-13"));
+assert.equal(new Set(rebuildSets.flatMap(s=>s.playerIds)).size,rebuildPool.length);
+
 // Every reachable bid must be reported exactly, including when crossing 195 and 485.
 for (const base of [30,40,50,75,100,125,150,200]) {
   let bid = base;
@@ -203,6 +213,28 @@ try {
   resetAuctionQuirks();
   assert.equal(getLotValuation(star.id,club,star,players,json(ctx)),limit);
   assert.equal(canAIBidAtAmount(club,star,limit+1,star.id,players,ctx),false);
+  // No planned opening bid: an eligible 80 can still be bought at reserve.
+  // The fallback cannot chase a counteroffer or relax the squad rules.
+  const bargain = {...backup,id:"bargain",role:"Pace Bowler",age:36,currentBowling:80,potentialBowling:80,basePrice:200};
+  const bargainPlayers = {...players,bargain};
+  const bargainClub = {...club,remainingPurse:210};
+  const open = (team,player,amount=200) => {
+    resetAuctionQuirks();
+    return canAIBidAtAmount(team,player,amount,player.id,bargainPlayers,ctx);
+  };
+  assert(open(bargainClub,bargain));
+  assert.equal(getLotValuation(bargain.id,bargainClub,bargain,bargainPlayers,ctx),0);
+  assert(!open(bargainClub,bargain,210));
+  assert(!open({...bargainClub,remainingPurse:199},bargain));
+  assert(!open({...bargainClub,maxSquadSize:squad.length},bargain));
+  const overseas = {...bargain,nationality:"Overseas"};
+  assert(open(bargainClub,overseas));
+  assert(!open({...bargainClub,overseasPlayersCurrent:8},overseas));
+  const imports = Array.from({length:4},(_,i)=>"import-"+i);
+  for (const id of imports) bargainPlayers[id]={...overseas,id,currentBowling:84,potentialBowling:84};
+  const covered = {...bargainClub,overseasPlayersCurrent:4,squad:[...squad,...imports]};
+  assert(!open(covered,overseas));
+  assert(open(covered,bargain));
   function runLot(buyers) {
     resetAuctionQuirks();
     let high, next=star.basePrice;

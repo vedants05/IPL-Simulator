@@ -1,6 +1,6 @@
 import { priceAuctionLot } from "./auctionPricing";
 import { auctionDraw } from "./auctionRandom";
-import { liveOffer, priceForSquad, readyForAuction, recruitmentValue, type Boards } from "./auctionRecruitment";
+import { currentSkill, liveOffer, priceForSquad, readyForAuction, recruitmentValue, type Boards } from "./auctionRecruitment";
 import { Player, Team, SegmentFocus, type AuctionType } from "@/lib/types";
 import { getNextBidAmount, canTeamBidOnPlayer, canTeamAffordBid, getCappedRetentionSlabsForCount } from "./auctionRules";
 import {
@@ -128,7 +128,7 @@ function isMandatoryIndianSale(player: Player): boolean {
 
 export function isPriorityAuctionSale(player: Player): boolean {
   return isMandatoryIndianSale(player)
-    || ratingOf(player) > 80;
+    || ratingOf(player) > 80 || currentSkill(player) >= 80;
 }
 
 export type AIBidRejectionReason =
@@ -1846,6 +1846,14 @@ export function canAIBidAtAmount(
   }
   if (board?.marketSeed) {
     const limit = getLotValuation(lotId, team, player, allPlayers, ctx);
+    // A bargain can open at reserve, never counterbid beyond the club's own
+    // valuation. All eligibility, vacancy and purse checks above still apply.
+    if (nextBid === player.basePrice && currentSkill(player) >= 80 &&
+        worldRules().aiBiddingAggressionPercent > 0 && !board.releases?.[player.id]) {
+      if (player.nationality === "Indian") return true;
+      const better = squad.filter(q=>q.nationality==="Overseas" && currentSkill(q)>currentSkill(player));
+      if (better.length < worldRules().maxOverseasInXI || !better.some(q=>q.role===player.role)) return true;
+    }
     return nextBid <= limit || reject(limit ? "valuation" : "no-interest");
   }
   // Earmark the cheapest available starting-quality domestic bat before
@@ -1988,9 +1996,14 @@ export function pickBiddingTeam(
 ): Team | null {
   if (interestedTeams.length === 0) return null;
 
-  const bidderPool = interestedTeams;
+  // Keep the ordinary auction intact whenever anyone values the lot.
+  const opening = nextBid===player.basePrice && currentSkill(player)>=80;
+  const willing = opening ? interestedTeams.filter(t=>getLotValuation(lotId,t,player,allPlayers,ctx)>=nextBid) : interestedTeams;
+  const bidderPool = willing.length ? willing : interestedTeams;
   const weights = bidderPool.map(t =>
-    Math.max(1, getLotValuation(lotId, t, player, allPlayers, ctx))
+    willing.length ? Math.max(1, getLotValuation(lotId, t, player, allPlayers, ctx)) :
+      (1+t.remainingPurse/Math.max(1,player.basePrice)) /
+      (1+t.squad.filter(id=>allPlayers[id]?.role===player.role && currentSkill(allPlayers[id])>=currentSkill(player)).length)**2
   );
   const total = weights.reduce((a, b) => a + b, 0);
   const seed = ctx.recruitment?.[bidderPool[0].id]?.marketSeed;

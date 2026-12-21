@@ -278,6 +278,7 @@ export type RecruitmentPlan = {
   yearsToMega?: number;
   /** Saved with the board so a reload preserves every draw for this auction. */
   marketSeed?: string;
+  battingStandard?: number;
   finance?: {
     preferredSize: number; minimum: number; maximum: number; overseas: number;
     estimates: Record<string,number>; budget: Record<string,number>;
@@ -442,6 +443,11 @@ export function buildBoards(teams: Record<string, Team>, players: Players, ids: 
   context?: { season: number; releases: Record<string, Record<string, ReleaseRecord>> }): Boards {
   const pool = ids.map(id => players[id]).filter(p => p && !p.currentTeamId && readyForAuction(p) && isPlayerAuctionEligible(p));
   const ranks=benchmarkMarket(Object.values(players),pool);
+  // Seven batting jobs per team plus a small margin for rotation. Freeze
+  // the reference before purchases so it doesn't collapse late in the sale.
+  const batters = Object.values(players).filter(p=>!p.isIplRetired &&
+    (p.currentTeamId || pool.includes(p))).map(p=>p.currentBatting).sort((a,b)=>b-a);
+  const battingStandard = batters[Math.ceil(Object.keys(teams).length*7.5)-1];
   const yearsToMega=context ? contractYears(context.season) : 2;
   const boards: Boards = {};
   for (const team of Object.values(teams)) {
@@ -607,7 +613,7 @@ export function buildBoards(teams: Record<string, Team>, players: Players, ids: 
       ? draw("cornerstone",future.id)<room*(.32+.52*youth)
       : future.ceiling >= 92 && future.limit >= disposable*0.7 && players[future.id].nationality==="Indian"
         && players[future.id].age <= 21 && youth >= 0.5 && draw("cornerstone",future.id) < 0.33);
-    boards[team.id] = {marketSeed:seed,purse,needs,prospects,reserve,scouting,openingSquad:[...team.squad],
+    boards[team.id] = {marketSeed:seed,battingStandard,purse,needs,prospects,reserve,scouting,openingSquad:[...team.squad],
       releases, returningTargets, finalContractYear, yearsToMega,
       allOut: cornerstone ? future.id : allOut, commitment: cornerstone ? "All-out" : commitment,
       limit: cornerstone ? future.limit : limit};

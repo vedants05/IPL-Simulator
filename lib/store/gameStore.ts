@@ -1500,7 +1500,8 @@ function acceleratedPool(unsold: string[], players: Record<string, Player>, nomi
   const nominated = new Set(nominations);
   const pool = Array.from(new Set(unsold)).map(id => players[id]).filter(p =>
     p && !p.currentTeamId && (nominated.has(p.id) || isPriorityAuctionSale(p)));
-  return pool.sort((a,b) => a.basePrice - b.basePrice || ratingOf(b) - ratingOf(a) || a.id.localeCompare(b.id));
+  return pool.sort((a,b) => Number(getRawAuctionRating(b)>=80)-Number(getRawAuctionRating(a)>=80)
+    || a.basePrice - b.basePrice || ratingOf(b) - ratingOf(a) || a.id.localeCompare(b.id));
 }
 
 // Store
@@ -2618,7 +2619,7 @@ export const useGameStore = create<Store>()(
         };
 
         const sets = buildAuctionSets(
-          allPlayerIds.map((id) => updatedPlayers[id]).filter(Boolean), false, seed
+          allPlayerIds.map((id) => updatedPlayers[id]).filter(Boolean), false, seed, true
         );
 
         const teamPurses = buildInitialTeamPurses(updatedTeams);
@@ -2664,7 +2665,7 @@ export const useGameStore = create<Store>()(
           activeSets = buildAuctionSets(auction.allPlayerIds.flatMap(id => {
             const player = players[id];
             return player && !isIplAuctionWithdrawn(id, auction.season, get().availabilityPeriods) ? [player] : [];
-          }), false, seed);
+          }), false, seed, auction.type === "mega");
         }
         if (!activeSets || activeSets.length === 0) {
           const resolvedPlayerIds = [...auction.soldPlayerIds, ...auction.unsoldPlayerIds];
@@ -2673,7 +2674,7 @@ export const useGameStore = create<Store>()(
             .map((playerId) => players[playerId])
             .filter(Boolean)
             .map((player) => ({ ...player, isRetained: false, retainedByTeamId: null, currentTeamId: null }));
-          activeSets = buildAuctionSets(availablePlayers, false, seed);
+          activeSets = buildAuctionSets(availablePlayers, false, seed, auction.type === "mega");
           set((state) => ({
             players: Object.fromEntries(Object.entries(state.players).map(([playerId, player]) => [
               playerId,

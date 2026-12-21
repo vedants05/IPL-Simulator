@@ -140,7 +140,7 @@ function getRoleGroup(p: Player): "WK" | "BAT" | "AR" | "PACE" | "SPIN" {
   return "BAT";
 }
 
-export function buildAuctionSets(players: Player[], isAccelerated = false, seed?: string): AuctionSet[] {
+export function buildAuctionSets(players: Player[], isAccelerated = false, seed?: string, mega = false): AuctionSet[] {
   const drawOrder = (pool: Player[]) => {
     if (!seed) return shuffleArray(pool);
     return pool.map(player => ({ player, draw: auctionDraw(seed, "order", player.id) }))
@@ -165,9 +165,12 @@ export function buildAuctionSets(players: Player[], isAccelerated = false, seed?
   // Quality score for set-tiering: current ability dominates, ceiling and
   // reputation pull genuinely promising / marquee names into earlier sets
   const qualityScore = (p: Player): number => {
-    const rating = getRating(p);
+    const rating = mega ? getRawAuctionRating(p) : getRating(p);
     const pot = Math.max(p.potentialBatting || 0, p.potentialBowling || 0);
     const rep = p.reputation ?? 5;
+    // In a rebuild the first role sets consume much of the league budget.
+    // Keep upside and reputation as tie breakers without a rating cliff.
+    if (mega) return rating + Math.min(2, Math.max(0, pot - rating) * .15) + rep * .2;
     const repWeight = rating > 78 ? 0.25 : 1.2;
     const indianBowlerPriority = p.nationality === "Indian" && (p.role === "Pace Bowler" || p.role === "Spin Bowler") && rating >= 77;
     const repBoost = rating <= 76 ? 0 : rep * repWeight;
@@ -196,7 +199,8 @@ export function buildAuctionSets(players: Player[], isAccelerated = false, seed?
     const potential = getRawAuctionPotential(player);
     const highUpside = reputation >= 8 && potential >= 86;
     const upsideBonus = highUpside ? Math.min(6, Math.max(0, potential - ability) * 0.5) : 0;
-    return { player, ability, reputation, highUpside, score: ability + reputation * 2 + upsideBonus };
+    const score = mega ? ability + reputation * .35 + upsideBonus * .25 : ability + reputation * 2 + upsideBonus;
+    return { player, ability, reputation, highUpside, score };
   })
     .filter(({ player, ability, reputation, highUpside }) => {
       if (ability >= 81 || (reputation >= 8 && ability >= 78) || (highUpside && ability >= 75)) return true;
@@ -210,6 +214,14 @@ export function buildAuctionSets(players: Player[], isAccelerated = false, seed?
     .slice(0, 30)
     .map(({ player }) => player);
   const marqueeIds = new Set(marqueeEligible.map((p) => p.id));
+  // Call the rest of the established first-team pool before depth lots
+  // consume the last affordable squad and overseas vacancies.
+  const priority = playerPool.filter(p=>!marqueeIds.has(p.id) &&
+    (p.role==="All-Rounder" ? Math.max(p.currentBatting,p.currentBowling) : getRawAuctionRating(p))>=80);
+  for (const p of priority.sort((a,b)=>getRawAuctionRating(b)-getRawAuctionRating(a))) {
+    marqueeIds.add(p.id);
+    marqueeEligible.push(p);
+  }
   const nonMarquee = playerPool.filter((p) => !marqueeIds.has(p.id));
   const regularNonMarquee = nonMarquee;
 

@@ -1028,8 +1028,16 @@ function selectStartingPlayers(
     }
     const bowlingQuality = attack.sort((a, b) => b.currentBowling - a.currentBowling)
       .slice(0, 5).reduce((sum, p) => sum + p.currentBowling, 0);
+    // Compare the batting core as well as the five bowlers. A bowling
+    // all-rounder's peak skill alone doesn't measure their value at six.
+    const batting = selected.map(p => p.currentBatting).sort((a,b) => b-a);
+    const battingQuality = batting.slice(0, mode === "battingFirst" ? 7 : 6)
+      .reduce((sum, rating) => sum + rating, 0);
+    // Prefer a reliable sixth batter over a marginal improvement to an
+    // already strong attack. Reward closing the gap to the top five.
+    const depthGain = mode === "battingFirst" ? Math.min(batting[5],batting[3]-3) * 1800 : 0;
     const score = depthTier * 1_000_000 + lineupScore(selected, mode)
-      + bowlingQuality * 800 + (battingOptions > target ? 1_500 : 0);
+      + (battingQuality + bowlingQuality) * 800 + depthGain + (battingOptions > target ? 1_500 : 0);
     if (score > bestScore) {
       bestScore = score;
       bestPlayers = [...selected];
