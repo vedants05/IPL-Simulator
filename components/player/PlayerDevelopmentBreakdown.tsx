@@ -25,6 +25,7 @@ function progress(value: number) {
 export function PlayerDevelopmentBreakdown({ player }: { player: Player }) {
   const state = player.careerState;
   const latest = state?.latestDevelopment;
+  const evidence = latest && state?.developmentEvidence?.find(row => row.season === latest.season);
   const skills = ["batting", "bowling"] as const;
   const ceilingNote = latest && skills.filter((skill) => latest[skill].atAbilityCeiling)
     .map((skill) => `${skill === "batting" ? "Batting" : "Bowling"} was at its potential ceiling.`).join(" ");
@@ -46,6 +47,15 @@ export function PlayerDevelopmentBreakdown({ player }: { player: Player }) {
         </tr>
       </thead>
       <tbody>
+        {evidence && <tr className="border-b border-border/50" title="This season compared with expectations for the player's ability, role and match conditions. The final review also considers earlier seasons, age and availability.">
+          <th scope="row" className="whitespace-nowrap py-0.5 pr-3 font-normal">Season vs expectations</th>
+          {skills.map(skill => {
+            const { score, confidence } = evidence[skill];
+            const label = !confidence ? "No sample" : confidence < .45 ? "Limited" :
+              score >= 1.05 ? "Above" : score <= .95 ? "Below" : "Met";
+            return <td key={skill} className="whitespace-nowrap px-2 text-center font-bold">{label}</td>;
+          })}
+        </tr>}
         {latest && ([
           ["Current ability change", "abilityChange"],
           ["Potential ability change", "potentialChange"],
@@ -53,7 +63,8 @@ export function PlayerDevelopmentBreakdown({ player }: { player: Player }) {
           <th scope="row" className="whitespace-nowrap py-0.5 pr-3 font-normal">{label}</th>
           {skills.map((skill) => <td key={skill} className="px-2 text-center font-bold">{signed(latest[skill][key])}</td>)}
         </tr>)}
-        {banks.map((values, index) => <tr key={index} className="border-b border-border/50">
+        {banks.map((values, index) => <tr key={index} className="border-b border-border/50"
+          title="The fraction carried into the next review. If an increase rounded up, the remaining balance can be negative.">
           <th scope="row" className="whitespace-nowrap py-0.5 pr-3 font-normal">{index === 0 ? "Current ability progress" : "Potential ability progress"}</th>
           {values.map((amount, skill) => <td key={skill} className="whitespace-nowrap px-2 text-center">{progress(amount)}</td>)}
         </tr>)}

@@ -1,3 +1,4 @@
+import { projectSkill } from "./abilityAging";
 import { curve, similarity } from "./auctionBenchmarks";
 import { replacementEstimate } from "./auctionEconomics";
 import { isIplAuctionWithdrawn, type AvailabilityPeriod } from "./matchAvailability";
@@ -242,6 +243,27 @@ function oneSeasonPerformanceAdjustment(player: Player, performance: SeasonPerfo
   return totalWeight === 0 ? (battingScore + bowlingScore) / 2 : (battingScore * battingWeight + bowlingScore * bowlingWeight) / totalWeight;
 }
 
+// Retention evidence decays by calendar year, including missed seasons.
+// Rate stats temper volume rewards, with little weight for brief cameos.
+export function megaRetentionForm(player: Player, season: number): number {
+  let total = 0, weight = 0;
+  for (const record of seasonPerformances(player, season)) {
+    const gap = season - record.season;
+    if (gap > 3 || !record.matches) continue;
+    const recency = [0, 1, .45, .2][gap];
+    let score = oneSeasonPerformanceAdjustment(player, record);
+    if (record.balls > 0 && player.role !== "Pace Bowler" && player.role !== "Spin Bowler") {
+      score += 5 * Math.tanh((100 * record.runs / record.balls - 140) / 25) * Math.min(1, record.balls / 150);
+    }
+    if (record.oversBowled > 0 && record.runsConceded != null) {
+      score += 5 * Math.tanh((8.8 - record.runsConceded / record.oversBowled) / 1.5) * Math.min(1, record.oversBowled / 30);
+    }
+    total += recency * score * Math.min(1, record.matches / 8);
+    weight += recency;
+  }
+  return total / Math.max(1, weight);
+}
+
 function weightedPerformanceAdjustment(player: Player, season: number): number {
   const performances = seasonPerformances(player, season);
   if (performances.length === 0) return 0;
@@ -250,11 +272,17 @@ function weightedPerformanceAdjustment(player: Player, season: number): number {
   return performances.reduce((sum, performance, index) => sum + oneSeasonPerformanceAdjustment(player, performance) * weights[index], 0) / availableWeight;
 }
 
+// Keep each discipline under its own ceiling, even when the player's more
+// promising skill is currently the weaker one.
+function projectedRating(player: Player, upside = false) {
+  return Math.max(projectSkill(player, "batting", 3, undefined, upside),
+    projectSkill(player, "bowling", 3, undefined, upside));
+}
+
 function estimatedAuctionValue(player: Player): number {
   const rating = Math.max(player.currentBatting ?? 0, player.currentBowling ?? 0);
-  const potential = Math.max(player.potentialBatting ?? 0, player.potentialBowling ?? 0);
   const abilityValue = rating >= 90 ? 2_000 : rating >= 87 ? 1_700 : rating >= 84 ? 1_400 : rating >= 81 ? 1_000 : rating >= 78 ? 700 : rating >= 75 ? 450 : rating >= 72 ? 250 : 100;
-  const potentialValue = Math.max(0, potential - rating) * 35;
+  const potentialValue = Math.max(0, projectedRating(player) - rating) * 35;
   const reputationValue = Math.max(0, (player.reputation ?? 5) - 5) * 45;
   return clamp(Math.max(player.basePrice ?? 30, abilityValue + potentialValue + reputationValue), 30, 2_500);
 }
@@ -322,11 +350,12 @@ export function evaluateMiniAuctionRetention(player: Player, team: Team, players
   const potential = Math.max(player.potentialBatting ?? 0, player.potentialBowling ?? 0);
   const previousSeason = latestPerformance(player, season);
   const forcedRelease = player.setForRelease === true;
+  const attainable = projectedRating(player, true);
   const mandatoryReasons: string[] = [];
   if (!forcedRelease) {
     if (rating >= 80) mandatoryReasons.push("80+ current rating");
-    if (potential >= 86) mandatoryReasons.push("86+ potential");
-    if (player.age < 25 && potential >= 80) mandatoryReasons.push("under 25 with 80+ potential");
+    if (potential >= 86 && attainable >= 80) mandatoryReasons.push("credible high-potential starter");
+    if (player.age < 25 && potential >= 80 && attainable >= 76) mandatoryReasons.push("developing into the rotation");
     if ((previousSeason?.runs ?? 0) > 200) mandatoryReasons.push("more than 200 runs last season");
     if ((previousSeason?.wickets ?? 0) > 10) mandatoryReasons.push("more than 10 wickets last season");
     if (player.id === team.captainContinuityId) mandatoryReasons.push("end-of-season captain");
@@ -343,7 +372,7 @@ export function evaluateMiniAuctionRetention(player: Player, team: Team, players
   const components = {
     ability: abilityAdjustment(rating),
     performance: weightedPerformanceAdjustment(player, season),
-    potential: potentialAdjustment(potential),
+    potential: potentialAdjustment(attainable),
     age: ageAdjustment(player.age),
     salaryValue: salaryValueAdjustment(player, team.id, season),
     role,
@@ -458,7 +487,7 @@ export function reviewAIMiniAuctionRetentions(team: Team, players: Record<string
     const potential = Math.max(player.potentialBatting, player.potentialBowling);
     const young = player.age <= 24 && potential >= 78;
     const rating = Math.max(player.currentBatting, player.currentBowling);
-    const protectedProspect = young && (rating >= 80 || potential >= 86);
+    const protectedProspect = young && (rating >= 80 || (potential >= 86 && projectedRating(player, true) >= 80));
     const applicable = ROLE_CATEGORIES.filter(category => category.qualifies(player));
     const specialists = applicable.filter(category => category.key !== "top-seven batter" && category.key !== "bowling option");
     const roles = specialists.length ? specialists : applicable;

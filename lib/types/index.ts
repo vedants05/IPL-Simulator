@@ -174,9 +174,23 @@ export interface PlayerDevelopmentResult {
   potentialGrowth: number;
   potentialLoss: number;
   atAbilityCeiling: boolean;
+  /** Role-adjusted score and the standard for the player's CA that season. */
+  performance?: number;
+  expectation?: number;
+  sampleConfidence?: number;
+}
+
+export interface DevelopmentSeasonEvidence {
+  season: number;
+  batting: { score: number; confidence: number };
+  bowling: { score: number; confidence: number };
 }
 
 export interface PlayerCareerState {
+  /** Stable physical ageing profile. Independent of injury susceptibility. */
+  longevity?: number;
+  /** At most two prior reviews for next year's form assessment. */
+  developmentEvidence?: DevelopmentSeasonEvidence[];
   faceRecipe?: import("../logic/regenFace").FaceRecipe;
   origin: "database" | "generated";
   generatedSeason?: number;
@@ -405,6 +419,7 @@ export interface Team {
   captainContinuityId?: string | null;
   viceCaptainContinuityId?: string | null;
   captainReview?: { season: number; captainId: string; poorSeasons: number; pressure: number; replace: boolean; reason: string };
+  captainDismissal?: { season: number; playerId: string };
   rtmCardsUsed: number;
   rtmCardsTotal: number;
   maxSquadSize: number;

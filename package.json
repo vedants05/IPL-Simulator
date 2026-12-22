@@ -13,6 +13,8 @@
     "players:t20i-retired": "node scripts/populateT20iRetirements.mjs",
     "players:economy-control": "node --env-file=.env.local calibration/applyEconomyControl.mjs",
     "test:economy-control": "node scripts/runCalibration.cjs calibration/economyControlVerification.ts",
+    "test:player-growth": "node scripts/runCalibration.cjs calibration/playerAbilityGrowthVerification.ts calibration/developmentLifecycleVerification.ts calibration/developmentProfileVerification.cjs",
+    "calibrate:development": "node calibration/developmentCareers.cjs",
     "test:player-salary-separation": "tsx calibration/playerSalarySeparation.test.ts",
     "test:commercial": "tsx calibration/commercialExperience.test.ts",
     "test:staff-economy": "tsx calibration/staffEconomyVerification.ts",

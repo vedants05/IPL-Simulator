@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useGameStore } from "@/lib/store/gameStore";
 import { formatPrice, getNextBidAmount, canTeamBidOnPlayer, canTeamAffordBid } from "@/lib/logic/auctionRules";
 
@@ -16,6 +16,11 @@ export default function BidPanel() {
   const passBid = useGameStore((s) => s.passBid);
 
   const speed = useGameStore((s) => s.speed);
+  const isPaused = useGameStore((s) => s.isPaused);
+  const [autoBid, setAutoBid] = useState<{ playerId: string; limit: number | null } | null>(null);
+  const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
+  const [limitInput, setLimitInput] = useState("");
+  const [editingRule, setEditingRule] = useState(false);
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const rtmTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -24,6 +29,32 @@ export default function BidPanel() {
   const hasRtm = !!auction?.rtm;
   const hasSoldFlash = !!auction?.soldFlash;
   const hasUnsoldFlash = !!auction?.unsoldFlash;
+  const autoBidActive = !!playerId && autoBid?.playerId === playerId && !hasRtm && !hasSoldFlash && !hasUnsoldFlash;
+  const savedCap = autoBidActive && autoBid && typeof autoBid.limit === "number"
+    && Number.isFinite(autoBid.limit) && autoBid.limit > 0 ? autoBid.limit : null;
+  const liveNextBid = auction?.currentHighBidderTeamId
+    ? getNextBidAmount(auction.currentBid)
+    : auction?.currentBid;
+
+  useEffect(() => {
+    setAutoBid(null);
+    setEditingPlayerId(null);
+  }, [playerId, hasRtm, hasSoldFlash, hasUnsoldFlash]);
+
+  useEffect(() => {
+    if (!autoBidActive || !autoBid || isPaused || liveNextBid === undefined) return;
+    const state = useGameStore.getState();
+    const lot = state.auction;
+    if (!lot || lot.currentPlayer?.id !== autoBid.playerId || lot.currentHighBidderTeamId === userTeamId) return;
+    if (autoBid.limit !== null && liveNextBid > autoBid.limit) {
+      setAutoBid(null);
+      return;
+    }
+    state.placeBid(userTeamId, liveNextBid);
+    if (useGameStore.getState().auction?.currentHighBidderTeamId !== userTeamId) {
+      setAutoBid(null);
+    }
+  }, [autoBidActive, autoBid, isPaused, liveNextBid, auction?.currentHighBidderTeamId, userTeamId]);
 
   useEffect(() => {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -170,7 +201,71 @@ export default function BidPanel() {
       )}
 
       {/* Action Bar: Main CTA Block + Separate White PASS Action Button Block */}
-      <div className="flex shrink-0" style={{ borderTop: "2px solid var(--ink)" }} data-tour="auction-bid-button">
+      <div className="relative flex shrink-0" style={{ borderTop: "2px solid var(--ink)" }} data-tour="auction-bid-button">
+        {editingPlayerId === player.id && (!passDisabled || autoBidActive) && (
+          <>
+          <div className="fixed inset-0 z-40 cursor-default" onClick={() => setEditingPlayerId(null)} />
+          <form aria-label="Confirm Auto Bid"
+            className="absolute bottom-full left-0 z-50 mb-2 flex w-64 flex-col gap-3 rounded border-2 border-[var(--ink)] bg-surface p-4 text-left font-space-mono text-[var(--ink)] shadow-xl animate-in fade-in slide-in-from-bottom-2 duration-150"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const limit = editingRule ? Math.round(Number(limitInput) * 100) : null;
+              const minimum = autoBidActive ? 1 : nextBid;
+              if (!userTeam || (limit !== null && (!Number.isFinite(limit) || limit < minimum || limit > userTeam.remainingPurse))) return;
+              setAutoBid({ playerId: player.id, limit });
+              setEditingRule(false);
+              setEditingPlayerId(null);
+            }}>
+            <button type="button" aria-label="Close Auto Bid confirmation" onClick={() => setEditingPlayerId(null)} className="absolute right-2 top-2 flex size-6 items-center justify-center rounded text-base hover:bg-black/5">×</button>
+            <div className="flex w-full flex-col gap-2 pr-5">
+              <span className="text-[10px] font-bold uppercase tracking-wider">{autoBidActive ? "Manage Auto Bid" : "Auto Bid?"}</span>
+              <p className="text-[10px] font-bold leading-normal">{autoBidActive ? `Auto Bid is active for ${player.name}.` : `Keep bidding for ${player.name}?`}</p>
+              <p className="text-[9px] font-medium leading-normal opacity-85">Places the next legal bid when you’re outbid.</p>
+              {editingRule && <label className="flex flex-col gap-1 font-space-mono text-[10px] font-bold uppercase">
+              Max bid (₹ Cr)
+              <input required type="number" step="0.01" min={autoBidActive ? "0.01" : crore(nextBid)}
+                max={crore(userTeam?.remainingPurse ?? 0)} value={limitInput}
+                onChange={(event) => setLimitInput(event.target.value)}
+                className="w-24 border border-border bg-background px-2 py-1.5 text-sm" />
+              </label>}
+            </div>
+            <div className="flex gap-2">
+              {!editingRule && savedCap !== null && (
+                <p className="self-center text-[9px] font-bold">{formatPrice(savedCap)} cap</p>
+              )}
+              {!editingRule && <button type="button" onClick={() => setEditingRule(true)}
+                className="h-[26px] flex-1 rounded border-[1.5px] border-[var(--ink)] text-[9px] font-bold uppercase tracking-wider hover:bg-black/5">
+                {savedCap === null ? "Add rule" : "Edit rule"}
+              </button>}
+              {autoBidActive && <button type="button" onClick={() => {
+                setAutoBid(null);
+                setEditingPlayerId(null);
+              }} className="h-[26px] flex-1 rounded border-[1.5px] border-[var(--ink)] bg-danger text-[9px] font-bold uppercase tracking-wider text-white hover:brightness-95">Turn off</button>}
+              {(!autoBidActive || editingRule) && <button type="submit" className="h-[26px] flex-1 rounded border-[1.5px] border-[var(--ink)] bg-[var(--team-cta-bg)] text-[9px] font-bold uppercase tracking-wider text-[var(--team-cta-text)] hover:brightness-95 active:scale-95">{editingRule ? "Save rule" : "Confirm"}</button>}
+            </div>
+            {editingRule && savedCap !== null && (
+              <button type="button" className="self-start text-[9px] font-bold uppercase underline" onClick={() => {
+                setAutoBid({ playerId: player.id, limit: null });
+                setEditingPlayerId(null);
+              }}>Remove cap</button>
+            )}
+          </form>
+          </>
+        )}
+        <button
+          type="button"
+          aria-pressed={autoBidActive}
+          title={autoBidActive ? "Manage Auto Bid" : undefined}
+          disabled={!autoBidActive && (bidDisabled || passDisabled)}
+          onClick={() => {
+            setLimitInput(crore(autoBidActive ? autoBid?.limit ?? nextBid : nextBid));
+            setEditingRule(false);
+            setEditingPlayerId(editingPlayerId === player.id ? null : player.id);
+          }}
+          className="w-[108px] shrink-0 border-r border-border bg-surface2 px-2 font-space-mono text-[11px] font-bold uppercase hover:bg-surface disabled:opacity-40"
+        >
+          {autoBidActive ? <>Auto Bid<br />Activated</> : "Auto Bid"}
+        </button>
         <button
           onClick={() => placeBid(userTeamId, nextBid)}
           disabled={bidDisabled}
@@ -181,7 +276,11 @@ export default function BidPanel() {
           {bidLabel}
         </button>
         <button
-          onClick={passBid}
+          onClick={() => {
+            setAutoBid(null);
+            setEditingPlayerId(null);
+            passBid();
+          }}
           disabled={passDisabled}
           title={passDisabled ? "You're the highest bidder" : "Pass on this lot"}
           className="w-[148px] shrink-0 bg-surface2 font-space-mono font-bold text-[12px] tracking-widest text-[var(--ink)]

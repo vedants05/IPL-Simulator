@@ -1326,7 +1326,25 @@ export function validateLineupPlan(plan: AiLineupPlan, squad: readonly Player[],
 }
 
 /** Never silently present an invalid substitute pairing as a playable plan. */
+export function bowlingFirstPlaceholder(
+  xi: readonly Player[],
+  protectedIds: ReadonlySet<string>,
+  position?: number | null,
+) {
+  const eligible = (p: Player) => !protectedIds.has(p.id) && !isKeeper(p) && isAiBowlingOption(p);
+  const slot = position && xi[position - 1];
+  if (slot && eligible(slot) && isSpecialistBowler(slot)) return slot;
+  return xi.find((p, index) => index < 8 && eligible(p) && !countsForBattingDepth(p)
+    && (index < 7 || xi.slice(index + 1).some(countsForBattingDepth)));
+}
+
 export function finalizeAiLineupPlan(plan: AiLineupPlan, squad: readonly Player[], mode: AiLineupMode): AiLineupPlan {
+  if (mode === "bowlingFirst" && plan.impactPlayerId) {
+    const xi = plan.startingXI.flatMap(id => squad.find(p => p.id === id) ?? []);
+    const protectedIds = new Set([plan.captainId, plan.viceCaptainId].filter((id): id is string => Boolean(id)));
+    const slot = bowlingFirstPlaceholder(xi, protectedIds, plan.impactBattingPosition);
+    if (slot) plan = { ...plan, likelyOutgoingPlayerId: slot.id, impactBattingPosition: xi.indexOf(slot) + 1 };
+  }
   if (validateLineupPlan(plan, squad, mode)) return { ...plan, validationIssues: [] };
   const withoutImpact: AiLineupPlan = { ...plan, impactPlayerId: null, likelyOutgoingPlayerId: null, impactBattingPosition: null };
   if (validateLineupPlan(withoutImpact, squad, mode)) {
@@ -1500,14 +1518,15 @@ export function reconcileBowlingFirstImpactPlan(
     ));
 
   const startingDepth = startingXI.filter(countsForBattingDepth).length;
+  const placeholder = bowlingFirstPlaceholder(startingXI, protectedIds, preferredPlan.battingPosition);
   const combinations = incomingCandidates.flatMap((incoming) => startingXI
     .filter((outgoing) => (
-      !protectedIds.has(outgoing.id)
+      (!placeholder || outgoing === placeholder) && !protectedIds.has(outgoing.id)
       && !(isKeeper(outgoing) && keepers.length <= 1)
       && isAiBowlingOption(outgoing)
     ))
     .map((outgoing) => {
-      const battingPosition = findOptimalImpactBattingPosition(
+      const battingPosition = placeholder ? startingXI.indexOf(placeholder) + 1 : findOptimalImpactBattingPosition(
         startingXI,
         incoming,
         outgoing,

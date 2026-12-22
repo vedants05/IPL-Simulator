@@ -19,17 +19,19 @@ const develop = (player: typeof generated, stats = excellent, season = 2035) =>
 const potential = (player: typeof generated) => player.potentialBowling + player.careerState!.potentialBowlingBank;
 
 const first = develop(bowler);
-assert.deepEqual([first.currentBowling, first.potentialBowling], [90, 90]);
+assert.deepEqual([first.currentBowling, first.potentialBowling], [89, 89]);
+assert.ok(potential(first)>89 && potential(first)<90);
 assert.equal(develop(first), first);
 const saved = JSON.parse(JSON.stringify(first)) as typeof first;
 const review = saved.careerState?.latestDevelopment;
 assert.equal(review?.season, 2035);
-assert.equal(review?.bowling.abilityChange, 1);
-assert.equal(review?.bowling.potentialChange, 1);
+assert.equal(review?.bowling.abilityChange, 0);
+assert.equal(review?.bowling.potentialChange, 0);
 assert.equal(review?.bowling.atAbilityCeiling, true);
 assert.ok((review?.bowling.performanceGrowth ?? 0) > 0);
-assert.ok((review?.bowling.potentialGrowth ?? 0) > 1);
+assert.ok((review?.bowling.potentialGrowth ?? 0) > 0);
 const second = develop({ ...saved, age: 26 }, excellent, 2036);
+assert.deepEqual([second.currentBowling, second.potentialBowling], [90, 90]);
 assert.equal(second.careerState?.latestDevelopment?.season, 2036);
 assert.equal(second.careerState?.consecutiveExcellentBowlingSeasons, 2);
 const firstStreakSeason = develop({
@@ -50,6 +52,13 @@ setActiveWorldRules(undefined);
 let ceiling = { ...bowler, currentBowling: 98, potentialBowling: 99 } as typeof generated;
 for (let season = 2035; season < 2040; season++) {
   ceiling = develop({ ...ceiling, age: 25 + season - 2035 }, excellent, season);
+}
+assert.ok(ceiling.currentBowling < 98, "25 wickets at 7.5 does not sustain a near-perfect rating");
+const historic = { ...excellent, wickets: 32, runsConceded: 302 };
+ceiling = { ...bowler, currentBowling: 98, potentialBowling: 98 };
+for (let season = 2035; season < 2042; season++) {
+  ceiling = develop({ ...ceiling, age: 21 + season - 2035 }, historic, season);
+  if (season === 2035) assert.equal(potential(ceiling), 98);
 }
 assert.deepEqual([ceiling.currentBowling, ceiling.potentialBowling], [99, 99]);
 assert.equal(ceiling.careerState?.potentialBowlingBank, 0);

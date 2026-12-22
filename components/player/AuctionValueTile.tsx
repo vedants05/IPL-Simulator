@@ -26,10 +26,49 @@ function overlap(a: DiagramBox, b: DiagramBox, gap: number): boolean {
     && Math.abs(a.y - b.y) < a.halfHeight + b.halfHeight + gap;
 }
 
-export function layoutFactors(sizes: DiagramBox[], centre: DiagramBox, width: number, height: number, labels: string[]): Array<DiagramPoint | null> {
+export function layoutFactors(sizes: DiagramBox[], centre: DiagramBox, width: number, height: number): Array<DiagramPoint | null> {
   const count = sizes.length;
   const byArea = sizes.map((_, index) => index).sort((a, b) => sizes[b].halfWidth * sizes[b].halfHeight - sizes[a].halfWidth * sizes[a].halfHeight);
   const bySector = sizes.map((_, index) => index);
+  // Reserve matching positions on opposite sides before trying free placement.
+  const widest = [...bySector].sort((a, b) => sizes[b].halfWidth - sizes[a].halfWidth);
+  const rx = width / 2 - 3;
+  const ry = height / 2 - Math.max(...sizes.map(s => s.halfHeight)) - 3;
+  const ring = Array.from({ length: count }, (_, i) => {
+    const angle = i * 2 * Math.PI / count;
+    return [Math.sin(angle), -Math.cos(angle)];
+  });
+  const radius = Math.min(rx - (sizes[widest[0]]?.halfWidth ?? 0), ry);
+  const patterns = [ring.map(([x, y]) => [x * radius, y * radius])];
+  if (count === 8) {
+    // Rotate the ring half a slot in short tiles. Leave just enough room
+    // between the two widest labels and between each pair of rows.
+    const halfHeight = Math.max(...sizes.map(s => s.halfHeight));
+    const sideX = rx - sizes[widest[4]].halfWidth;
+    const innerX = Math.max(sideX * Math.tan(Math.PI / 8),
+      (sizes[widest[0]].halfWidth + sizes[widest[1]].halfWidth + 4) / 2);
+    const innerY = Math.max(halfHeight + 2, Math.min(ry * Math.tan(Math.PI / 8), ry - 2 * halfHeight - 4));
+    const outerY = Math.max(centre.halfHeight + halfHeight + 8, innerY + 2 * halfHeight + 4, ry * 0.92);
+    patterns.push([
+      [-innerX, -outerY], [innerX, -outerY], [sideX, -innerY], [sideX, innerY],
+      [innerX, outerY], [-innerX, outerY], [-sideX, innerY], [-sideX, -innerY],
+    ]);
+  }
+  for (const pattern of patterns) {
+    const orders = count === 8 ? [bySector, [0,1,4,6,2,3,5,7].map(i => widest[i])] : [bySector];
+    for (const order of orders) {
+      const boxes = sizes.slice();
+      pattern.forEach(([dx, dy], slot) => {
+        const i = order[slot];
+        boxes[i] = { ...sizes[i], x: centre.x + dx, y: centre.y + dy };
+      });
+      if (boxes.every((box, i) => box.x - box.halfWidth >= 2 && box.x + box.halfWidth <= width - 2
+        && box.y - box.halfHeight >= 2 && box.y + box.halfHeight <= height - 2
+        && !overlap(box, centre, 7) && boxes.slice(0, i).every(other => !overlap(box, other, 3)))) {
+        return boxes.map(({ x, y }) => ({ x, y }));
+      }
+    }
+  }
   const orders = [byArea, ...Array.from({ length: count }, (_, shift) => [
     ...bySector.slice(shift), ...bySector.slice(0, shift),
   ]), ...Array.from({ length: count }, (_, shift) => [
@@ -42,8 +81,7 @@ export function layoutFactors(sizes: DiagramBox[], centre: DiagramBox, width: nu
       const points: Array<DiagramPoint | null> = sizes.map(() => null);
       for (const index of order) {
         const size = sizes[index];
-        const jitter = (labels[index].split("").reduce((sum, char) => sum + char.charCodeAt(0), 0) % 13 - 6) * 0.015;
-        const preferred = -Math.PI / 2 + index * 2 * Math.PI / count + jitter;
+        const preferred = -Math.PI / 2 + index * 2 * Math.PI / count;
         let chosen: DiagramBox | null = null;
         let bestScore = Infinity;
         const minX = Math.ceil(size.halfWidth + 2);
@@ -161,7 +199,7 @@ export function AuctionValueTile({ player, players, teams, auction }: Props) {
         return { x: 0, y: 0, halfWidth: (element?.offsetWidth ?? 0) / 2, halfHeight: (element?.offsetHeight ?? 0) / 2 };
       });
       if (sizes.some((size) => !size.halfWidth || !size.halfHeight)) return;
-      const nextPositions = layoutFactors(sizes, priceBox, width, height, diagramFactors.map((factor) => factor.group));
+      const nextPositions = layoutFactors(sizes, priceBox, width, height);
       setPositions(nextPositions);
       setConnectors(diagramFactors.map((_, index) => {
         const point = nextPositions[index];
@@ -210,7 +248,7 @@ export function AuctionValueTile({ player, players, teams, auction }: Props) {
             return <line key={factor.group} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} stroke={color} strokeWidth={hovered === index ? 2.7 : 1.7} strokeOpacity={hovered == null || hovered === index ? 0.9 : 0.2} markerEnd={`url(#auction-value-arrow-${factor.direction})`} className="transition-all duration-200" />;
           })}
         </svg>
-        {diagramFactors.map((factor, index) => <button ref={(element) => { factorRefs.current[index] = element; }} key={factor.group} type="button" onClick={() => setExpanded(true)} onMouseEnter={() => setHovered(index)} onMouseLeave={() => setHovered(null)} onFocus={() => setHovered(index)} onBlur={() => setHovered(null)} title={factor.reason} aria-label={`${factor.group}, ${directionLabel(factor)}. ${factor.reason}`} className={`absolute z-10 box-border flex w-max -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center gap-1 rounded-lg border bg-surface px-1.5 py-1 text-center font-space-mono shadow-sm transition-colors ${tone(factor)} ${hovered === index ? "border-current bg-accent/10" : "border-border"}`} style={{ left: positions[index]?.x ?? 0, top: positions[index]?.y ?? 0, visibility: positions[index] ? "visible" : "hidden" }}>
+        {diagramFactors.map((factor, index) => <button ref={(element) => { factorRefs.current[index] = element; }} key={factor.group} type="button" onClick={() => setExpanded(true)} onMouseEnter={() => setHovered(index)} onMouseLeave={() => setHovered(null)} onFocus={() => setHovered(index)} onBlur={() => setHovered(null)} title={factor.reason} aria-label={`${factor.group}, ${directionLabel(factor)}. ${factor.reason}`} className={`absolute z-10 box-border flex w-max -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center gap-1 rounded-lg border bg-surface px-1 py-1 text-center font-space-mono shadow-sm transition-colors ${tone(factor)} ${hovered === index ? "border-current bg-accent/10" : "border-border"}`} style={{ left: positions[index]?.x ?? 0, top: positions[index]?.y ?? 0, visibility: positions[index] ? "visible" : "hidden" }}>
           <span className="block whitespace-nowrap text-[8px] font-bold leading-[10px]">{factor.group}</span>
           <span className="block whitespace-nowrap text-[7px] leading-[9px] opacity-80">{factor.brief}</span>
         </button>)}

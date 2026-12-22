@@ -78,6 +78,8 @@ const stokesCaptaincy = 92;
 const reviewedAuctionRatings: Record<string, Partial<Pick<Player,
   "currentBatting" | "potentialBatting" | "currentBowling" | "potentialBowling">>> = {
   ...openingBattingRatings,
+  "hardik-pandya": { currentBatting: 83, potentialBatting: 83, currentBowling: 80, potentialBowling: 80 },
+  "axar-patel": { currentBatting: 81, potentialBatting: 81, currentBowling: 81, potentialBowling: 81 },
   "avesh-khan": { currentBowling: 80, potentialBowling: 80 },
   "akash-deep": { currentBowling: 76, potentialBowling: 76 },
   "shai-hope": { currentBatting: 81, potentialBatting: 83, currentBowling: 0, potentialBowling: 0 },

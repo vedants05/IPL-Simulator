@@ -40,7 +40,10 @@
     ".next-stadium-integration-check/types/**/*.ts",
     ".next-dev/types/**/*.ts",
     ".next-browser-recovery/types/**/*.ts",
-    ".next-localhost/types/**/*.ts"
+    ".next-localhost/types/**/*.ts",
+    ".next-localhost-fresh/types/**/*.ts",
+    ".next-localhost-3000/types/**/*.ts",
+    ".next-live-debug/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

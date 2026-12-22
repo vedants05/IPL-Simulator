@@ -61,6 +61,29 @@ function isFranchiseSuccessor(player: Player, teamId: string, season: number): b
     && potentialAbility > currentAbility(player);
 }
 
+function canLead(team: Team, player: Player, season: number): boolean {
+  return !player.isIplCaptaincyUnavailable
+    && (player.iplCaptaincyUninterestedThroughSeason ?? -1) < season
+    && !(team.captainDismissal?.playerId === player.id && team.captainDismissal.season >= season);
+}
+
+export function rankCaptaincySuccessors(team: Team, squad: readonly Player[], season: number) {
+  const plans = buildAiMatchLineups(squad, { useProvisionalCaptain: false });
+  return squad.filter(player => canLead(team, player, season)).map(player => {
+    const starts = Number(plans.battingFirst.startingXI.includes(player.id))
+      + Number(plans.bowlingFirst.startingXI.includes(player.id));
+    const tenure = (player.iplHistory ?? []).filter(entry => entry.teamId === team.id).length;
+    const runway = Math.max(0, Math.min(1, (38 - player.age) / 10));
+    const score = (player.captaincy ?? 50) * 0.35 + starts * 11
+      + Math.min(3, Math.max(0, currentAbility(player) - 72) / 5)
+      + Math.min(15, recordedCaptaincyExperience(player) / 4)
+      + runway * 10 + Math.min(10, tenure * 2)
+      + (player.nationality === "Indian" ? 5 : 4)
+      + (player.id === team.viceCaptainContinuityId ? 2 : 0);
+    return { player, starts, score };
+  }).sort((left, right) => right.score - left.score || leadershipRanking(left.player, right.player));
+}
+
 export function appointAiTeamLeadership(
   team: Team,
   squad: readonly Player[],
@@ -73,10 +96,7 @@ export function appointAiTeamLeadership(
   const commonStarterIds = new Set(bothLineups);
   const eligible = squad
     .filter((player) => commonStarterIds.has(player.id))
-    .filter((player) => (
-      !player.isIplCaptaincyUnavailable
-      && (player.iplCaptaincyUninterestedThroughSeason ?? -1) < season
-    ));
+    .filter((player) => canLead(team, player, season));
 
   const eliteLeaders = eligible
     .filter((player) => (player.captaincy ?? 0) > 86)
@@ -94,11 +114,13 @@ export function appointAiTeamLeadership(
   const retainedCaptain = captainIsInSquad
     ? squad.find((player) => (
         player.id === team.captainContinuityId
-        && !player.isIplCaptaincyUnavailable
-        && (player.iplCaptaincyUninterestedThroughSeason ?? -1) < season
+        && canLead(team, player, season)
       )) ?? null
     : null;
   const captain = retainedCaptain
+    ?? (team.captainDismissal?.season === season
+      ? rankCaptaincySuccessors(team, squad, season).find(candidate => candidate.starts === 2)?.player
+      : undefined)
     ?? soleEliteLeader
     ?? threeYearIndianLeaders[0]
     ?? [...eligible].sort(leadershipRanking)[0]
@@ -120,8 +142,7 @@ export function appointAiTeamLeadership(
     ? squad.find((player) => (
         player.id === team.viceCaptainContinuityId
         && player.id !== captain?.id
-        && !player.isIplCaptaincyUnavailable
-        && (player.iplCaptaincyUninterestedThroughSeason ?? -1) < season
+        && canLead(team, player, season)
       )) ?? null
     : null;
 
@@ -189,7 +210,11 @@ export function reconcileAiLeagueLeadership(
       existing
       && existing.season === season
       && (!existing.captainId || squadIds.has(existing.captainId))
+      && (!existing.captainId || canLead(team, players[existing.captainId], season))
+      && (!team.captainDismissal || team.captainDismissal.season !== season
+        || !team.captainContinuityId || existing.captainId === team.captainContinuityId)
       && (!existing.viceCaptainId || squadIds.has(existing.viceCaptainId))
+      && (!existing.viceCaptainId || canLead(team, players[existing.viceCaptainId], season))
     ) {
       appointments[team.id] = existing;
       return appointments;

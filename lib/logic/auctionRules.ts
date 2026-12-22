@@ -203,7 +203,9 @@ export function buildAuctionSets(players: Player[], isAccelerated = false, seed?
     return { player, ability, reputation, highUpside, score };
   })
     .filter(({ player, ability, reputation, highUpside }) => {
-      if (ability >= 81 || (reputation >= 8 && ability >= 78) || (highUpside && ability >= 75)) return true;
+      const currentSkill = player.role === "All-Rounder"
+        ? Math.max(player.currentBatting, player.currentBowling) : ability;
+      if (currentSkill >= 80 || (reputation >= 8 && ability >= 78) || (highUpside && ability >= 75)) return true;
       // A breakout international can be featured early in some auctions.
       // The draw is independent of any club's interest and later bids.
       if (!seed || !player.isCapped || ability < 78 || reputation < 6 || player.age > 26) return false;
@@ -214,30 +216,18 @@ export function buildAuctionSets(players: Player[], isAccelerated = false, seed?
     .slice(0, 30)
     .map(({ player }) => player);
   const marqueeIds = new Set(marqueeEligible.map((p) => p.id));
-  // Call the rest of the established first-team pool before depth lots
-  // consume the last affordable squad and overseas vacancies.
-  const priority = playerPool.filter(p=>!marqueeIds.has(p.id) &&
-    (p.role==="All-Rounder" ? Math.max(p.currentBatting,p.currentBowling) : getRawAuctionRating(p))>=80);
-  for (const p of priority.sort((a,b)=>getRawAuctionRating(b)-getRawAuctionRating(a))) {
-    marqueeIds.add(p.id);
-    marqueeEligible.push(p);
-  }
   const nonMarquee = playerPool.filter((p) => !marqueeIds.has(p.id));
   const regularNonMarquee = nonMarquee;
 
   const rawSets: Array<{ id: string; name: string; pool: Player[] }> = [];
 
-  const marqueeTiers: Player[][] = [];
-  for (let i = 0; i < marqueeEligible.length; i += 10) {
-    marqueeTiers.push(marqueeEligible.slice(i, i + 10));
-  }
-  marqueeTiers.forEach((chunk, i) => {
+  if (marqueeEligible.length) {
     rawSets.push({
-      id: marqueeTiers.length === 1 ? "marquee" : `marquee_${i + 1}`,
-      name: marqueeTiers.length === 1 ? "Marquee" : `Marquee Set ${String.fromCharCode(65 + i)}`,
-      pool: drawOrder(chunk),
+      id: "marquee",
+      name: "Marquee",
+      pool: drawOrder(marqueeEligible),
     });
-  });
+  }
 
   // 2. Capped then uncapped, in round-robin tier order: every category's
   // Set A first (best 10 of each role), then every Set B, then C, … so the

@@ -12,6 +12,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useGameStore, getSeasonDates, INITIAL_ACTIVE_SEASON } from "@/lib/store/gameStore";
 import { useShallow } from "zustand/react/shallow";
 import { reconcileSmatCareer, smatCareerT20StatsForPlayer, smatStorageKey, type SmatCareerState } from "@/lib/logic/smat";
+import { buildDevelopmentContext } from "@/lib/logic/developmentContext";
 import { recordDomesticSelectionForm } from "@/components/shared/InternationalLifecycle";
 import { parseSmatCareer, serializeSmatCareer } from "@/lib/logic/smatStorage";
 import { formatPrice } from "@/lib/logic/auctionRules";
@@ -48,10 +49,12 @@ import {
   buildAiMatchLineups,
   findOptimalImpactBattingPosition,
   reconcileBowlingFirstImpactPlan,
+  bowlingFirstPlaceholder,
   selectBattingFirstImpactBowler,
   selectBattingFirstOutgoingBatter,
 } from "@/lib/logic/aiLineupSelector";
 import { isBowlingOption, type LineupPlan, validateLineup } from "@/lib/logic/lineupPlanner";
+import { repairCareerLineups, repairCareerTactics } from "@/lib/logic/careerMatchSetup";
 import {
   buildAutomaticLineupSelection,
   playerToLineupCandidate,
@@ -79,7 +82,6 @@ import {
 } from "@/lib/logic/leagueSchedule";
 import {
   createTeamTactics,
-  normalizeTeamTactics,
   type TeamTactics,
 } from "@/lib/logic/teamTactics";
 import {
@@ -252,7 +254,7 @@ import {
   saveMatchSimulations,
   waitForPendingMatchSimulationWrites,
 } from "@/lib/logic/matchSimulationStorage";
-import { careerSnapshotStorageKey, compactCareerSnapshot, legacyCareerSnapshotStorageKey, parseCareerSnapshot, readCareerSnapshot, serializeCareerSnapshot, writeCareerSnapshot } from "@/lib/logic/careerSnapshotStorage";
+import { careerSnapshotStorageKey, compactCareerSnapshot, parseCareerSnapshot, readCareerSnapshot, retainCareerMatchSetup, serializeCareerSnapshot, writeCareerSnapshot } from "@/lib/logic/careerSnapshotStorage";
 const HomeMediaTile = dynamic(() => import("@/components/home/HomeMediaTile"));
 const BallByBallSummary = dynamic(() => import("@/components/match/BallByBallSummary"));
 import type { PlayableMatchSession } from "@/components/match/PlayableMatchEngine";
@@ -2107,10 +2109,8 @@ function OverviewPageContent() {
             archivedRecords = mergeMinorRecordArchives(savedRecords, archivedRecords);
             saveMinorRecordArchive(Math.max(savedSeason, ...pastArchives.map((archive) => archive.season)), archivedRecords);
           } else persistRecoveredRecords();
-          localStorage.removeItem(careerStorageKey);
-          localStorage.removeItem(legacyCareerSnapshotStorageKey(userTeamId));
           careerSaveStateRef.current = null;
-          initCareer(archivedRecords);
+          initCareer(archivedRecords, savedSeason < currentSeason ? parsed : {});
           setIsCareerLoaded(true);
           return;
         }
@@ -2276,78 +2276,20 @@ function OverviewPageContent() {
         } else {
           setActivePlayedMatch(null);
         }
-        const legacyXI = Array.isArray(parsed.startingXI) ? parsed.startingXI : [];
-        const loadedBattingXI = Array.isArray(parsed.battingFirstXI) ? parsed.battingFirstXI : legacyXI;
-        const loadedBowlingXI = Array.isArray(parsed.bowlingFirstXI) ? parsed.bowlingFirstXI : legacyXI;
-
         const currentSquadPlayers = (userTeam?.squad ?? [])
           .map((id) => players[id])
-          .filter((player): player is Player => Boolean(player));
-        const userSquadCandidates = currentSquadPlayers.map((player) => ({
-            id: player.id,
-            nationality: player.nationality,
-            role: player.role,
-            batting: player.currentBatting,
-            bowling: player.currentBowling,
-            isWicketkeeper: player.role === "WK-Batsman" || Boolean(player.isWicketkeeper) || Boolean(player.isPartTimeWk),
-            isPartTimeWicketkeeper: Boolean(player.isPartTimeWk),
-            isOpener: player.isOpener,
-          }));
-
-        const validSquadIds = new Set(userSquadCandidates.map((candidate) => candidate.id));
-        const isValidXI = (lineup: string[]) => (
-          lineup.length === 11
-          && new Set(lineup).size === 11
-          && lineup.every((id) => validSquadIds.has(id))
-        );
-        const loadedBattingImpactSubs = Array.isArray(parsed.battingFirstImpactSubs) ? parsed.battingFirstImpactSubs : [];
-        const loadedBowlingImpactSubs = Array.isArray(parsed.bowlingFirstImpactSubs) ? parsed.bowlingFirstImpactSubs : [];
-        const isValidImpactBench = (bench: string[], lineup: string[]) => (
-          bench.length === 5
-          && new Set(bench).size === 5
-          && bench.every((id) => validSquadIds.has(id) && !lineup.includes(id))
-        );
-        const savedPlanIsValid = (
-          isValidXI(loadedBattingXI)
-          && isValidXI(loadedBowlingXI)
-          && isValidImpactBench(loadedBattingImpactSubs, loadedBattingXI)
-          && isValidImpactBench(loadedBowlingImpactSubs, loadedBowlingXI)
-        );
-
-        if (savedPlanIsValid) {
-          setBattingFirstXI(loadedBattingXI);
-          setBowlingFirstXI(loadedBowlingXI);
-          setBattingFirstImpactSubs(loadedBattingImpactSubs);
-          setBowlingFirstImpactSubs(loadedBowlingImpactSubs);
-        } else {
-          const rebuiltPlan = buildAutomaticLineupSelection(currentSquadPlayers.filter(player => !isIplMatchUnavailable(player.id, currentSeason, currentDate, availabilityPeriods)), {
-            captainId: parsed.teamLeadership?.captainId,
-            viceCaptainId: parsed.teamLeadership?.viceCaptainId,
-            useProvisionalCaptain: !parsed.teamLeadership?.captainId,
-          });
-          setBattingFirstXI(rebuiltPlan.battingFirstXI);
-          setBowlingFirstXI(rebuiltPlan.bowlingFirstXI);
-          setBattingFirstImpactSubs(rebuiltPlan.battingFirstImpactSubs);
-          setBowlingFirstImpactSubs(rebuiltPlan.bowlingFirstImpactSubs);
-          setBattingFirstImpactPlayerId(rebuiltPlan.battingFirstImpactPlayerId);
-          setBattingFirstOutgoingPlayerId(rebuiltPlan.battingFirstOutgoingPlayerId);
-          setBattingFirstImpactBattingPosition(rebuiltPlan.battingFirstImpactBattingPosition);
-          setBowlingFirstImpactPlayerId(rebuiltPlan.bowlingFirstImpactPlayerId);
-          setBowlingFirstOutgoingPlayerId(rebuiltPlan.bowlingFirstOutgoingPlayerId);
-          setBowlingFirstImpactBattingPosition(rebuiltPlan.bowlingFirstImpactBattingPosition);
-          parsed.battingFirstXI = rebuiltPlan.battingFirstXI;
-          parsed.bowlingFirstXI = rebuiltPlan.bowlingFirstXI;
-          parsed.battingFirstImpactSubs = rebuiltPlan.battingFirstImpactSubs;
-          parsed.bowlingFirstImpactSubs = rebuiltPlan.bowlingFirstImpactSubs;
-          parsed.startingXI = rebuiltPlan.battingFirstXI;
-          parsed.battingFirstImpactPlayerId = rebuiltPlan.battingFirstImpactPlayerId;
-          parsed.battingFirstOutgoingPlayerId = rebuiltPlan.battingFirstOutgoingPlayerId;
-          parsed.battingFirstImpactBattingPosition = rebuiltPlan.battingFirstImpactBattingPosition;
-          parsed.bowlingFirstImpactPlayerId = rebuiltPlan.bowlingFirstImpactPlayerId;
-          parsed.bowlingFirstOutgoingPlayerId = rebuiltPlan.bowlingFirstOutgoingPlayerId;
-          parsed.bowlingFirstImpactBattingPosition = rebuiltPlan.bowlingFirstImpactBattingPosition;
-          writeCareerSnapshot(localStorage, careerStorageKey, parsed);
-        }
+          .filter((player): player is Player => Boolean(player && !player.isIplRetired));
+        const restoredPlan = repairCareerLineups(parsed, currentSquadPlayers, players, {
+          captainId: parsed.teamLeadership?.captainId,
+          viceCaptainId: parsed.teamLeadership?.viceCaptainId,
+          useProvisionalCaptain: !parsed.teamLeadership?.captainId,
+        });
+        const restoredTactics = repairCareerTactics(parsed.teamTactics, parsed.teamStrategy, currentSquadPlayers, players);
+        Object.assign(parsed, restoredPlan, { teamTactics: restoredTactics });
+        setBattingFirstXI(restoredPlan.battingFirstXI);
+        setBowlingFirstXI(restoredPlan.bowlingFirstXI);
+        setBattingFirstImpactSubs(restoredPlan.battingFirstImpactSubs);
+        setBowlingFirstImpactSubs(restoredPlan.bowlingFirstImpactSubs);
         if (typeof parsed.battingFirstImpactPlayerId === "string" || parsed.battingFirstImpactPlayerId === null) {
           setBattingFirstImpactPlayerId(parsed.battingFirstImpactPlayerId);
         }
@@ -2366,7 +2308,7 @@ function OverviewPageContent() {
         if (typeof parsed.bowlingFirstImpactBattingPosition === "number" || parsed.bowlingFirstImpactBattingPosition === null) {
           setBowlingFirstImpactBattingPosition(parsed.bowlingFirstImpactBattingPosition);
         }
-        setTeamTactics(normalizeTeamTactics(parsed.teamTactics, parsed.teamStrategy));
+        setTeamTactics(restoredTactics);
         const loadedUserGamesPlayed = Array.isArray(parsed.fixtures)
           ? parsed.fixtures.filter((fixture: Match) => (
               fixture.played && (fixture.teamA === userTeamId || fixture.teamB === userTeamId)
@@ -2466,7 +2408,10 @@ function OverviewPageContent() {
     if (careerSaveStateRef.current === null) {
       try {
         const saved = localStorage.getItem(storageKey);
-        if (saved) latestSavedState = parseCareerSnapshot(saved);
+        if (saved) {
+          const previous = parseCareerSnapshot(saved);
+          if (Number(previous.season) === currentSeason) latestSavedState = previous;
+        }
       } catch (error) {
         console.error("Unable to merge latest career save:", error);
       }
@@ -2569,7 +2514,7 @@ function OverviewPageContent() {
       }
       throw error;
     }
-  }, [userTeamId, saveId, currentSeason, fixtures, standings, playerStats, seasonStartBattingAbilities, seasonStartBowlingAbilities, inbox, battingFirstXI, bowlingFirstXI, battingFirstImpactSubs, bowlingFirstImpactPlayerId, battingFirstOutgoingPlayerId, battingFirstImpactBattingPosition, bowlingFirstImpactPlayerId, bowlingFirstOutgoingPlayerId, bowlingFirstImpactBattingPosition, teamTactics, teamLeadership, aiTeamLeadership, shortlist, retentionDeadline, matchArchiveCareerId]);
+  }, [userTeamId, saveId, currentSeason, fixtures, standings, playerStats, seasonStartBattingAbilities, seasonStartBowlingAbilities, inbox, battingFirstXI, bowlingFirstXI, battingFirstImpactSubs, bowlingFirstImpactSubs, bowlingFirstImpactPlayerId, battingFirstOutgoingPlayerId, battingFirstImpactBattingPosition, bowlingFirstImpactPlayerId, bowlingFirstOutgoingPlayerId, bowlingFirstImpactBattingPosition, teamTactics, teamLeadership, aiTeamLeadership, shortlist, retentionDeadline, matchArchiveCareerId]);
 
   useEffect(() => {
     if (
@@ -2675,6 +2620,7 @@ function OverviewPageContent() {
     archiveCareerSeason({
       season: currentSeason,
       captainIdsByTeam: { ...Object.fromEntries(Object.entries(aiTeamLeadership).map(([id, leadership]) => [id, leadership.captainId])), [userTeamId]: teamLeadership.captainId },
+      developmentContext: buildDevelopmentContext(currentSeason, fixtures, players, smatCareer.activeSeason, internationalCareer),
       fixtures: fixturesForCareerHistory(fixtures),
       timelineFixtures: fixturesForCareerHistory(fixtures, userTeamId, players),
       standings,
@@ -2695,6 +2641,8 @@ function OverviewPageContent() {
     careerSeasonArchives,
     currentSeason,
     fixtures,
+    internationalCareer,
+    smatCareer.activeSeason,
     isCareerLoaded,
     playerStats,
     players,
@@ -2707,35 +2655,29 @@ function OverviewPageContent() {
 
 
   // Initialize all career details
-  const initCareer = (archivedRecords: MinorRecord[]) => {
+  const initCareer = (archivedRecords: MinorRecord[], savedSetup: Record<string, any> = {}) => {
     if (!userTeam) return;
     const squad = userTeam.squad
       .map((id) => players[id])
-      .filter((player): player is Player => Boolean(player));
+      .filter((player): player is Player => Boolean(player && !player.isIplRetired));
+    const savedLeadership = savedSetup.teamLeadership;
+    const squadIds = new Set(squad.map(player => player.id));
     const initialTeamLeadership = restoreTeamLeadershipContinuity(
-      teamLeadership,
+      savedLeadership,
       squad,
       {
-        captainId: userTeam.captainContinuityId,
-        viceCaptainId: userTeam.viceCaptainContinuityId,
+        captainId: savedLeadership?.captainId === null || squadIds.has(savedLeadership?.captainId) ? savedLeadership.captainId : userTeam.captainContinuityId,
+        viceCaptainId: savedLeadership?.viceCaptainId === null || squadIds.has(savedLeadership?.viceCaptainId) ? savedLeadership.viceCaptainId : userTeam.viceCaptainContinuityId,
       },
       0,
       currentSeason,
     );
-    const recommendedLineups = buildAutomaticLineupSelection(squad.filter(player => !isIplMatchUnavailable(player.id, currentSeason, currentDate, availabilityPeriods)), {
+    const initialPlan = repairCareerLineups(savedSetup, squad, players, {
       captainId: initialTeamLeadership.captainId,
       viceCaptainId: initialTeamLeadership.viceCaptainId,
       useProvisionalCaptain: !initialTeamLeadership.captainId,
     });
-    const initialBattingFirstXI = battingFirstXI.length > 0 ? battingFirstXI : recommendedLineups.battingFirstXI;
-    const initialBowlingFirstXI = bowlingFirstXI.length > 0 ? bowlingFirstXI : recommendedLineups.bowlingFirstXI;
-    const initialBattingImpactSubs = battingFirstImpactSubs.length > 0
-      ? battingFirstImpactSubs
-      : recommendedLineups.battingFirstImpactSubs;
-    const initialBowlingImpactSubs = bowlingFirstImpactSubs.length > 0
-      ? bowlingFirstImpactSubs
-      : recommendedLineups.bowlingFirstImpactSubs;
-    const initialTeamTactics = normalizeTeamTactics(teamTactics);
+    const initialTeamTactics = repairCareerTactics(savedSetup.teamTactics, savedSetup.teamStrategy, squad, players);
     const initialAiTeamLeadership = appointAiLeagueLeadership(
       teams,
       players,
@@ -2776,13 +2718,29 @@ function OverviewPageContent() {
     minorRecordsRef.current = archivedRecords;
     setMinorRecords(archivedRecords);
     setRetentionDeadline(nextRetentionDeadline);
-    setBattingFirstXI(initialBattingFirstXI);
-    setBowlingFirstXI(initialBowlingFirstXI);
-    setBattingFirstImpactSubs(initialBattingImpactSubs);
-    setBowlingFirstImpactSubs(initialBowlingImpactSubs);
+    setBattingFirstXI(initialPlan.battingFirstXI);
+    setBowlingFirstXI(initialPlan.bowlingFirstXI);
+    setBattingFirstImpactSubs(initialPlan.battingFirstImpactSubs);
+    setBowlingFirstImpactSubs(initialPlan.bowlingFirstImpactSubs);
+    setBattingFirstImpactPlayerId(initialPlan.battingFirstImpactPlayerId);
+    setBattingFirstOutgoingPlayerId(initialPlan.battingFirstOutgoingPlayerId);
+    setBattingFirstImpactBattingPosition(initialPlan.battingFirstImpactBattingPosition);
+    setBowlingFirstImpactPlayerId(initialPlan.bowlingFirstImpactPlayerId);
+    setBowlingFirstOutgoingPlayerId(initialPlan.bowlingFirstOutgoingPlayerId);
+    setBowlingFirstImpactBattingPosition(initialPlan.bowlingFirstImpactBattingPosition);
     setTeamTactics(initialTeamTactics);
     setTeamLeadership(initialTeamLeadership);
     setAiTeamLeadership(initialAiTeamLeadership);
+    const currentTeams = useGameStore.getState().teams;
+    const currentTeam = currentTeams[userTeamId];
+    if (currentTeam && (currentTeam.captainContinuityId !== initialTeamLeadership.captainId
+      || currentTeam.viceCaptainContinuityId !== initialTeamLeadership.viceCaptainId)) {
+      useGameStore.setState({ teams: { ...currentTeams, [userTeamId]: {
+        ...currentTeam,
+        captainContinuityId: initialTeamLeadership.captainId,
+        viceCaptainContinuityId: initialTeamLeadership.viceCaptainId,
+      } } });
+    }
     
     saveCareerState({
       fixtures: GeneratedFixtures,
@@ -2795,10 +2753,7 @@ function OverviewPageContent() {
       seasonStartBowlingAbilitiesSeason: currentSeason,
       minorRecords: archivedRecords,
       retentionDeadline: nextRetentionDeadline,
-      battingFirstXI: initialBattingFirstXI,
-      bowlingFirstXI: initialBowlingFirstXI,
-      battingFirstImpactSubs: initialBattingImpactSubs,
-      bowlingFirstImpactSubs: initialBowlingImpactSubs,
+      ...initialPlan,
       teamTactics: initialTeamTactics,
       teamLeadership: initialTeamLeadership,
       aiTeamLeadership: initialAiTeamLeadership,
@@ -4838,6 +4793,7 @@ This record has been officially verified and added to the IPL Minor Records arch
       await archiveCareerSeason({
         season: currentSeason,
         captainIdsByTeam: { ...Object.fromEntries(Object.entries(aiTeamLeadership).map(([id, leadership]) => [id, leadership.captainId])), [userTeamId]: teamLeadership.captainId },
+        developmentContext: buildDevelopmentContext(currentSeason, fixturesRef.current, players, smatCareer.activeSeason, internationalCareer),
         fixtures: fixturesForCareerHistory(fixturesRef.current),
         timelineFixtures: fixturesForCareerHistory(fixturesRef.current, userTeamId, players),
         standings,
@@ -4885,8 +4841,6 @@ This record has been officially verified and added to the IPL Minor Records arch
     setPlayerStats({});
     careerSaveStateRef.current = null;
     lastCareerSaveRef.current = null;
-    localStorage.removeItem(careerSnapshotStorageKey(saveId, userTeamId));
-    localStorage.removeItem(legacyCareerSnapshotStorageKey(userTeamId));
     setSeasonTransitionStage(`Transition 7/8 · Building season ${currentSeason + 1} retention pool and lifecycle state...`);
     await yieldToBrowser();
     const advanced = await beginNextSeasonRetention(
@@ -4903,9 +4857,13 @@ This record has been officially verified and added to the IPL Minor Records arch
     }
     setSeasonTransitionStage(`Transition 8/8 · Opening season ${currentSeason + 1} retention screen...`);
     await yieldToBrowser();
-    localStorage.removeItem(careerSnapshotStorageKey(saveId, userTeamId));
-    localStorage.removeItem(legacyCareerSnapshotStorageKey(userTeamId));
     const stateAfterRollover = useGameStore.getState();
+    try {
+      retainCareerMatchSetup(localStorage, saveId, userTeamId, stateAfterRollover.playerShortlist);
+    } catch (error) {
+      // The previous snapshot can still supply the setup on the next load.
+      console.error("Unable to compact the previous season snapshot:", error);
+    }
     const persistedFastForwardTarget = stateAfterRollover.careerFastForwardTargetDate;
     // A target equal to the date we just reached is complete. Older code
     // treated that stale value as a multi-season request and synchronously ran
@@ -4929,8 +4887,6 @@ This record has been officially verified and added to the IPL Minor Records arch
         return false;
       }
       localStorage.setItem(getSeasonAccessStorageKey(userTeamId, saveId), "true");
-      localStorage.removeItem(careerSnapshotStorageKey(saveId, userTeamId));
-      localStorage.removeItem(legacyCareerSnapshotStorageKey(userTeamId));
       stopSimulating();
       // The large Zustand save can be at the browser quota during an auction.
       // Carry the small target in both session storage and the reload URL so
@@ -5217,13 +5173,19 @@ This record has been officially verified and added to the IPL Minor Records arch
     };
     const handler = (event: Event) => {
       const kind = (event as CustomEvent<{ kind: "season" | "retention" | "year" | "three-years" }>).detail?.kind;
-      if (kind === "season" || kind === "retention") {
+      if (kind === "season") {
+        const finalDate = getSeasonFinalDate();
+        if (!finalDate) return;
+        startFastForward(addDaysToDateKey(finalDate, 1), true);
+        return;
+      }
+      if (kind === "retention") {
         const liveState = useGameStore.getState();
         const retentionTarget = getSeasonDates(liveState.currentSeason + 1).retentionDate;
         if (retentionTarget <= liveState.currentDate) {
           cancelCareerFastForward("Retention Day. Select Continue to open retentions.");
         } else {
-          startFastForward(retentionTarget, kind === "season");
+          startFastForward(retentionTarget);
         }
         return;
       }
@@ -5955,9 +5917,9 @@ This record has been officially verified and added to the IPL Minor Records arch
       persistedImpactPlayerId = impactBowler?.id ?? null;
     }
 
-    const persistedOutgoingPlayerId = outgoingPlayerId;
+    let persistedOutgoingPlayerId = outgoingPlayerId;
     let persistedEntryPosition = entryPosition;
-    if (plan === "bowlingFirst" && persistedEntryPosition === null) {
+    if (plan === "bowlingFirst") {
       const starters = bowlingFirstXI
         .map((id) => players[id])
         .filter((player): player is Player => Boolean(player));
@@ -5966,8 +5928,14 @@ This record has been officially verified and added to the IPL Minor Records arch
           .map((id) => players[id])
           .filter((player): player is Player => Boolean(player))
           .sort((left, right) => (right.currentBatting ?? 0) - (left.currentBatting ?? 0))[0];
+      const slot = bowlingFirstPlaceholder(starters, new Set(
+        [teamLeadership.captainId, teamLeadership.viceCaptainId].filter((id): id is string => Boolean(id)),
+      ), entryPosition);
       const outgoing = (outgoingPlayerId && players[outgoingPlayerId]) ?? starters[starters.length - 1];
-      if (impact && outgoing && starters.length > 0) {
+      if (slot) {
+        persistedOutgoingPlayerId = slot.id;
+        persistedEntryPosition = starters.indexOf(slot) + 1;
+      } else if (persistedEntryPosition === null && impact && outgoing && starters.length > 0) {
         persistedEntryPosition = findOptimalImpactBattingPosition(starters, impact, outgoing, true);
       }
     }
@@ -5982,11 +5950,11 @@ This record has been officially verified and added to the IPL Minor Records arch
       });
     } else {
       setBowlingFirstImpactPlayerId(impactPlayerId);
-      setBowlingFirstOutgoingPlayerId(outgoingPlayerId);
+      setBowlingFirstOutgoingPlayerId(persistedOutgoingPlayerId);
       setBowlingFirstImpactBattingPosition(persistedEntryPosition);
       saveCareerState({
         bowlingFirstImpactPlayerId: impactPlayerId,
-        bowlingFirstOutgoingPlayerId: outgoingPlayerId,
+        bowlingFirstOutgoingPlayerId: persistedOutgoingPlayerId,
         bowlingFirstImpactBattingPosition: persistedEntryPosition,
       });
     }
@@ -8593,6 +8561,20 @@ This record has been officially verified and added to the IPL Minor Records arch
                   currentPitchName={userSelectedPitch.name}
                   currentPitchScoreRange={userSelectedPitch.expectedFirstInningsScore}
                   currentDate={currentDate}
+                  upcomingHomeMatches={fixtures
+                    .filter((fixture): fixture is Match & { date: string } => Boolean(
+                      !fixture.played && !fixture.stage && fixture.teamA === userTeamId
+                      && fixture.date && fixture.date >= currentDate,
+                    ))
+                    .sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? "").localeCompare(b.time ?? "") || a.matchNumber - b.matchNumber)
+                    .slice(0, 3)
+                    .map((fixture) => ({
+                      id: fixture.id,
+                      opponent: teams[fixture.teamB]?.name ?? fixture.teamB,
+                      opponentCode: teams[fixture.teamB]?.shortName ?? fixture.teamB,
+                      date: fixture.date,
+                      time: fixture.time,
+                    }))}
                   outfieldSettings={userOutfieldSettings}
                   outfieldProject={userOutfieldProject}
                   onApplyDimensions={(nextDimensions) => {
@@ -8838,7 +8820,9 @@ This record has been officially verified and added to the IPL Minor Records arch
                           starters: bowlFirstStarters,
                           overseas: bowlFirstOS,
                           impact: bowlFirstSub,
-                          outgoingId: bowlingFirstOutgoingPlayerId ?? (bowlFirstSub ? bowlFirstStarters[bowlFirstStarters.length - 1]?.id : null),
+                          outgoingId: bowlingFirstPlaceholder(bowlFirstStarters, new Set(
+                            [teamLeadership?.captainId, teamLeadership?.viceCaptainId].filter((id): id is string => Boolean(id)),
+                          ), bowlingFirstImpactBattingPosition)?.id ?? bowlingFirstOutgoingPlayerId ?? (bowlFirstSub ? bowlFirstStarters[bowlFirstStarters.length - 1]?.id : null),
                           dotClass: "bg-[#4f8fd7]",
                           textClass: "text-[#326da9] dark:text-[#6aa5e5]",
                           washClass: "bg-[#4f8fd7]/[0.045]",
@@ -10350,8 +10334,9 @@ This record has been officially verified and added to the IPL Minor Records arch
 
                         {visibleView === "playoffs" ? (
                           <div className="min-h-0 flex-1 overflow-auto p-5">
-                            <div className="isolate min-h-[240px] border border-border bg-surface p-4">
+                            <div className="isolate flex h-full min-h-[240px] flex-col border border-border bg-surface p-4">
                               <PlayoffDiagramContent
+                                spacious
                                 fixtures={playoffFixtures}
                                 teams={teams}
                                 standings={standings}

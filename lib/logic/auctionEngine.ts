@@ -1,4 +1,7 @@
 import { priceAuctionLot } from "./auctionPricing";
+import { replacementEstimate } from "./auctionEconomics";
+import { benchmarkMarket, contractYears, curve, forecastContribution, type Rank } from "./auctionBenchmarks";
+import { megaRetentionForm } from "./miniAuctionRetention";
 import { auctionDraw } from "./auctionRandom";
 import { currentSkill, liveOffer, priceForSquad, readyForAuction, recruitmentValue, type Boards } from "./auctionRecruitment";
 import { Player, Team, SegmentFocus, type AuctionType } from "@/lib/types";
@@ -2017,73 +2020,34 @@ export function pickBiddingTeam(
 }
 
 // ---------------------------------------------------------------------------
-// AI retention decisions (pre-auction) — replaces the naive "top 3 capped +
-// top 1 uncapped by stars" heuristic. Each candidate's estimated market worth
-// (skill, age curve, potential, reputation, leadership, finishing) is weighed
-// against the save's retention slab costs (world rules).
-// Loyalty DNA lowers the retention bar and can override a modest deficit for
-// iconic high-reputation stars; stochastic noise varies outcomes per run.
-// ---------------------------------------------------------------------------
+// Mega retention values in lakhs. Forecast a typical buy-back and a competitive
+// auction scenario separately. Only credit growth likely during this contract.
+export function projectMegaRetention(p: Player, team: Team, season: number, rank?: Rank) {
+  const skill = getRawAuctionRating(p);
+  const scale = team.totalPurse / 12000;
+  const forecast = forecastContribution(p, getRawAuctionPotential(p), contractYears(season), rank?.role ?? .75);
+  const change = forecast.expected / forecast.availability - skill;
+  const form = megaRetentionForm(p, season);
+  const scarcity = rank ? 2 * (rank.role + rank.domesticity - 1.6) : 0;
+  const effective = skill + scarcity + .55 * change + .13 * form;
+  // Smooth premium for the thin starter market above the replacement curve.
+  const replacement = replacementEstimate(p, team.totalPurse / 13000, rank?.quality);
+  const premium = 2320 * curve((effective - 83.8) / 2.1);
+  const local = p.nationality === "Indian";
+  const market = (.26 * replacement + .74 * scale * premium * (local ? 1.13 : 1))
+    * (1 + .024 * (repOf(p) - 5)) * (1 + form * .009)
+    * (1 - .09 * forecast.risk) * (.5 + .5 * forecast.availability);
+  const typical = Math.max(p.basePrice, market);
+  const upside = clamp(change / 4, 0, 1);
+  const competitive = typical * (1.16 + .28 * upside + .06 * Math.max(0, form / 15));
+  const leadership = team.captainContinuityId === p.id ? .055 : 0;
+  const worth = typical * (1 + leadership + .04 * (team.dna.loyalty / 100 - .5))
+    + (competitive - typical) * (.15 + .25 * upside * team.dna.prefYoungsters / 100);
+  return { typical, competitive, worth, form, change };
+}
 
-/** Estimated market worth in lakhs — used only for retention decisions. */
-export function estimateRetentionWorth(player: Player, team: Team): number {
-  const rating = ratingOf(player);
-  const rep = repOf(player);
-  let worth = qualityToBaseLakhs(0.8 * rating + 0.2 * (rep * 10));
-
-  // Skill: same shape as auction form multiplier
-  if (rating > 0) worth *= 0.50 + Math.pow(rating / 100, 2.5) * 0.80;
-
-  // Age curve: youth appreciates, but do not discount veterans
-  if (player.age <= 24) worth *= u(1.05, 1.20);
-  else if (player.age <= 29) worth *= u(1.00, 1.10);
-
-  // Veteran decline penalty for players aged over 34 who are 81 rated or below
-  if (player.age > 34 && rating <= 81) {
-    worth *= 0.50;
-  }
-
-  // Superstars rated >= 86 are prioritized heavily
-  if (rating >= 86) {
-    worth *= 2.5;
-  }
-
-  // Elite superstars rated >= 90 receive an additional multiplier
-  if (rating >= 90) {
-    worth *= 1.30;
-  }
-
-  // Potential upside — same ceiling logic as the auction valuation, so a
-  // Parag-type (79 now, 86 ceiling, age 24) is valued on his next 5 years
-  worth *= getPotentialMult(player);
-  if (player.potential === "Wonderkid")      worth *= u(1.05, 1.18);
-  else if (player.potential === "Promising") worth *= u(1.00, 1.10);
-
-  // Reputation & leadership & finishing — shaded by franchise mentality:
-  // star-hungry teams (bigNamesPref) overvalue reputation in retention too,
-  // youth-focused teams (prefYoungsters) overweight the potential upside
-  if (rep >= 8) worth *= 1 + (rep - 7) * u(0.04, 0.10) * (0.70 + 0.60 * (team.dna.bigNamesPref / 100));
-  if ((player.captaincy ?? 0) >= 80) worth *= u(1.04, 1.14);
-  if (isFinisherType(player) && (player.battingAggression ?? 0) >= 85) worth *= u(1.02, 1.12);
-  if (isYoungGun(player)) worth *= 1 + 0.15 * Math.max(0, (team.dna.prefYoungsters - 40) / 60);
-
-  // Boost for young Indian talents with high potential (e.g. Angkrish Raghuvanshi)
-  if (player.nationality === "Indian" && player.age <= 24 && potentialOf(player) >= 84) {
-    worth *= 1.30;
-  }
-
-  // Premium for established Indian players rated 84+ (e.g. Harshit Rana over Pathirana)
-  if (player.nationality === "Indian" && rating >= 84) {
-    worth *= 1.15;
-  }
-
-
-
-  // Per-run noise so retention sets differ between saves. High-reputation
-  // players get a tighter read — no franchise misjudges its own superstar.
-  worth *= lognormal(rep >= 8 ? u(0.05, 0.09) : u(0.10, 0.16));
-
-  return worth;
+export function estimateRetentionWorth(player: Player, team: Team, season = worldRules().nextMegaAuctionSeason): number {
+  return projectMegaRetention(player, team, season).worth;
 }
 
 export function decideAIRetentions(
@@ -2091,144 +2055,60 @@ export function decideAIRetentions(
   allPlayers: Record<string, Player>,
   retentionSeason?: number,
 ): string[] {
-  const squad = team.squad
-    .map(id => allPlayers[id])
-    .filter((player): player is Player => Boolean(player) && isPlayerAuctionEligible(player));
-  const loyaltyNorm = team.dna.loyalty / 100;
-  const quirks = getQuirks(team);
-  const appetite = quirks.retentionAppetite; // <1 → hunter, saves for auction
+  const rules = worldRules();
+  const season = retentionSeason ?? rules.nextMegaAuctionSeason;
+  const squad = team.squad.map(id => allPlayers[id])
+    .filter((p): p is Player => Boolean(p) && isPlayerAuctionEligible(p))
+    // Same order as getPlayerRetentionCost, even when a prospect is preferred.
+    .sort((a,b) => ratingOf(b) - ratingOf(a) || a.id.localeCompare(b.id));
+  const ranks = benchmarkMarket(Object.values(allPlayers).filter(isPlayerAuctionEligible), squad);
+  const appetite = getQuirks(team).retentionAppetite;
+  const hurdle = 1 + .18 * (1 - appetite) + (rules.rtmEnabled ? .015 : 0);
+  const candidates = squad.map(p => ({
+    p, capped: p.isCapped || p.nationality === "Overseas",
+    committed: p.lastTradedToTeamId === team.id && p.megaTradeRetentionSeason === season,
+    ...projectMegaRetention(p, team, season, ranks.get(p.id)),
+  }));
 
-  // Spend guard: leave enough purse to build an 18-25 squad at auction.
-  // High-loyalty teams tolerate committing more of the purse to retentions,
-  // and icon-rich squads (multiple rep-9 faces) stretch further still —
-  // real MI/CSK-type franchises spent ₹75 Cr keeping their cores together.
-  // Auction-hunter franchises (low appetite) deliberately keep the guard low
-  // so they arrive at the auction with a war chest for the big names.
-  const iconCount = squad.filter(p => repOf(p) >= 9).length;
-  const iconStretch = 1 + Math.min(2, Math.max(0, iconCount - 3)) * 0.05;
-  const maxRetentionSpend = team.totalPurse * u(0.46, 0.60) * (0.92 + loyaltyNorm * 0.16) * iconStretch * appetite;
-  // Cornerstones may push total retention spend beyond the normal guard —
-  // a franchise NEVER auctions its face to save auction budget
-  const cornerstoneSpendCap = team.totalPurse * 0.72;
-
-  const isCappedPlayer = (p: Player) => p.isCapped || p.nationality === "Overseas";
-
-  // Franchise cornerstones: elite, high-reputation faces (Rohit/Kohli/Bumrah
-  // class) plus any rep-10 legend (Dhoni). Processed FIRST and effectively
-  // never released — a franchise never auctions its identity.
-  const isCornerstone = (p: Player) =>
-    repOf(p) >= 9 || ratingOf(p) >= 84 || potentialOf(p) >= 88;
-
-  // 1. Score all players (both capped and uncapped)
-  const allCandidates = squad.map(p => {
-    const worth = estimateRetentionWorth(p, team);
-    const cornerstone = isCornerstone(p);
-    const isRep10 = repOf(p) === 10;
-    return { p, worth, isCapped: isCappedPlayer(p), cornerstone, isRep10 };
-  });
-
-  // Sort: rep-10 legends first, then cornerstones, then all others — all sub-sorted by worth
-  allCandidates.sort((a, b) => {
-    const protectedTrade = (p: Player) => retentionSeason !== undefined && p.lastTradedToTeamId === team.id && (p.megaTradeRetentionSeason === retentionSeason || (p.lastTradedSeason === retentionSeason - 1 && ratingOf(p) >= 86));
-    const tradePriority = Number(protectedTrade(b.p)) - Number(protectedTrade(a.p));
-    if (tradePriority) return tradePriority;
-    const aRep10 = a.isRep10 ? 2 : a.cornerstone ? 1 : 0;
-    const bRep10 = b.isRep10 ? 2 : b.cornerstone ? 1 : 0;
-    if (bRep10 !== aRep10) return bRep10 - aRep10;
-    if (Math.abs(b.worth - a.worth) > 0.001) return b.worth - a.worth;
-
-    // Tie-breaker: same ability (rating) and age -> select Indian first
-    const aRtg = ratingOf(a.p);
-    const bRtg = ratingOf(b.p);
-    if (aRtg === bRtg && a.p.age === b.p.age) {
-      const aInd = a.p.nationality === "Indian" ? 1 : 0;
-      const bInd = b.p.nationality === "Indian" ? 1 : 0;
-      return bInd - aInd;
-    }
-    return b.worth - a.worth;
-  });
-
-  const { maxCappedRetentions, maxUncappedRetentions, maxTotalRetentions, uncappedRetentionCostLakhs: UNCAPPED_SLAB } = worldRules();
-
-  // 2. Perform trial evaluations to find a stable capped player count
-  // We try the max capped count down to 0, and select the first target that is fully satisfied.
-  for (let targetCapped = maxCappedRetentions; targetCapped >= 0; targetCapped--) {
-    const slabs = getCappedRetentionSlabsForCount(targetCapped);
-    const retainedList: string[] = [];
-    let cappedUsed = 0;
-    let uncappedUsed = 0;
-    let totalSpend = 0;
-
-    for (const { p, worth, isCapped, cornerstone, isRep10 } of allCandidates) {
-      if (retainedList.length >= maxTotalRetentions) break;
-
-      // Check slot limits
-      if (isCapped) {
-        if (cappedUsed >= targetCapped) continue;
-      } else {
-        if (uncappedUsed >= maxUncappedRetentions) continue;
-      }
-
-      const slabCost = isCapped ? (slabs[cappedUsed] ?? slabs[slabs.length - 1] ?? 0) : UNCAPPED_SLAB;
-      const spendCap = cornerstone ? cornerstoneSpendCap : maxRetentionSpend;
-
-      const protectedTrade = retentionSeason !== undefined && p.lastTradedToTeamId === team.id && (p.megaTradeRetentionSeason === retentionSeason || (p.lastTradedSeason === retentionSeason - 1 && ratingOf(p) >= 86));
-      if (totalSpend + slabCost > spendCap && !isRep10 && !protectedTrade) {
-        if (cornerstone) continue; // never let a cheaper non-icon block the queue
-        continue;
-      }
-
-      if (cornerstone || protectedTrade) {
-        retainedList.push(p.id);
-        if (isCapped) cappedUsed++; else uncappedUsed++;
-        totalSpend += slabCost;
-        continue;
-      }
-
-      // Base bar checks depending on capped vs uncapped
-      let bar = 0;
-      if (isCapped) {
-        bar = slabCost * (1.00 - loyaltyNorm * 0.15) * (1 + cappedUsed * 0.04) * (1.5 - appetite * 0.5);
-        bar = Math.min(bar, slabCost * 1.15); // The bar should never be more than 15% above the slab cost
-
-        if (ratingOf(p) >= 86) {
-          bar = Math.min(bar, slabCost * 0.40);
-        }
-
-        // Iconic-star override: EVERY franchise protects a rep-9/10 face of the franchise
-        const rep = repOf(p);
-        if (rep >= 9 && ratingOf(p) >= 78) {
-          bar = Math.min(bar, slabCost * (0.42 + (1 - loyaltyNorm) * 0.28) * u(0.95, 1.10));
-        } else if (rep >= 8 && loyaltyNorm >= 0.5 && ratingOf(p) >= 80) {
-          bar = Math.min(bar, slabCost * u(0.72, 0.92));
-        }
-        // Elite young cornerstone
-        if (ratingOf(p) >= 84 && p.age <= 27) {
-          bar = Math.min(bar, slabCost * u(0.68, 0.86));
-        } else if (potentialOf(p) >= 88 && p.age <= 25) {
-          bar = Math.min(bar, slabCost * u(0.72, 0.90));
-        }
-      } else {
-        bar = UNCAPPED_SLAB * u(1.35, 2.10) * (1.05 - loyaltyNorm * 0.15);
-        if (p.age <= 23 && (p.potential === "Wonderkid" || p.potential === "Promising")) {
-          bar *= u(0.75, 0.92);
-        }
-      }
-
-      if (worth >= bar) {
-        retainedList.push(p.id);
-        if (isCapped) cappedUsed++; else uncappedUsed++;
-        totalSpend += slabCost;
+  // For each final capped count, keep the best partial plan per slot mix.
+  // A fourth capped retention also reprices earlier slots. Compare the whole
+  // package with smaller cores, including retaining nobody and keeping RTMs.
+  type Plan = { ids: string[]; capped: number; overseas: number; promises: number; surplus: number };
+  const empty: Plan = { ids: [], capped: 0, overseas: 0, promises: 0, surplus: 0 };
+  const better = (a: Plan, b: Plan) => a.promises !== b.promises
+    ? a.promises > b.promises : a.surplus > b.surplus;
+  let best = empty;
+  for (let count = 0; count <= Math.min(rules.maxCappedRetentions, rules.maxTotalRetentions, squad.length); count++) {
+    const slabs = getCappedRetentionSlabsForCount(count);
+    const cappedCost = slabs.reduce((sum, cost) => sum + cost, 0);
+    const plans = new Map<string, Plan>([["0/0/0", empty]]);
+    for (const { p, capped, committed, typical, competitive, worth } of candidates) {
+      for (const plan of Array.from(plans.values())) {
+        const size = plan.ids.length + 1;
+        const used = plan.capped + Number(capped);
+        const overseas = plan.overseas + Number(p.nationality === "Overseas");
+        if (size > rules.maxTotalRetentions || used > count || size - used > rules.maxUncappedRetentions ||
+            overseas > (team.overseasPlayersMax ?? rules.maxOverseasInSquad)) continue;
+        const cost = capped ? slabs[plan.capped] : rules.uncappedRetentionCostLakhs;
+        const benchOnly = p.nationality === "Overseas" && overseas > rules.maxOverseasInXI;
+        const surplus = worth - cost * hurdle;
+        if (benchOnly && !committed) continue;
+        if (!committed && (surplus <= 0 || competitive < cost || typical < cost * .85)) continue;
+        const next = { ids: [...plan.ids, p.id], capped: used, overseas,
+          promises: plan.promises + Number(committed), surplus: plan.surplus + surplus };
+        const key = [size, used, overseas].join("/");
+        const prior = plans.get(key);
+        if (!prior || better(next, prior)) plans.set(key, next);
       }
     }
-
-    // If we successfully retained exactly the target count of capped players (or if we targeted 0), this is our stable solution
-    if (cappedUsed === targetCapped || targetCapped === 0) {
-      return retainedList;
+    for (const plan of Array.from(plans.values())) {
+      if (plan.capped !== count) continue;
+      const spend = cappedCost + (plan.ids.length - count) * rules.uncappedRetentionCostLakhs;
+      const reserve = Math.max(0, (team.minSquadSize ?? rules.minSquadSize) - plan.ids.length) * 50;
+      if (spend + reserve <= team.totalPurse && better(plan, best)) best = plan;
     }
   }
-
-  return [];
+  return best.ids;
 }
 
 // ---------------------------------------------------------------------------

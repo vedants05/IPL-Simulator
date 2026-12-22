@@ -1,5 +1,11 @@
 [
   {
+    "id": "ben-stokes",
+    "name": "Ben Stokes",
+    "effectiveOn": "2026-06-29",
+    "sourceUrl": "https://www.ecb.co.uk/news/4527979/ben-stokes-announces-he-will-retire-from-international-cricket"
+  },
+  {
     "id": "virat-kohli",
     "name": "Virat Kohli",
     "effectiveOn": "2024-06-29",

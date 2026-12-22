@@ -29,6 +29,13 @@ const bowlFirstPlaceholderXI = [
 const ashutosh = player("ashutosh-impact", "Batsman", 80, 10, { isFinisher: true, hasBattedAt6: true, hasBattedAt7: true });
 const reserveBatter = player("reserve-batter", "Batsman", 68, 10, { hasBattedAt7: true });
 
+const sixthSlotXI = [opener1, opener2, core1, core2, incumbentFinisher, bowlers[2], lowerBatter,
+  ...bowlers.filter(bowler => bowler !== bowlers[2])];
+assert.deepEqual(reconcileBowlingFirstImpactPlan(
+  [...sixthSlotXI, ashutosh], sixthSlotXI.map(p => p.id), [ashutosh.id], new Set(),
+  { impactPlayerId: ashutosh.id, outgoingPlayerId: sixthSlotXI[10].id, battingPosition: 5 },
+), { impactPlayerId: ashutosh.id, outgoingPlayerId: bowlers[2].id, battingPosition: 6 });
+
 const reconciled = reconcileBowlingFirstImpactPlan(
   [...bowlFirstXI, ashutosh, reserveBatter],
   bowlFirstPlaceholderXI.map((candidate) => candidate.id),

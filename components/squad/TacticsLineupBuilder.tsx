@@ -22,6 +22,7 @@ import {
 } from "@/lib/logic/lineupPlanner";
 import {
   findOptimalImpactBattingPosition,
+  bowlingFirstPlaceholder,
   selectBattingFirstOutgoingBatter,
 } from "@/lib/logic/aiLineupSelector";
 import {
@@ -194,7 +195,11 @@ export default function TacticsLineupBuilder({
       new Set([captainId, viceCaptainId].filter((id): id is string => Boolean(id))),
     )
   ), [battingFirstXI, captainId, playerById, viceCaptainId]);
+  const placeholder = activePlan === "bowlingFirst" ? bowlingFirstPlaceholder(
+    activePlayers, new Set([captainId, viceCaptainId].filter((id): id is string => Boolean(id))), currentImpactPosition,
+  ) : undefined;
   const autoImpactPosition = useMemo(() => {
+    if (placeholder) return activePlayers.indexOf(placeholder) + 1;
     if (activePlan !== "bowlingFirst") return null;
     const startersOverseas = activePlayers.filter((p) => p.nationality === "Overseas").length;
     const legalImpactPlayers = activeImpactPlayers.filter((p) => p.nationality !== "Overseas" || startersOverseas < maxOverseasInXI);
@@ -208,7 +213,7 @@ export default function TacticsLineupBuilder({
       ?? activePlayers[activePlayers.length - 1];
     if (!impactPlayer || !outgoingPlayer) return null;
     return findOptimalImpactBattingPosition(activePlayers, impactPlayer, outgoingPlayer, true);
-  }, [activePlan, activeImpactPlayers, activePlayers, currentImpactPlayerId, currentOutgoingPlayerId, playerById]);
+  }, [activePlan, activeImpactPlayers, activePlayers, currentImpactPlayerId, currentOutgoingPlayerId, playerById, placeholder, maxOverseasInXI]);
   const sortedSquad = [...squad]
     .sort((left, right) => Math.max(right.currentBatting, right.currentBowling) - Math.max(left.currentBatting, left.currentBowling));
 
@@ -621,7 +626,7 @@ export default function TacticsLineupBuilder({
                   Player Going Out (Subbed Out)
                 </label>
                 <select
-                  value={autoOutgoingByPlan[activePlan] ? "" : currentOutgoingPlayerId ?? ""}
+                  value={placeholder?.id ?? (autoOutgoingByPlan[activePlan] ? "" : currentOutgoingPlayerId ?? "")}
                   onChange={(e) => {
                     const useAuto = e.target.value === "";
                     setAutoOutgoingByPlan((current) => ({ ...current, [activePlan]: useAuto }));
@@ -654,7 +659,7 @@ export default function TacticsLineupBuilder({
                   Entry Batting / Bowling Position
                 </label>
                 <select
-                  value={currentImpactPosition ?? ""}
+                  value={placeholder ? autoImpactPosition ?? "" : currentImpactPosition ?? ""}
                   onChange={(e) => onChangeImpactStrategy?.(
                     activePlan,
                     currentImpactPlayerId ?? null,
@@ -687,8 +692,8 @@ export default function TacticsLineupBuilder({
                 ))[0];
               const outPl = autoOutgoingByPlan[activePlan] && activePlan === "battingFirst"
                 ? autoBattingFirstOutgoingPlayer
-                : (currentOutgoingPlayerId && playerById.get(currentOutgoingPlayerId)) || activePlayers[activePlayers.length - 1];
-              const pos = currentImpactPosition ?? autoImpactPosition ?? "auto";
+                : placeholder || (currentOutgoingPlayerId && playerById.get(currentOutgoingPlayerId)) || activePlayers[activePlayers.length - 1];
+              const pos = (placeholder ? autoImpactPosition : currentImpactPosition ?? autoImpactPosition) ?? "auto";
               if (!inPl || !outPl) return null;
               return (
                 <div className="mt-1 truncate border-t border-border/50 pt-1 font-space-mono text-[8px] uppercase leading-none text-text-primary/75 [@media(max-height:650px)]:mt-0.5 [@media(max-height:650px)]:pt-0.5 [@media(max-height:650px)]:text-[7px]">

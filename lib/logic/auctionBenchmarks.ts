@@ -1,5 +1,5 @@
 import type { Player } from "../types";
-import { agingDecline, roleDeclineBase } from "./abilityAging";
+import { physicalAge, projectSkill } from "./abilityAging";
 import { getAuctionRoleGroup, getRawAuctionRating, getRawAuctionPotential } from "./auctionMarket";
 import { worldRules } from "./worldRules";
 
@@ -55,24 +55,31 @@ export function forecastContribution(p:Player, projection:number, years:number, 
   const current=getRawAuctionRating(p);
   const trend=p.careerState?.latestDevelopment?.[skill]?.abilityChange??0;
   const risk=unit((p.injuryProneness??50)/100)*rules.injuryFrequencyPercent/100;
-  const reliability=unit((p.consistency??50)/100);
   const availability=unit(1-.16*risk);
-  let ability=current, ownership=1, total=0, weight=0;
+  const age=physicalAge(p,skill);
+  let ownership=1, total=0, weight=0;
   const seasons=[];
+  // Apply skill-specific changes to today's auction rating. This preserves
+  // the all-rounder blend without treating bowling decline as batting decline.
+  const dual=getAuctionRoleGroup(p)==="AR";
+  const primary=skill==="bowling"?p.currentBowling:p.currentBatting;
+  const secondary=skill==="bowling"?p.currentBatting:p.currentBowling;
+  const secondWeight=dual ? (primary-secondary>=7 ? .2 : .4) : 0;
+  const primaryPotential=skill==="bowling"?p.potentialBowling:p.potentialBatting;
+  const primaryLimit=Math.min(primaryPotential, primary + Math.max(0,projection-current));
   for(let i=0;i<Math.min(10,years);i++){
-    const age=p.age+i;
+    const main=projectSkill(p,skill,i,primaryLimit)-primary;
+    const other=dual ? projectSkill(p,skill==="bowling"?"batting":"bowling",i)-secondary : 0;
+    const ability=Math.min(99,Math.max(0,current+main*(1-secondWeight)+other*secondWeight));
     const contribution=ability*availability*ownership;
     seasons.push({ability,ownership,contribution});
     total+=contribution;
     weight+=ownership;
-    const growth=Math.max(0,projection-ability)*.32*curve((27-age)/2)*rules.playerGrowthPercent/100;
-    const decline=agingDecline(age)*roleDeclineBase(p,skill)*rules.playerDeclinePercent/100;
-    ability=Math.max(0,Math.min(99,ability+growth-decline+Math.tanh(trend/3)*(.5+reliability*.5)/(1+i)));
-    ownership*=curve((39+rules.retirementAgeShift-age)/1.4)*(.6+.38*rank)*availability;
+    ownership*=curve((39+rules.retirementAgeShift-age-i)/1.4)*(.6+.38*rank)*availability;
   }
-  const retention=unit(rank**3*curve((36-p.age-years+rules.retirementAgeShift)/3)*rules.maxTotalRetentions/6);
+  const retention=unit(rank**3*curve((36-age-years+rules.retirementAgeShift)/3)*rules.maxTotalRetentions/6);
   return {seasons,retention,availability,expected:total/Math.max(1,weight),
-    runway:unit((weight-1+retention)/2),risk:curve((p.age-rules.retirementAgeShift-33)/1.9)*(.85-.15*Math.tanh(trend/2))};
+    runway:unit((weight-1+retention)/2),risk:curve((age-rules.retirementAgeShift-33)/1.9)*(.85-.15*Math.tanh(trend/2))};
 }
 
 export function similarity(p:Player,q:Player) {

@@ -52,16 +52,15 @@ export function PlayoffDiagramContent({
   standings,
   championTeamId,
   runnerUpTeamId,
+  spacious = false,
 }: {
   fixtures?: Match[];
   teams: Record<string, Team>;
   standings?: Array<{ teamId: string; teamName?: string }>;
   championTeamId?: string;
   runnerUpTeamId?: string;
+  spacious?: boolean;
 }) {
-  const markerSuffix = React.useId().replace(/:/g, "");
-  const q2ArrowId = `arrow-q2-${markerSuffix}`;
-  const finalArrowId = `arrow-final-${markerSuffix}`;
   const q1 = fixtures?.find((f) => f.stage === "qualifier1" || f.matchNumber === 71);
   const elim = fixtures?.find((f) => f.stage === "eliminator" || f.matchNumber === 72);
   const q2 = fixtures?.find((f) => f.stage === "qualifier2" || f.matchNumber === 73);
@@ -122,25 +121,27 @@ export function PlayoffDiagramContent({
         <span className="font-anton text-[17px] uppercase text-text-primary">PLAYOFF BRACKET</span>
       </div>
 
-      <div className="relative w-full overflow-x-auto py-1">
-        <div className="relative grid grid-cols-[1fr_2rem_1fr_2rem_1fr] items-center min-w-[500px] gap-0 text-[10px]">
+      <div className={`relative w-full overflow-x-auto py-1 ${spacious ? "min-h-0 flex-1" : ""}`}>
+        <div className={`relative grid grid-cols-[1fr_2rem_1fr_2rem_1fr] items-center min-w-[500px] gap-0 text-[10px] ${spacious ? "h-full min-h-[360px] [&_.match-card]:min-h-[130px] [&_.match-card]:p-4 [&_.match-card]:text-base [&_.match-card_div]:text-sm" : ""}`}>
           {/* Q1 winner travels directly to the Final on its own top route. */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute top-[27px] z-20 h-2"
+            className={`pointer-events-none absolute z-20 h-2 ${spacious ? "top-[calc(25%-4px)]" : "top-[27px]"}`}
             style={{
               left: "calc((100% - 4rem) / 3)",
               width: "calc((100% - 4rem) / 3 + 4rem)",
             }}
           >
-            <span className="absolute left-0 right-[7px] top-1/2 h-[1.5px] -translate-y-1/2 bg-accent" />
+            <svg className="absolute inset-0 h-full w-full overflow-visible" aria-hidden="true">
+              <line x1="0" y1="50%" x2="calc(100% - 7px)" y2="50%" stroke="var(--accent)" strokeWidth="1.5" />
+            </svg>
             <span className="absolute right-0 top-1/2 h-0 w-0 -translate-y-1/2 border-y-[4px] border-l-[7px] border-y-transparent border-l-accent" />
           </div>
           
           {/* COLUMN 1: Qualifier 1 (top) & Eliminator (bottom) */}
-          <div className="relative z-10 flex flex-col justify-between space-y-5">
+          <div className={`relative z-10 flex flex-col ${spacious ? "h-full justify-around" : "justify-between space-y-5"}`}>
             {/* Qualifier 1 */}
-            <div className={`rounded-md border p-2 flex flex-col justify-between shadow-sm ${q1?.played || (championTeamId && runnerUpTeamId) ? "border-border bg-black/5 dark:bg-white/5" : "border-accent/40 bg-accent/10"}`}>
+            <div className={`match-card rounded-md border p-2 flex flex-col justify-between shadow-sm ${q1?.played || (championTeamId && runnerUpTeamId) ? "border-border bg-black/5 dark:bg-white/5" : "border-accent/40 bg-accent/10"}`}>
               <div className="mb-1 flex items-start justify-between gap-2 font-barlow-condensed text-[12px] font-extrabold uppercase tracking-wide text-accent">
                 <span className="shrink-0">Qualifier 1</span>
                   {getResultDescriptor(q1) && (
@@ -160,7 +161,7 @@ export function PlayoffDiagramContent({
             </div>
 
             {/* Eliminator */}
-            <div className={`rounded-md border p-2 flex flex-col justify-between shadow-sm ${elim?.played || (championTeamId && runnerUpTeamId) ? "border-border bg-black/5 dark:bg-white/5" : "border-accent/40 bg-accent/10"}`}>
+            <div className={`match-card rounded-md border p-2 flex flex-col justify-between shadow-sm ${elim?.played || (championTeamId && runnerUpTeamId) ? "border-border bg-black/5 dark:bg-white/5" : "border-accent/40 bg-accent/10"}`}>
               <div className="mb-1 flex items-start justify-between gap-2 font-barlow-condensed text-[12px] font-extrabold uppercase tracking-wide text-accent">
                 <span className="shrink-0">Eliminator</span>
                 {getResultDescriptor(elim) && (
@@ -182,22 +183,20 @@ export function PlayoffDiagramContent({
 
           {/* ARROWS: Col 1 -> Col 2 (Q1 & Elim -> Q2) */}
           <div className="relative h-full flex items-center justify-center">
-            <svg className="w-full h-full min-h-[140px] overflow-visible text-accent" fill="none" viewBox="0 0 32 140">
-              <defs>
-                <marker id={q2ArrowId} viewBox="0 0 7 8" refX="7" refY="4" markerWidth="7" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
-                  <path d="M 0 0 L 7 4 L 0 8 Z" fill="currentColor" />
-                </marker>
-              </defs>
+            <svg className="w-full h-full min-h-[140px] overflow-visible" fill="none" viewBox="0 0 32 140" preserveAspectRatio="none">
               {/* Q1 Loser -> Q2 Top Slot */}
-              <path d="M 0 30 H 15 V 55 H 30" stroke="currentColor" strokeWidth="1.5" strokeLinecap="butt" strokeLinejoin="miter" vectorEffect="non-scaling-stroke" markerEnd={`url(#${q2ArrowId})`} />
+              <path d={spacious ? "M 0 35 H 15 V 64 H 25" : "M 0 30 H 15 V 55 H 25"} stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="butt" strokeLinejoin="miter" vectorEffect="non-scaling-stroke" />
               {/* Elim Winner -> Q2 Bottom Slot */}
-              <path d="M 0 110 H 15 V 85 H 30" stroke="currentColor" strokeWidth="1.5" strokeLinecap="butt" strokeLinejoin="miter" vectorEffect="non-scaling-stroke" markerEnd={`url(#${q2ArrowId})`} />
+              <path d={spacious ? "M 0 105 H 15 V 76 H 25" : "M 0 110 H 15 V 85 H 25"} stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="butt" strokeLinejoin="miter" vectorEffect="non-scaling-stroke" />
             </svg>
+            {[spacious ? 64 / 140 : 55 / 140, spacious ? 76 / 140 : 85 / 140].map((position) => (
+              <span key={position} aria-hidden="true" className="pointer-events-none absolute right-0 h-0 w-0 -translate-y-1/2 border-y-[4px] border-l-[7px] border-y-transparent border-l-accent" style={{ top: `${position * 100}%` }} />
+            ))}
           </div>
 
           {/* COLUMN 2: Qualifier 2 */}
           <div className="relative z-10 flex flex-col justify-center my-auto">
-            <div className={`rounded-md border p-2 flex flex-col justify-between shadow-sm ${q2?.played || (championTeamId && runnerUpTeamId) ? "border-border bg-black/5 dark:bg-white/5" : "border-accent/40 bg-accent/10"}`}>
+            <div className={`match-card rounded-md border p-2 flex flex-col justify-between shadow-sm ${q2?.played || (championTeamId && runnerUpTeamId) ? "border-border bg-black/5 dark:bg-white/5" : "border-accent/40 bg-accent/10"}`}>
               <div className="mb-1 flex items-start justify-between gap-2 font-barlow-condensed text-[12px] font-extrabold uppercase tracking-wide text-accent">
                 <span className="shrink-0">Qualifier 2</span>
                 {getResultDescriptor(q2) && (
@@ -219,34 +218,30 @@ export function PlayoffDiagramContent({
 
           {/* ARROWS: Col 2 -> Col 3 (Q2 Winner -> Final) */}
           <div className="relative h-full flex items-center justify-center">
-            <svg className="w-full h-full min-h-[140px] overflow-visible text-accent" fill="none" viewBox="0 0 32 140">
-              <defs>
-                <marker id={finalArrowId} viewBox="0 0 7 8" refX="7" refY="4" markerWidth="7" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
-                  <path d="M 0 0 L 7 4 L 0 8 Z" fill="currentColor" />
-                </marker>
-              </defs>
+            <svg className="w-full h-full min-h-[140px] overflow-visible" fill="none" viewBox="0 0 32 140" preserveAspectRatio="none">
               {/* Q2 Winner -> Final */}
-              <path d="M 0 70 H 15 V 30 H 30" stroke="currentColor" strokeWidth="1.5" strokeLinecap="butt" strokeLinejoin="miter" vectorEffect="non-scaling-stroke" markerEnd={`url(#${finalArrowId})`} />
+              <path d={spacious ? "M 0 70 H 15 V 35 H 25" : "M 0 70 H 15 V 30 H 25"} stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="butt" strokeLinejoin="miter" vectorEffect="non-scaling-stroke" />
             </svg>
+            <span aria-hidden="true" className="pointer-events-none absolute right-0 h-0 w-0 -translate-y-1/2 border-y-[4px] border-l-[7px] border-y-transparent border-l-accent" style={{ top: `${(spacious ? 35 : 30) / 140 * 100}%` }} />
           </div>
 
           {/* COLUMN 3: Final */}
-          <div className="relative z-10 flex h-full flex-col justify-start">
-            <div className={`rounded-md border-2 border-amber-500/60 bg-amber-500/10 p-2 shadow-md`}>
-              <div className="mb-1 flex items-center justify-between font-barlow-condensed text-[12px] font-extrabold uppercase tracking-wide text-amber-500">
+          <div className={`relative z-10 flex h-full flex-col ${spacious ? "justify-start [&>.match-card]:absolute [&>.match-card]:top-1/4 [&>.match-card]:w-full [&>.match-card]:-translate-y-1/2" : "justify-start"}`}>
+            <div className={`match-card rounded-md border-2 border-amber-500/60 bg-amber-500/10 p-2 shadow-md`}>
+              <div className="mb-1 flex items-center justify-between font-barlow-condensed text-[12px] font-extrabold uppercase tracking-wide text-amber-800 dark:text-amber-300">
                 <span>FINAL</span>
                 {getResultDescriptor(finalMatch) && (
-                  <span className="min-w-0 truncate text-right font-space-mono text-[10px] font-bold normal-case tracking-normal text-amber-400">
+                  <span className="min-w-0 truncate text-right font-space-mono text-[10px] font-bold normal-case tracking-normal text-amber-800 dark:text-amber-300">
                     {getResultDescriptor(finalMatch)}
                   </span>
                 )}
               </div>
               <div className="space-y-1 font-space-mono text-[10px]">
-                <div className={`flex justify-between items-center ${championTeamId && championTeamId === finalTeamA ? "font-bold text-amber-400" : "text-text-secondary"}`}>
+                <div className={`flex justify-between items-center ${championTeamId && championTeamId === finalTeamA ? "font-bold text-amber-800 dark:text-amber-300" : "text-text-secondary"}`}>
                   <span className="truncate">{getTeamLabel(finalTeamA, "Q1 Winner")} {championTeamId && championTeamId === finalTeamA ? "🏆" : ""}</span>
                   <span>{finalMatch?.scoreA ? `${finalMatch.scoreA.runs}/${finalMatch.scoreA.wickets}` : "-"}</span>
                 </div>
-                <div className={`flex justify-between items-center ${championTeamId && championTeamId === finalTeamB ? "font-bold text-amber-400" : "text-text-secondary"}`}>
+                <div className={`flex justify-between items-center ${championTeamId && championTeamId === finalTeamB ? "font-bold text-amber-800 dark:text-amber-300" : "text-text-secondary"}`}>
                   <span className="truncate">{getTeamLabel(finalTeamB, "Q2 Winner")} {championTeamId && championTeamId === finalTeamB ? "🏆" : ""}</span>
                   <span>{finalMatch?.scoreB ? `${finalMatch.scoreB.runs}/${finalMatch.scoreB.wickets}` : "-"}</span>
                 </div>

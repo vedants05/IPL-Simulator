@@ -194,6 +194,7 @@ import { mergeDeveloperActivity, staffReviewActivities, internationalRetirementA
 import {
   createHistoricalPlayerSnapshot,
   initializeCareerPlayers,
+  withDevelopmentProfile,
   normalizeCareerSeasonPerformance,
   normalizeRegenName,
   prepareRetentionPlayerPool,
@@ -507,6 +508,7 @@ interface GameActions {
     previousInternational?: InternationalCareerState | null,
   ) => Promise<boolean>;
   archiveCareerSeason: (archive: {
+    developmentContext?: import("@/lib/logic/developmentContext").DevelopmentContext;
     season: number;
     fixtures: unknown[];
     timelineFixtures?: unknown[];
@@ -5108,6 +5110,8 @@ export const useGameStore = create<Store>()(
                 players: state.players,
                 teams: state.teams,
                 performance: archivedPerformance,
+                previousSeasons: state.careerSeasonArchives.filter(a => a.season < completedSeason).slice(0, 2)
+                  .map(a => normalizeCareerSeasonPerformance(a.playerStats)),
                 completedSeason,
                 seed: state.saveId || state.fixtureSeed,
                 injuredPlayerIds: new Set(Object.keys(state.activeInjuries)),
@@ -5249,6 +5253,9 @@ export const useGameStore = create<Store>()(
               captainContinuityId: incumbentCaptainId && eligibleSquadIdSet.has(incumbentCaptainId)
                 ? incumbentCaptainId
                 : null,
+              captainDismissal: reviewedCaptainId && team.captainReview
+                ? { season: nextSeason, playerId: team.captainReview.captainId }
+                : team.captainDismissal,
               viceCaptainContinuityId: incumbentViceCaptainId
                   && incumbentViceCaptainId !== incumbentCaptainId
                   && eligibleSquadIdSet.has(incumbentViceCaptainId)
@@ -5402,7 +5409,7 @@ export const useGameStore = create<Store>()(
             }];
           }));
           await stage(`Archive 2/14 · Building compact archive from ${archive.fixtures.length} playoff fixtures...`);
-          const { reputationAchievements, relationshipMatches, captainIdsByTeam, ...archiveForHistory } = archive;
+          const { reputationAchievements, relationshipMatches, captainIdsByTeam, developmentContext, ...archiveForHistory } = archive;
           const previousArchive = state.careerSeasonArchives.find((record) => record.season === archive.season);
           // Aggregated season totals are tiny compared with delivery archives
           // and are the authoritative repair source for player profile history.
@@ -5514,7 +5521,8 @@ export const useGameStore = create<Store>()(
             ...Object.values(state.activeInjuries),
             ...state.injuryHistory,
           ].filter((injury) => injury.season === archive.season);
-          const fixtureDates = (archive.fixtures as Array<{ date?: string }>)
+          // The compact fixture list usually only contains the playoffs.
+          const fixtureDates = ([...archive.fixtures, ...(compactArchive.timelineFixtures ?? [])] as Array<{ date?: string }>)
             .map((fixture) => fixture.date)
             .filter((date): date is string => Boolean(date))
             .sort();
@@ -5563,6 +5571,9 @@ export const useGameStore = create<Store>()(
             players: normalizedPlayers,
             teams: state.teams,
             performance: developmentPerformance,
+            developmentContext,
+            previousSeasons: careerSeasonArchives.filter(a => a.season < archive.season).slice(0, 2)
+              .map(a => normalizeCareerSeasonPerformance(a.playerStats)),
             completedSeason: archive.season,
             seed: state.saveId || state.fixtureSeed,
             injuredPlayerIds,
@@ -5607,7 +5618,7 @@ export const useGameStore = create<Store>()(
             const wonPreviousSeason = state.simulatedLeagueHistory.some((item) => item.season === archive.season - 1 && item.championTeamId === teamId);
             const captainId = captainIdsByTeam?.[teamId] ?? team.captainContinuityId;
             const reviewTeam = { ...team, captainContinuityId: captainId };
-            return [teamId, review ? { ...reviewTeam, captainReview: reviewCaptain(reviewTeam, review, wonPreviousSeason, captainId ? normalizedPlayers[captainId] : undefined) } : reviewTeam];
+            return [teamId, review ? { ...reviewTeam, captainReview: reviewCaptain(reviewTeam, review, wonPreviousSeason, captainId ? normalizedPlayers[captainId] : undefined, normalizedPlayers) } : reviewTeam];
           }));
           await stage(`Archive 12/14 · Applying annual staff development...`);
           const developedCareerStaff = processAnnualStaffDevelopment({
@@ -6109,7 +6120,7 @@ export const useGameStore = create<Store>()(
             const before = get().tradeRecords.length;
             const completed = get().executeTrade({ proposerTeamId: seeker.id, recipientTeamId: team.id, offeredPlayerIds: [offered.id], requestedPlayerIds: [player.id], salaries: { [player.id]: getTradeSalaryBand(player, state.currentSeason).demand }, date, finalDate, auctionType, explanation: `${seeker.shortName} traded for ${player.name} as a captaincy successor after consecutive disappointing seasons.` });
             if (completed) {
-              set((current) => ({ teams: { ...current.teams, [seeker.id]: { ...current.teams[seeker.id], captainContinuityId: player.id, viceCaptainContinuityId: current.teams[seeker.id].viceCaptainContinuityId === player.id ? null : current.teams[seeker.id].viceCaptainContinuityId, captainReview: undefined } }, developerActivity: mergeDeveloperActivity(current.developerActivity, [{ id: `captain-trade:${seeker.id}:${state.currentSeason}:${player.id}`, date, season: state.currentSeason, category: "captaincy", title: `${player.name} appointed ${seeker.shortName} captain`, detail: `Traded in to replace ${state.players[seeker.captainReview!.captainId]?.name ?? "the previous captain"} after consecutive disappointing seasons.` }]) }));
+              set((current) => ({ teams: { ...current.teams, [seeker.id]: { ...current.teams[seeker.id], captainContinuityId: player.id, viceCaptainContinuityId: current.teams[seeker.id].viceCaptainContinuityId === player.id ? null : current.teams[seeker.id].viceCaptainContinuityId, captainReview: undefined, captainDismissal: { season: state.currentSeason + 1, playerId: seeker.captainReview!.captainId } } }, developerActivity: mergeDeveloperActivity(current.developerActivity, [{ id: `captain-trade:${seeker.id}:${state.currentSeason}:${player.id}`, date, season: state.currentSeason, category: "captaincy", title: `${player.name} appointed ${seeker.shortName} captain`, detail: `Traded in to replace ${state.players[seeker.captainReview!.captainId]?.name ?? "the previous captain"} after consecutive disappointing seasons.` }]) }));
               return get().tradeRecords.slice(before);
             }
           }
@@ -6582,7 +6593,9 @@ export const useGameStore = create<Store>()(
           : current.teams;
         // New or refreshed rosters take the full compatibility pass once.
         const migratedPlayers = p.playerMigrationVersion === 1 && p.players
-          ? { ...p.players } : initializeCareerPlayers(
+          ? Object.fromEntries(Object.entries(p.players).map(([id, player]) =>
+            [id, withDevelopmentProfile(player, migratedCurrentSeason - 1)]))
+          : initializeCareerPlayers(
           p.players ? { ...p.players } : current.players,
           migratedCurrentSeason - 1,
         );

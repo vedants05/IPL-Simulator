@@ -1,4 +1,5 @@
 import type { Player, PlayerCareerRatingHistoryEntry } from "@/lib/types";
+import { projectSkill } from "./abilityAging";
 
 export type PlayerCareerStage = "Young Prospect" | "Developing" | "Approaching Peak" | "At Peak" | "Slowing Down" | "Twilight";
 
@@ -35,10 +36,21 @@ export function summarizeCareerSeasons(player: Player, seasons: CareerStageSeaso
 }
 
 export function careerAbilityComment(player: Player): string {
+  const review = player.careerState?.latestDevelopment;
+  if (review) {
+    const report = (label: string, delta: number) =>
+      label + (delta > 0 ? " improved." : delta < 0 ? " declined." : " held steady.");
+    if (player.role === "All-Rounder") {
+      return report("Batting", review.batting.abilityChange) + " " + report("Bowling", review.bowling.abilityChange);
+    }
+    return player.role === "Pace Bowler" || player.role === "Spin Bowler"
+      ? report("Bowling", review.bowling.abilityChange) : report("Batting", review.batting.abilityChange);
+  }
   const ratings = [...(player.careerState?.ratingHistory ?? [])].sort((a, b) => b.season - a.season);
-  const latest = ratings[0];
-  if (!latest) return "Ability trend is still taking shape.";
-  const change = roleRating(player.role, player.currentBatting, player.currentBowling) - roleRating(player.role, latest.batting, latest.bowling);
+  // An archived season already contains the post-review rating.
+  const previous = ratings.find(row => row.season !== player.careerState?.lastDevelopmentSeason);
+  if (!previous) return "Ability trend is still taking shape.";
+  const change = roleRating(player.role, player.currentBatting, player.currentBowling) - roleRating(player.role, previous.batting, previous.bowling);
   if (change >= 1) return "Their ability is improving.";
   if (change <= -1) return "Their ability has eased from its recent level.";
   return "Their ability is holding steady.";
@@ -60,10 +72,25 @@ export function getPlayerCareerStage(player: Player, seasons: CareerStageSeason[
     && performance.slice(-2).every((score) => score < 0.85)
     && performance[performance.length - 1] <= performance[performance.length - 2] + 0.05;
 
-  if (player.age >= 35 && twoSeasonChange !== null && twoSeasonChange <= -8 && recentWeak) return "Twilight";
-  if (twoSeasonChange !== null && twoSeasonChange <= -4 && recentWeak) return "Slowing Down";
+  // A widening gap to an old ceiling can reflect decline. Check sustained
+  // losses first, including veterans still producing good match totals.
+  const review = player.careerState?.latestDevelopment;
+  const aging = review ? -roleRating(player.role, review.batting.agingLoss, review.bowling.agingLoss) : 0;
+  const last = ratings.at(-2);
+  const earlier = ratings.at(-3);
+  const sustained = last && earlier && current < ratingValue(last) && ratingValue(last) < ratingValue(earlier);
+  if (player.age >= 35 && twoSeasonChange !== null
+    && ((twoSeasonChange <= -8 && recentWeak) || (sustained && twoSeasonChange <= -6 && aging >= 2))) return "Twilight";
+  if (twoSeasonChange !== null && ((twoSeasonChange <= -4 && recentWeak && player.age >= 29)
+    || (sustained && twoSeasonChange <= -2 && aging >= .5))) return "Slowing Down";
+  if (aging >= 1 && review && roleRating(player.role, review.batting.abilityChange, review.bowling.abilityChange) < 0)
+    return "Slowing Down";
   if (player.age <= 23 && headroom >= 10 && strongSeasons < 2) return "Young Prospect";
-  if (headroom >= 7 && strongSeasons < 2) return "Developing";
-  if (headroom >= 3) return "Approaching Peak";
+  if (headroom >= 3) {
+    const upside = roleRating(player.role, projectSkill(player, "batting", 2, undefined, true),
+      projectSkill(player, "bowling", 2, undefined, true)) - current;
+    if (headroom >= 7 && strongSeasons < 2 && upside >= 1) return "Developing";
+    if (upside > 0) return "Approaching Peak";
+  }
   return "At Peak";
 }

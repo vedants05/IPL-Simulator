@@ -1,3 +1,4 @@
+import { projectedPrimaryAbility, projectSkill } from "./abilityAging";
 import { benchmarkMarket, contractYears, curve, forecastContribution, type Rank } from "./auctionBenchmarks";
 import { auctionDraw } from "./auctionRandom";
 import { paceExperience } from "./paceExperience";
@@ -41,14 +42,12 @@ export function projectedRole(squad: Player[], p: Player) {
 // A club can back a developing player near the first XI. Use an attainable
 // one-season improvement in a lineup trial, without changing the player.
 export function developmentPath(squad: Player[], p: Player, projection: number, seasons: 1 | 2 = 1) {
-  const progress = Math.floor(Math.max(0, projection - currentSkill(p)) * seasons / 2);
-  const growth = Math.min(seasons === 1 ? 3 : 5, progress);
-  if (!growth || p.age >= 29) return false;
-  return projectedRole(squad, {
-    ...p,
-    currentBowling: p.currentBowling >= 70 ? Math.min(p.potentialBowling, p.currentBowling + growth) : p.currentBowling,
-    currentBatting: p.currentBatting >= 70 ? Math.min(p.potentialBatting, p.currentBatting + growth) : p.currentBatting,
-  });
+  const room = Math.max(0, projection - currentSkill(p));
+  if (room < .5) return false;
+  const nextBat = Math.round(projectSkill(p,"batting",seasons,Math.min(p.potentialBatting,p.currentBatting+room),true));
+  const nextBowl = Math.round(projectSkill(p,"bowling",seasons,Math.min(p.potentialBowling,p.currentBowling+room),true));
+  if (nextBat <= p.currentBatting && nextBowl <= p.currentBowling) return false;
+  return projectedRole(squad, { ...p, currentBatting:nextBat, currentBowling:nextBowl });
 }
 
 // Use the same attainable progress when opening the board and when
@@ -56,7 +55,7 @@ export function developmentPath(squad: Player[], p: Player, projection: number, 
 function prospectImpact(squad: Player[], p: Player, ceiling: number, years: number) {
   const impact = squadImpact(squad);
   const key = p.currentBowling > p.currentBatting ? "currentBowling" : "currentBatting";
-  const progress = Math.min(2 * years, Math.max(0, ceiling - p[key]) * (.25 + .25 * clamp((years - 1) / 2)));
+  const progress = projectedPrimaryAbility(p,years,ceiling) - p[key];
   if (progress < .5) return impact(p);
   const next = { ...p, [key]: Math.round(p[key] + progress) };
   return Math.max(impact(p), impact(next) * (.65 + .35 * clamp((years - 1) / 2)));
@@ -65,7 +64,7 @@ function prospectImpact(squad: Player[], p: Player, ceiling: number, years: numb
 function specialistPath(squad: Player[], p: Player, projection: number) {
   const skill = specialty(p);
   const slots = p.role==="Pace Bowler" ? 3 : 1;
-  const next = Math.min(currentSkill(p)+3,projection);
+  const next = projectedPrimaryAbility(p,1,projection,true);
   if (squad.filter(q=>specialty(q)===skill && currentSkill(q)>=next).length>=slots) return false;
   // Allow one season of development if both a role and an overseas slot are within reach.
   const pathway = next>currentSkill(p) && squad.filter(q=>q.role===p.role && currentSkill(q)>=next).length<slots &&
@@ -371,8 +370,10 @@ function assessMarket(ranks: Map<string,Rank>, pool: Player[], teams: Record<str
   }
   const market = pool.map(p=>{
     const now = currentSkill(p);
-    const upside = Math.max(0,(p.currentBowling > p.currentBatting ? p.potentialBowling : p.potentialBatting)-now);
-    const growth = Math.min(7,upside*.65)*clamp((29-p.age)/4);
+    // A club can scout an upside case, but it must be attainable over a cycle.
+    const typical = projectedPrimaryAbility(p,3);
+    const strong = projectedPrimaryAbility(p,3,undefined,true);
+    const growth = Math.max(0, .65 * typical + .35 * strong - now);
     const roll = draw("sentiment",p.id);
     const sentiment = roll<.15 ? -2 : roll<.3 ? -1 : roll<.7 ? 0 : roll<.9 ? 1 :
       2 + .65*Math.log(.1/Math.max(Number.EPSILON,1-roll));
@@ -574,7 +575,9 @@ export function buildBoards(teams: Record<string, Team>, players: Players, ids: 
       if (runway*readiness===0) return [];
       const error = seed ? opinions.get(p.id)! : (Math.random()+Math.random()-1)*9*(1+(12-scouting.potential)*.05);
       const ceiling = Math.min(99,Math.round(potential + error));
-      const upside=.6*potential+.4*rank.ceiling+error;
+      const reachable = projectedPrimaryAbility(p,Math.max(2,yearsToMega),ceiling,true);
+      const upside=.6*potential+.4*rank.ceiling+error
+        - .35 * Math.max(0, ceiling - reachable - 4);
       // Clubs can agree on a promising domestic cohort while still
       // disagreeing on individual ceilings, fit and spending limits.
       const domesticInterest = mini && seed && p.nationality==="Indian"

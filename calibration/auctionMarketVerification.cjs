@@ -46,6 +46,13 @@ const rebuildPool = Array.from({length:14}, (_,i) => ({
 const rebuildSets = buildAuctionSets(rebuildPool,false,seed,true);
 assert(rebuildSets[0].playerIds.includes("rebuild-13"));
 assert.equal(new Set(rebuildSets.flatMap(s=>s.playerIds)).size,rebuildPool.length);
+const marqueePool = Array.from({length:35}, (_,i) => ({
+  ...rebuildPool[0], id:"marquee-test-"+i, currentBowling:i<30 ? 85 : 80,
+}));
+const marqueeSets = buildAuctionSets(marqueePool,false,seed,true);
+assert.equal(marqueeSets[0].id,"marquee");
+assert.deepEqual(new Set(marqueeSets[0].playerIds),new Set(marqueePool.slice(0,30).map(p=>p.id)));
+assert.deepEqual(marqueeSets.slice(1).flatMap(s=>s.playerIds).sort(),marqueePool.slice(30).map(p=>p.id));
 
 // Every reachable bid must be reported exactly, including when crossing 195 and 485.
 for (const base of [30,40,50,75,100,125,150,200]) {

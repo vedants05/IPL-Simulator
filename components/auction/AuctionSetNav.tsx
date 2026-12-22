@@ -36,9 +36,9 @@ export default function AuctionSetNav() {
 
             {isOpen && (
               <div className="border-t border-border/50 px-3 pb-2 max-h-56 overflow-y-auto">
-                {set.playerIds.map((id, pi) => {
+                {[...set.playerIds].sort((a, b) => (players[a]?.name ?? a).localeCompare(players[b]?.name ?? b)).map((id) => {
                   const p = players[id];
-                  const isCur = si === auction.currentSetIndex && pi === set.currentIndex;
+                  const isCur = isCurrent && id === set.playerIds[set.currentIndex];
                   const isSold = soldIds.has(id);
                   const isUnsold = unsoldIds.has(id);
 

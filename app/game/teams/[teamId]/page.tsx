@@ -965,6 +965,16 @@ function MountedTeamProfilePage() {
         }
       }
 
+      if (isBowlingFirst && impactPlayerId) {
+        const slot = aiLineupLogic.bowlingFirstPlaceholder(startingPlayers, new Set(
+          [designatedCaptainId ?? fallback.captainId, designatedViceCaptainId ?? fallback.viceCaptainId]
+            .filter((id): id is string => Boolean(id)),
+        ), impactBattingPosition);
+        if (slot) {
+          outgoingPlayerId = slot.id;
+          impactBattingPosition = startingPlayers.indexOf(slot) + 1;
+        }
+      }
       return {
         ...fallback,
         startingXI,

@@ -1473,7 +1473,11 @@ export function PlayerProfileModal({
                     })()}
                   </section>}</ExpandableProfileTile>
                 </div>
-                {viewedPlayerId && <div className="min-h-[160px] flex-1"><RecentInjuriesTile playerId={viewedPlayerId} currentDate={currentDate} previewInjuries={preview?.injuries} /></div>}
+                {viewedPlayerId && (
+                  <ExpandableProfileTile key={viewedPlayerId} label="recent injuries" className="min-h-[160px] flex-1" expandedWidthMultiplier={2} expandedHeight={340} expansionScale={1.4}>
+                    {(expanded) => <RecentInjuriesTile playerId={viewedPlayerId} currentDate={currentDate} previewInjuries={preview?.injuries} expanded={expanded} />}
+                  </ExpandableProfileTile>
+                )}
               </div>
             )}
 
@@ -1707,7 +1711,22 @@ export function PlayerProfileModal({
               <div className="min-h-0">
                 {teamHistoryTimeline.map((item) => {
                     if (item.kind === "trade") {
-                      return <div key={item.id} className="my-1 border-y border-accent/40 bg-accent/10 px-2 py-1 font-space-mono text-[7px] font-bold uppercase leading-tight text-text-primary">{detailedPlayer.name} was traded from {teams[item.fromTeamId]?.shortName ?? item.fromTeamId} to {teams[item.toTeamId]?.shortName ?? item.toTeamId}{item.exchangeIds.length > 0 && ` in exchange for ${item.exchangeIds.map((id) => players[id]?.name ?? id).join(" + ")}`}</div>;
+                      return (
+                        <div key={item.id} className="grid min-h-7 place-items-center border-b border-border/60 bg-accent/10 px-2 py-1 text-center font-space-mono text-[7px] font-bold uppercase leading-tight text-text-primary">
+                          <p>
+                            <span className="underline decoration-dotted underline-offset-2">{detailedPlayer.name}</span>
+                            {" was traded from "}{teams[item.fromTeamId]?.shortName ?? item.fromTeamId}
+                            {" to "}{teams[item.toTeamId]?.shortName ?? item.toTeamId}
+                            {item.exchangeIds.length > 0 && " in exchange for "}
+                            {item.exchangeIds.map((id, index) => (
+                              <React.Fragment key={id}>
+                                {index > 0 && " + "}
+                                <span className="underline decoration-dotted underline-offset-2">{players[id]?.name ?? id}</span>
+                              </React.Fragment>
+                            ))}
+                          </p>
+                        </div>
+                      );
                     }
                     const { entry } = item;
                     const iplStats = teamHistoryIplStats.get(entry.season);

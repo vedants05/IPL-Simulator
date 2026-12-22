@@ -103,7 +103,7 @@ function PlayerRow({
               <span className="truncate font-barlow text-[13px] font-semibold text-text-primary">
                 {player.name}
               </span>
-              <MatchAvailabilityMarker playerId={player.id} season={availabilitySeason} auction details={isOpen && !withdrawal} />
+              <MatchAvailabilityMarker playerId={player.id} season={availabilitySeason} auction />
               {type === "left" && isPlannerShortlisted && (
                 <span
                   className="shrink-0 rounded-[2px] border px-1.5 py-0.5 font-space-mono text-[7px] font-bold tracking-[.08em]"
@@ -413,7 +413,8 @@ export default function PlayerListPopup({
               const upcomingInSet = set.playerIds
                 .filter((id) => ids.includes(id))
                 .map((id) => players[id])
-                .filter(Boolean) as Player[];
+                .filter((player): player is Player => Boolean(player))
+                .sort((a, b) => a.name.localeCompare(b.name));
 
               if (upcomingInSet.length === 0) return null;
 

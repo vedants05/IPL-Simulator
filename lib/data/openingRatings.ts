@@ -61,6 +61,8 @@ export const openingBattingRatings: Readonly<Record<string, Pick<Player, "curren
 };
 
 export function applyOpeningAbility(player: Player): Player {
+  if (player.id === "hardik-pandya") return { ...player, currentBatting: 83, potentialBatting: 83, currentBowling: 80, potentialBowling: 80 };
+  if (player.id === "axar-patel") return { ...player, currentBatting: 81, potentialBatting: 81, currentBowling: 81, potentialBowling: 81 };
   const batting = openingBattingRatings[player.id];
   if (batting) return { ...player, ...batting };
   const bowling = player.id === "avesh-khan" ? 80 : player.id === "akash-deep" ? 76 : undefined;

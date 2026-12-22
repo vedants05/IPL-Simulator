@@ -84,3 +84,23 @@ export function writeCareerSnapshot(storage: Storage, key: string, state: Record
   storage.setItem(key, serialized);
   return serialized;
 }
+
+/** Leave only manager preferences in the snapshot while the auction is open. */
+export function retainCareerMatchSetup(storage: Storage, saveId: string, teamId: string, shortlist?: string[]) {
+  const saved = readCareerSnapshot(storage, saveId, teamId);
+  if (!saved) return;
+  const previous = parseCareerSnapshot(saved.serialized);
+  const keys = [
+    "season", "shortlist", "battingFirstXI", "bowlingFirstXI", "battingFirstImpactSubs", "bowlingFirstImpactSubs",
+    "battingFirstImpactPlayerId", "battingFirstOutgoingPlayerId", "battingFirstImpactBattingPosition",
+    "bowlingFirstImpactPlayerId", "bowlingFirstOutgoingPlayerId", "bowlingFirstImpactBattingPosition",
+    "teamTactics", "teamLeadership",
+  ];
+  const carry = Object.fromEntries(keys.map(key => [key, previous[key]]));
+  carry.season ??= Number(String(previous.fixtures?.[0]?.date ?? "").slice(0, 4)) || undefined;
+  carry.shortlist = shortlist ?? carry.shortlist;
+  carry.battingFirstXI ??= previous.startingXI;
+  carry.bowlingFirstXI ??= previous.startingXI;
+  carry.teamTactics ??= previous.teamStrategy ? { preset: previous.teamStrategy } : undefined;
+  writeCareerSnapshot(storage, saved.key, carry);
+}

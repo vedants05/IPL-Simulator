@@ -12,6 +12,7 @@ import {
 } from "@/lib/logic/teamTactics";
 import {
   findOptimalImpactBattingPosition,
+  bowlingFirstPlaceholder,
   isAiBowlingOption,
 } from "@/lib/logic/aiLineupSelector";
 import type { CareerStaffState } from "@/lib/logic/staffContracts";
@@ -2824,11 +2825,9 @@ export function lowerRatedBowlingHaulMultiplier(
   bowlingRating: number,
   creditedWickets: number,
 ): number {
-  if (creditedWickets < 4) return 1;
-  const fullHaulCredibility = clamp((bowlingRating - 72) / 16, 0, 1);
-  const lowAbilityMultiplier = creditedWickets === 4 ? 0.12 : 0.05;
-  const eliteMultiplier = creditedWickets === 4 ? 0.25 : 0.10;
-  return lowAbilityMultiplier + (eliteMultiplier - lowAbilityMultiplier) * fullHaulCredibility;
+  const credibility = clamp((bowlingRating - 72) / 16, 0, 1);
+  const extra = Math.max(0, creditedWickets - 2);
+  return 1 / (1 + extra ** 2 * (0.105 - 0.055 * credibility));
 }
 
 function isPartTimeKeeper(player: Player | undefined): boolean {
@@ -3446,7 +3445,13 @@ function activateBowlFirstImpact(
     player.id !== teamState.plan.captainId
     && player.id !== teamState.plan.viceCaptainId
   ));
+  const placeholder = bowlingFirstPlaceholder(
+    teamState.battingOrder.map(id => players[id]).filter(Boolean),
+    new Set([teamState.plan.captainId, teamState.plan.viceCaptainId].filter((id): id is string => Boolean(id))),
+    teamState.plan.plannedImpactBattingPosition,
+  );
   const rankedOutgoing = [
+    ...(placeholder && allLegalOutgoing.includes(placeholder) ? [placeholder] : []),
     ...(plannedOutgoing ? [plannedOutgoing] : []),
     ...[...eligibleOutgoing]
       .filter((player) => player.id !== plannedOutgoing?.id)
@@ -3490,7 +3495,7 @@ function activateBowlFirstImpact(
   // Pitch tuning can change the best available incoming player after the
   // original plan was generated. A stored slot only belongs to that planned
   // player; replacements must calculate their own position.
-  const requestedPosition = incoming.id === planned?.id
+  const requestedPosition = outgoing === placeholder ? outgoingPosition + 1 : incoming.id === planned?.id
     ? teamState.plan.plannedImpactBattingPosition
     : null;
   const chosenPosition = typeof requestedPosition === "number" && requestedPosition >= 1 && requestedPosition <= 11
@@ -4160,8 +4165,9 @@ function simulateInnings(context: InningsContext): MatchInnings {
       const heatBowlerPenalty = isAfternoon && spellOverNumber >= 2 ? -1.5 : 0;
       const heatBatterPenalty = isAfternoon && strikerEntry.balls >= 35 ? -1.5 : 0;
 
-      const momentumWicketModifier = bowlingMomentumDeliveries > 0 ? 0.012 : 0;
-      const momentumBowlerBoost = bowlingMomentumDeliveries > 0 ? 2.0 : 0;
+      const momentum = bowlingMomentumDeliveries / 12;
+      const momentumWicketModifier = 0.012 * momentum;
+      const momentumBowlerBoost = 2 * momentum;
       if (bowlingMomentumDeliveries > 0) bowlingMomentumDeliveries -= 1;
 
 
@@ -4712,8 +4718,12 @@ function simulateInnings(context: InningsContext): MatchInnings {
             )
           : 0;
         const battingAllRounderRelief = battingAllRounderWicketRelief(bowler);
+        const pressureRisk = collapseWicketPressure + momentumWicketModifier
+          + dotBallPressure.wicketIncrease + tailenderWicketModifier
+          + (rrrWicketModifier + pressureWicketModifier) * captaincyPressureDampener;
+        const combinedPressure = pressureRisk / (1 + Math.max(0, pressureRisk - 0.014) * 12);
         const wicketProbability = clamp(
-          0.038
+          0.0405
           + dampedRatingDiff * 0.00155
           // Positive intent must buy enough scoring upside to define an
           // attacking identity. The risk remains meaningful, but the former
@@ -4722,17 +4732,12 @@ function simulateInnings(context: InningsContext): MatchInnings {
           + Math.max(0, intent) * 0.010
           + tacticalBowling.wicket
           + (fieldingRating - 75) * 0.00045
-          + collapseWicketPressure
+          + combinedPressure
           + phaseWicketModifier
           + matchupWicketModifier
-          + rrrWicketModifier * captaincyPressureDampener
           + deteriorationWicketModifier
-          + tailenderWicketModifier
-          + pressureWicketModifier * captaincyPressureDampener
           + batterBigMatch.wicketAdjustment
           + bowlerBigMatch.wicketAdjustment
-          + momentumWicketModifier
-          + dotBallPressure.wicketIncrease
           + runningPressure * 0.001
           - Math.max(0, 165 - expectedCentre) * 0.00025
           - easyChaseWicketRelief
@@ -4817,7 +4822,22 @@ function simulateInnings(context: InningsContext): MatchInnings {
           bowlingTempoMultiplier(bowlingRating, bowler.bowlingEconomyControl)
             * (seasonEconomy.get(bowler.id) ?? 1),
         );
-        const effectiveWicketProbability = isFreeHit ? 0.002 + runningPressure * 0.001 : tempo.wicketProbability;
+        // Apply consolidation after the tempo calculation so it doesn't
+        // change the batter's scoring weights or inflate the chase target.
+        const settling = clamp((6 - strikerEntry.balls) / 5, 0, 1);
+        const consolidation = 1 - settling * Math.min(0.18, recentWickets * 0.07);
+        const wicketsInOver = wickets - overStartWickets;
+        // A short burst can span two overs by the same bowler. Let the
+        // effect fade as the spell develops, independent of runs conceded.
+        const earlyBurst = bowlerEntry.wickets >= 2 ? clamp((14 - bowlerEntry.balls) / 5, 0, 1) : 0;
+        const clusterRisk = (1 - 0.8 * earlyBurst) / (1 + 0.06 * wicketsInOver ** 6);
+        // Preserve the threat of established wicket takers in longer spells.
+        const sustainedThreat = 1 + 0.14 * clamp((bowlerEntry.balls - 12) / 6, 0, 1)
+          * Math.min(1, bowlerEntry.wickets / 2);
+        const excessRisk = Math.max(0, tempo.wicketProbability - 0.16);
+        const adjustedRisk = tempo.wicketProbability - excessRisk + excessRisk / (1 + 8 * excessRisk);
+        const effectiveWicketProbability = isFreeHit ? 0.002 + runningPressure * 0.001
+          : adjustedRisk * consolidation * clusterRisk * sustainedThreat;
         const wicketOutcomeRoll = rng.next();
         if (!isNoBall && wicketOutcomeRoll < effectiveWicketProbability) {
           const wicketChance: DeliveryWicket = isFreeHit
