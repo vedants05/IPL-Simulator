@@ -135,7 +135,7 @@ export function mapRowsToPlayers(data: any[]): Player[] {
     const reputation = parseInt(row.reputation) || 5;
     const isWicketkeeper = row.can_keep_wickets === true;
     const isPartTimeWk = name === "Rahul Tripathi" ? false : row.part_time_wicketkeeper === true;
-    const isOpener = name === "Finn Allen" || name === "Ayush Mhatre" ? true : row.opener === true;
+    const isOpener = name === "Finn Allen" || name === "Ayush Mhatre" || name === "Ben Stokes" || row.opener === true;
     const isRiyanParag = name === "Riyan Parag";
     const isRishabhPant = name === "Rishabh Pant";
     const isSuryanshShedge = name === "Suryansh Shedge";
@@ -290,6 +290,10 @@ export function mapRowsToPlayers(data: any[]): Player[] {
         id,
         name,
         age,
+        preferredShirtNumber: Number.isInteger(row.leadership) && row.leadership >= 0 && row.leadership <= 99
+          ? row.leadership : undefined,
+        secondaryShirtNumber: Number.isInteger(row.loyalty) && row.loyalty >= 0 && row.loyalty <= 99
+          ? row.loyalty : undefined,
         nationality: nat as Nationality,
         country: row.nationality || (nat === "Indian" ? "India" : "Overseas"),
         state: typeof row.state === "string" && row.state.trim() ? row.state.trim() : undefined,

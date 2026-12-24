@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { Shuffle, Download, LockKeyhole, UnlockKeyhole, Save } from "lucide-react";
-import { DEFAULT_FACE, OVERSEAS_FACE_GROUPS, DEFAULT_FACE_GENERATION_AGE, FACE_FEATURES, FACE_OPTIONS, FaceFeature, FacePools, FaceRecipe, HAIR_COLOURS, RETIRED_LONG_SIDEBURNS, RETIRED_SHORT_BANTU_KNOTS, SHORT_BANTU_KNOTS_REPLACEMENT, RETIRED_SPORTS_HEADBAND, defaultFacePools, faceSkinTone, isFaceRecipe, randomFace, selectableFaceOptionIndices } from "@/lib/logic/regenFace";
+import { DEFAULT_FACE, OVERSEAS_FACE_GROUPS, DEFAULT_FACE_GENERATION_AGE, FACE_FEATURES, FACE_OPTIONS, FaceFeature, FacePools, FaceRecipe, HAIR_COLOURS, currentBeard, RETIRED_SHORT_BANTU_KNOTS, SHORT_BANTU_KNOTS_REPLACEMENT, RETIRED_SPORTS_HEADBAND, defaultFacePools, faceSkinTone, isFaceRecipe, randomFace, selectableFaceOptionIndices } from "@/lib/logic/regenFace";
 import { FULL_SKIN_TONE_RANGE, skinToneSwatch, type SkinToneRange } from "@/lib/logic/faceSkinTone";
 import { INDIAN_REGEN_STATE_DISTRIBUTION } from "@/lib/data/indianStateRegenNames";
 import { HEAD_SHAPES } from "@/lib/logic/faceHeadShapes";
@@ -10,7 +10,7 @@ import RegenFacePortrait from "./RegenFacePortrait";
 import FacePhotoImport from "./FacePhotoImport";
 
 const LABELS: Record<FaceFeature, string> = { head: "Head shape", skin: "Skin tone", hairColour: "Hair colour", browColour: "Eyebrow colour", beardColour: "Facial hair colour", eyes: "Eye design", nose: "Nose design", ears: "Ear design", mouth: "Mouth design", brows: "Eyebrows", hair: "Hairstyle", beard: "Facial hair", accessory: "Accessories" };
-const NOTES: Record<FaceFeature, string> = { head: "Features follow the contours of the selected head shape.", skin: "Changes skin colour while preserving hair, clothing, accessories and the background.", hairColour: "Choose the top colour and root colour separately. Matching brows and facial hair follow the roots.", browColour: "Match hair keeps eyebrows coordinated automatically. Choose any colour to override it.", beardColour: "Match hair keeps facial hair coordinated automatically. Choose any colour to override it.", eyes: "Swap the painted eye region, keeping natural eyelids and shadows.", nose: "Swap the painted bridge and nose tip.", ears: "Adjust the ears on the selected head without adding another head outline.", mouth: "Choose the shape and fullness of the lips.", brows: "Swap the painted eyebrow region.", hair: "112 hairstyles, plus a bald option. Each style fits the selected head.", beard: "Preview each beard and moustache on your selected head.", accessory: "Illustrated eyewear and earrings." };
+const NOTES: Record<FaceFeature, string> = { head: "Features follow the contours of the selected head shape.", skin: "Changes skin colour while preserving hair, clothing, accessories and the background.", hairColour: "Choose the top colour and root colour separately. Matching brows and facial hair follow the roots.", browColour: "Match hair keeps eyebrows coordinated automatically. Choose any colour to override it.", beardColour: "Match hair keeps facial hair coordinated automatically. Choose any colour to override it.", eyes: "Swap the painted eye region, keeping natural eyelids and shadows.", nose: "Swap the painted bridge and nose tip.", ears: "Adjust the ears on the selected head without adding another head outline.", mouth: "Choose the shape and fullness of the lips.", brows: "Swap the painted eyebrow region.", hair: "Each hairstyle fits the selected head.", beard: "Preview each beard and moustache on your selected head.", accessory: "Illustrated eyewear and earrings." };
 const STORAGE_KEY = "ipl-developer-illustrated-face-v4";
 const COUNTRIES = ["India", "Ireland", "England", "South Africa", "Australia", "New Zealand", "Pakistan", "Sri Lanka", "West Indies", "Bangladesh", "Afghanistan", "Zimbabwe"];
 const PORTRAIT_ORIGINS = [...COUNTRIES, ...INDIAN_REGEN_STATE_DISTRIBUTION.map(({ name }) => "India: " + name)];
@@ -84,7 +84,7 @@ export default function DeveloperFaceCreation({ focusPhotoImport = false }: { fo
       if (isFaceRecipe(savedFace)) {
         setFace({ ...savedFace,
           hair: savedFace.hair === RETIRED_SHORT_BANTU_KNOTS ? SHORT_BANTU_KNOTS_REPLACEMENT : savedFace.hair,
-          beard: savedFace.beard === RETIRED_LONG_SIDEBURNS ? DEFAULT_FACE.beard : savedFace.beard,
+          beard: currentBeard(savedFace.beard),
           accessory: savedFace.accessory === RETIRED_SPORTS_HEADBAND ? DEFAULT_FACE.accessory : savedFace.accessory,
         });
       }
@@ -96,6 +96,16 @@ export default function DeveloperFaceCreation({ focusPhotoImport = false }: { fo
         for (const key of FACE_FEATURES) {
           const selected = stored.pools[key];
           if (!Array.isArray(selected)) continue;
+          // Older drafts stored the entire catalogue even for unrestricted
+          // ranges. Keep those ranges open as the catalogue grows.
+          if (!stored.catalogueSizes) {
+            const legacyLimits: Partial<Record<FaceFeature, number[]>> = {
+              head: [36, 48, 56, 60], hair: [114], eyes: [14], nose: [8], mouth: [8], brows: [8],
+            };
+            if (legacyLimits[key]?.some(limit => selected.every((id: number) => id < limit)
+              && restored[key].every(id => id >= limit || selected.includes(id)))) continue;
+          }
+          if (stored.catalogueSizes?.[key] === selected.length) continue;
           const allowed = selectableFaceOptionIndices(key).filter(index => selected.includes(index));
           if (allowed.length) restored[key] = allowed;
         }
@@ -119,7 +129,8 @@ export default function DeveloperFaceCreation({ focusPhotoImport = false }: { fo
     setGenerationAge(String(age));
     setFace(old => {
       const customSkinRange = skinRange[0] > 0 || skinRange[1] < 100 ? skinRange : undefined;
-      const next = randomFace(pools, old, Math.random, age, country, customSkinRange);
+      const lockedSkin = locked.includes("skin") ? faceSkinTone(old) : undefined;
+      const next = randomFace(pools, old, Math.random, age, country, customSkinRange, undefined, lockedSkin);
       for (const key of locked) next[key] = old[key];
       if (locked.includes("head")) next.variation = old.variation;
       if (locked.includes("hairColour")) next.rootColour = old.rootColour;
@@ -164,8 +175,14 @@ export default function DeveloperFaceCreation({ focusPhotoImport = false }: { fo
             <input type="number" min={16} step={1} value={generationAge} onChange={event => setGenerationAge(event.target.value)} className="mt-1 block w-full rounded border border-border bg-surface p-2 text-xs" />
           </label>
         </div>
-        <p id="regen-face-country-help" className="mt-2 text-[11px] leading-relaxed text-text-secondary">Nationality guides default random choices. Custom ranges and manual choices take priority.</p>
-        <button type="button" onClick={generate} className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-accent bg-accent px-3 py-2 text-sm font-bold text-white"><Shuffle size={16} /> Create face</button>
+        <p id="regen-face-country-help" className="mt-2 text-[11px] leading-relaxed text-text-secondary">Choose a country to use its default portrait mix. Use the custom button to apply your ranges and locks.</p>
+        <button type="button" onClick={() => {
+          setGenerationAge(String(age));
+          setPreviewAge(Math.min(age, 44));
+          setFace(randomFace(defaultFacePools(), DEFAULT_FACE, Math.random, age, country));
+          setMessage(`Generated a random portrait for ${country} using the default feature pool.`);
+        }} className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-accent bg-accent px-3 py-2 text-sm font-bold text-white"><Shuffle size={16} /> Random face by country</button>
+        <button type="button" onClick={generate} className="mt-2 w-full rounded border border-border p-2 text-xs font-bold hover:border-accent">Randomise with custom ranges and locks</button>
         {OVERSEAS_FACE_GROUPS[country] && <details className="mt-2 text-xs">
           <summary className="cursor-pointer font-bold">Generated squad mix</summary>
           <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1">
@@ -173,7 +190,13 @@ export default function DeveloperFaceCreation({ focusPhotoImport = false }: { fo
           </dl>
           <p className="mt-2 text-text-secondary">Game sampling weights. Each background draws from several overlapping portrait styles.</p>
         </details>}
-        <div className="mt-2 grid grid-cols-2 gap-2"><button type="button" onClick={() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ face, country, generationAge: age, locked, pools, skinRange })); setMessage("Portrait draft saved in this browser."); } catch { setMessage("Could not save the draft. You can export the recipe instead."); } }} className="flex items-center justify-center gap-2 rounded border border-border p-2 text-xs hover:border-accent"><Save size={14} /> Save draft</button><button type="button" onClick={exportRecipe} className="flex items-center justify-center gap-2 rounded border border-border p-2 text-xs hover:border-accent"><Download size={14} /> Export recipe</button></div>
+        <div className="mt-2 grid grid-cols-2 gap-2"><button type="button" onClick={() => {
+          try {
+            const catalogueSizes = Object.fromEntries(FACE_FEATURES.map(key => [key, selectableFaceOptionIndices(key).length]));
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({ face, country, generationAge: age, locked, pools, skinRange, catalogueSizes }));
+            setMessage("Portrait draft saved in this browser.");
+          } catch { setMessage("Could not save the draft. You can export the recipe instead."); }
+        }} className="flex items-center justify-center gap-2 rounded border border-border p-2 text-xs hover:border-accent"><Save size={14} /> Save draft</button><button type="button" onClick={exportRecipe} className="flex items-center justify-center gap-2 rounded border border-border p-2 text-xs hover:border-accent"><Download size={14} /> Export recipe</button></div>
         <p role="status" className="mt-2 min-h-8 text-[11px] text-text-secondary">{message || "Developer preview only. Your career players are unchanged."}</p>
         <section className="mt-2 rounded-xl border border-border bg-bg p-3">
           <h3 className="text-sm font-bold">Sample squad</h3>

@@ -268,7 +268,7 @@
       "captaincy": 94,
       "pace_rating": 68,
       "spin_rating": 54,
-      "opener": false,
+      "opener": true,
       "finisher": false,
       "core_batter": true,
       "can_float": true,

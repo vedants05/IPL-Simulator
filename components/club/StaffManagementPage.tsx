@@ -6,6 +6,8 @@ import { useTeamProfileNavigation } from "@/components/team/TeamProfileNavigatio
 import { Children, cloneElement, isValidElement, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
+import { generatedStaffFace } from "@/lib/logic/playerToStaffConversion";
+import { playerFaceRecipe } from "@/lib/logic/regenFace";
 import { ArrowDown, ArrowUp, ArrowUpDown, Bot, BriefcaseBusiness, Lock, Pencil, RefreshCw, Settings2, UserMinus, UserPlus, UsersRound, X } from "lucide-react";
 
 import ExpandableProfileTile from "@/components/player/ExpandableProfileTile";
@@ -26,6 +28,7 @@ import { staffRolesAreCompatible } from "@/lib/logic/staffRoleRules";
 import type { ProfileModalMatch } from "@/components/player/PlayerProfileModal";
 
 const StaffEditorModal = dynamic(() => import("@/components/club/StaffEditorModal").then(module => module.StaffEditorModal));
+const StaffPortrait = dynamic(() => import("@/components/shared/RegenFacePortrait"), { ssr: false });
 
 const nationalEmployer = (contract?: CareerStaffContract) => contract?.nationalTeamId
   ? `${internationalTeamName(contract.nationalTeamId)} ${contract.nationalFormat === "test" ? "Test" : "T20"}`
@@ -352,6 +355,11 @@ function StaffProfileContent({
   const topRoleRatings = roleRatings.slice(0, 3);
   const otherRoleRatings = roleRatings.slice(3);
   const profileAge = staffAgeOnDate(member.date_of_birth, currentDate);
+  const generated = careerStaff.generatedProfiles[member.id];
+  const sourceId = generated?.source_player_id;
+  const staffFace = generated && sourceId && (generated.faceRecipe
+    ?? playerFaceRecipe(players[sourceId] ?? retiredPlayerSnapshots[sourceId] ?? {})
+    ?? generatedStaffFace(sourceId, String(member.country ?? "")));
   const profileCountry = member.country
     ? (member.affinity_profile?.homeRegion ? `${member.country} (${member.affinity_profile.homeRegion})` : String(member.country))
     : null;
@@ -603,12 +611,14 @@ function StaffProfileContent({
       >
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b-2 border-border px-5 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-4">
-            <div
+            {staffFace ? <div className="size-14 shrink-0 overflow-hidden rounded border border-border">
+              <StaffPortrait recipe={staffFace} age={profileAge ?? 40} playerId={sourceId} />
+            </div> : <div
               className="flex size-14 shrink-0 items-center justify-center rounded-full font-anton text-xl"
               style={{ backgroundColor: team?.primaryColor ?? "var(--accent)", color: team?.textColor ?? "#fff" }}
             >
               {initials(member.full_name)}
-            </div>
+            </div>}
             <div className="min-w-0">
               <p className="flex items-center gap-2 font-space-mono text-[9px] font-bold uppercase tracking-wider text-text-secondary">
                 Staff profile

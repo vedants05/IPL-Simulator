@@ -16,6 +16,7 @@ import { buildDevelopmentContext } from "@/lib/logic/developmentContext";
 import { recordDomesticSelectionForm } from "@/components/shared/InternationalLifecycle";
 import { parseSmatCareer, serializeSmatCareer } from "@/lib/logic/smatStorage";
 import { formatPrice } from "@/lib/logic/auctionRules";
+import { shirtNumberFor, shirtNumberLabel } from "@/lib/logic/shirtNumbers";
 import { getTradeWindowDates, isTradeWindowOpen } from "@/lib/logic/tradeEngine";
 import { getTradeablePlayers } from "@/lib/logic/tradeAvailability";
 import TradeHubPreview from "@/components/scouting/TradeHubPreview";
@@ -853,6 +854,7 @@ interface RetentionDeadline {
 
 type RosterView = "general" | "bowling" | "batting" | "ipl";
 type RosterSortKey =
+  | "shirtNumber"
   | "name" | "age" | "role" | "nationality" | "rating" | "potential" | "salary"
   | "bowlingCA" | "bowlingPA" | "seasonMatches" | "seasonWickets" | "seasonBowlingAverage" | "seasonEconomy" | "seasonBestBowling"
   | "battingCA" | "battingPA" | "seasonRuns" | "seasonBattingAverage" | "seasonStrikeRate" | "seasonHighScore"
@@ -5709,6 +5711,7 @@ This record has been officially verified and added to the IPL Minor Records arch
       const leftSeason = iplSeasonStats[left.id];
       const rightSeason = iplSeasonStats[right.id];
       const numericValue = (player: Player, stats: PlayerStats | undefined, key: RosterSortKey) => {
+        if (key === "shirtNumber") return shirtNumberFor(player, players);
         if (key === "age") return player.age;
         if (key === "rating") return getPlayerRating(player);
         if (key === "potential") return Math.max(player.potentialBatting, player.potentialBowling);
@@ -5785,6 +5788,7 @@ This record has been officially verified and added to the IPL Minor Records arch
     const number = (value: number | undefined, digits = 0) => value === undefined || !Number.isFinite(value) ? "—" : value.toFixed(digits);
     if (rosterView === "general") return [
       { key: "name", label: "Name", render: renderRosterPlayerName },
+      { key: "shirtNumber", label: "Shirt Number", align: "center", render: (player) => shirtNumberLabel(player, players) },
       { key: "age", label: "Age", align: "center", render: (player) => player.age },
       { key: "role", label: "Role", render: (player) => player.role },
       { key: "nationality", label: "Nationality", render: (player) => player.nationality },

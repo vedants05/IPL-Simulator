@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { createScoutingGeneratedPlayer, initializeCareerPlayers } from "../lib/logic/careerLifecycle";
+import { createScoutingGeneratedPlayer, initializeCareerPlayers, withDevelopmentProfile } from "../lib/logic/careerLifecycle";
+import { isFaceRecipe, playerFaceRecipe } from "../lib/logic/regenFace";
 import { generateRegenName, REGEN_NAME_DATABASE } from "../lib/data/regenNames";
 import { INDIAN_REGEN_STATE_DISTRIBUTION, INDIAN_STATE_REGEN_NAME_POOLS } from "../lib/data/indianStateRegenNames";
 import type { Player } from "../lib/types";
@@ -73,6 +74,8 @@ const generated: GeneratedEntry[] = roles.flatMap((preferredRole, roleIndex) => 
   })
 ));
 
+assert.ok(generated.every(({ player }) => isFaceRecipe(playerFaceRecipe(player))), "Every regen needs a valid portrait");
+
 const value = (player: Player, rating: keyof Player): number => player[rating] as number;
 const values = (players: Player[], rating: keyof Player): number[] => players.map((player) => value(player, rating));
 const mean = (samples: number[]): number => samples.reduce((sum, sample) => sum + sample, 0) / samples.length;
@@ -142,7 +145,8 @@ assert.ok(allPlayers.filter((player) => !player.isCapped).every((player) => ageO
 const indianPlayers = allPlayers.filter((player) => player.nationality === "Indian");
 const overseasPlayers = allPlayers.filter((player) => player.nationality === "Overseas");
 assert.ok(indianPlayers.every((player) => Boolean(player.state?.trim())), "an ordinary Indian regen is missing a state");
-assert.ok(overseasPlayers.every((player) => player.state === undefined), "an overseas regen received an Indian state");
+assert.ok(overseasPlayers.every(player => player.state && player.youthPathwayId?.startsWith(`Australia:${player.state}:`)));
+assert.equal(new Set(overseasPlayers.map(player => player.state)).size, 6);
 const stateCount = (state: string) => indianPlayers.filter((player) => player.state === state).length;
 assert.ok(stateCount("Maharashtra") > stateCount("Odisha") * 5, "state allocation does not favour deep pathways enough");
 assert.ok(stateCount("Maharashtra") / indianPlayers.length >= 0.10, "too few Maharashtra regens");
@@ -307,6 +311,13 @@ const reproducibilityInput = {
 };
 const first = createScoutingGeneratedPlayer(reproducibilityInput);
 const second = createScoutingGeneratedPlayer(reproducibilityInput);
+const portrait = playerFaceRecipe(first);
+assert.ok(isFaceRecipe(portrait));
+assert.deepEqual(playerFaceRecipe(second), portrait);
+const olderSave = { ...first, careerState: { ...first.careerState!, faceRecipe: undefined } };
+assert.deepEqual(playerFaceRecipe(withDevelopmentProfile(olderSave, 2034)), portrait);
+assert.deepEqual(playerFaceRecipe(initializeCareerPlayers({ [first.id]: olderSave }, 2034)[first.id]), portrait);
+assert.equal(playerFaceRecipe(withDevelopmentProfile({ ...olderSave, faceRecipe: null }, 2034)), undefined);
 for (const rating of secondaryRatings) assert.equal(first[rating], second[rating], `${String(rating)} is not seeded`);
 const stateScouted = createScoutingGeneratedPlayer({
   ...reproducibilityInput,
@@ -314,6 +325,7 @@ const stateScouted = createScoutingGeneratedPlayer({
   state: "Odisha",
 });
 assert.equal(stateScouted.state, "Odisha", "state scouting did not override the general allocation");
+assert.notDeepEqual(playerFaceRecipe(stateScouted), portrait);
 
 // Saves created before consistency generation existed stored regens without
 // either alias. Loading such a save must produce stable, varied values instead

@@ -268,6 +268,9 @@ export interface Player {
   battingStyle: BattingStyle;
   bowlingStyle: BowlingType | null;
   bowlingHand: "Right-hand" | "Left-hand" | null;
+  /** Supabase players.leadership, independent of the captaincy rating. */
+  preferredShirtNumber?: number;
+  secondaryShirtNumber?: number;
   careerStats: CareerStats;
   iplStats: IPLStats;
   iplHistory: IPLHistoryEntry[];

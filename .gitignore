@@ -77,6 +77,10 @@ simulation_*_report.json
 /test-results/
 /playwright-report/
 /scripts/*
+!/scripts/seedShirtNumbers.mjs
+!/scripts/shirtNumbers.json
+!/scripts/seedSecondaryShirtNumbers.mjs
+!/scripts/secondaryShirtNumbers.json
 !/scripts/populatePlayerDatesOfBirth.mjs
 !/scripts/import-stadium-maps.mjs
 !/scripts/derive-stadium-layouts.mjs

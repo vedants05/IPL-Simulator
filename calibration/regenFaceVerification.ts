@@ -45,7 +45,9 @@ assert.ok(isFaceRecipe(formerHeadband));
 assert.deepEqual(selectableFaceOptionIndices("accessory"), [0, 1, 2, 4, 5, 6, 7, 8]);
 assert.equal(randomFace({ ...pools, accessory: [formerHeadband.accessory] }, formerHeadband).accessory, 0);
 assert.equal(SKIN_COLOURS.length, FACE_OPTIONS.skin.length);
-assert.equal(FACE_OPTIONS.hair.length, 114);
+assert.equal(FACE_OPTIONS.hair[113], "Wrapped joora (patka)");
+assert.equal(FACE_OPTIONS.hair.length, 122);
+assert.equal(FACE_OPTIONS.head.length, 76);
 assert.equal(FACE_OPTIONS.skin.length, 24);
 assert.ok(isFaceRecipe({ ...DEFAULT_FACE, hair: 112, skin: 23 }));
 console.log("Photographic face builder: constrained combinations and recipe validation passed.");
@@ -92,6 +94,12 @@ assert.ok(indianFaces.every(face => face.hairColour >= 1 && face.hairColour <= 4
 assert.ok(new Set(indianFaces.map(face => face.skinTone?.depth)).size > SKIN_COLOURS.length);
 assert.ok(indianFaces.some(face => face.skin === 0));
 assert.ok(indianFaces.some(face => face.skin === 23));
+for (const origin of ["India", "India: Assam", "India: Punjab", "India: Kerala", "India: Gujarat", "India: Odisha"]) {
+  for (let i = 0; i < 200; i++) {
+    const face = randomFace(allStyles, DEFAULT_FACE, () => i / 200, 24, origin);
+    assert.ok(face.head < 60 && face.nose < 8 && face.brows < 8, origin);
+  }
+}
 const customStyleAndSkin = { ...allStyles, hair: [customBraid], skin: [10] };
 const customColour = randomFace(customStyleAndSkin, DEFAULT_FACE, () => .5, 24, "India");
 assert.equal(customColour.hair, customBraid);
@@ -105,7 +113,7 @@ assert.equal(isFaceRecipe({ ...continuous, skinTone: { depth: 40, undertone: NaN
 const chosenGinger = randomFace({ ...allStyles, hairColour: [15] }, DEFAULT_FACE, () => 0, 24, "India");
 assert.equal(chosenGinger.hairColour, 15);
 
-const retiredHeads = [3, 16, 19, 26, 27, 29];
+const retiredHeads = [3, 11, 13, 15, 16, 19, 26, 27, 29, 36, 37, 38, 39, 40, 41, 42, 44, 46, 47, 51, 58, 73];
 const selectableHeads = selectableFaceOptionIndices("head");
 assert.deepEqual(selectableHeads, FACE_OPTIONS.head.map((_, index) => index)
   .filter(index => !retiredHeads.includes(index)));
@@ -113,7 +121,7 @@ assert.deepEqual(defaultFacePools().head, selectableHeads);
 for (const head of retiredHeads) {
   const legacyRecipe = { ...DEFAULT_FACE, head };
   assert.ok(isFaceRecipe(legacyRecipe), "Earlier drafts must retain their shape index");
-  assert.equal(randomFace({ ...pools, head: [head, 11] }, legacyRecipe, () => 0).head, 11);
+  assert.equal(randomFace({ ...pools, head: [head, 12] }, legacyRecipe, () => 0).head, 12);
   assert.equal(randomFace({ ...pools, head: [head] }, legacyRecipe).head, DEFAULT_FACE.head);
 }
 
@@ -144,7 +152,8 @@ const assamEyes = sampleEyeDesigns("India: Assam");
 const odishaEyes = sampleEyeDesigns("India: Odisha");
 const irelandEyes = sampleEyeDesigns("Ireland");
 const countDesigns = (draws: number[], preferred: number[]) => draws.filter(eye => preferred.includes(eye)).length;
-assert.equal(new Set(assamEyes).size, FACE_OPTIONS.eyes.length);
+assert.equal(new Set(assamEyes).size, FACE_OPTIONS.eyes.length - 1);
+assert.ok(!assamEyes.includes(14));
 assert.equal(new Set(irelandEyes).size, FACE_OPTIONS.eyes.length);
 assert.ok(countDesigns(assamEyes, [8, 9, 10]) > countDesigns(indiaEyes, [8, 9, 10]));
 assert.ok(countDesigns(odishaEyes, [8, 10, 11]) > countDesigns(indiaEyes, [8, 10, 11]));
@@ -179,3 +188,10 @@ const whiteBritishStyles = countEnglishStyles(.4);
 const blackBritishStyles = countEnglishStyles(.92);
 assert.ok(blackBritishStyles.braided > whiteBritishStyles.braided && whiteBritishStyles.braided > 0);
 assert.ok(whiteBritishStyles.combed > blackBritishStyles.combed && blackBritishStyles.combed > 0);
+
+// Reproduce the second highlighted England portrait in the 20-column review.
+let gallerySeed = 7147;
+const galleryRandom = () => ((gallerySeed = (Math.imul(gallerySeed, 1664525) + 1013904223) >>> 0) / 4294967296);
+const englandReview = Array.from({ length: 20 }, () => randomFace(defaultFacePools(), DEFAULT_FACE, galleryRandom, 24, "England"));
+assert.ok(englandReview[18].head >= 68 && englandReview[18].head <= 75);
+assert.equal(randomFace({ ...pools, head: [62], eyes: [16] }, DEFAULT_FACE, () => .1, 24, "England").head, 62);

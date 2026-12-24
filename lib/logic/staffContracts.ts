@@ -46,6 +46,7 @@ export interface StaffDirectoryMember {
 }
 
 export type GeneratedStaffProfile = StaffDirectoryMember & {
+  faceRecipe?: import("./regenFace").FaceRecipe;
   id: string;
   slug: string;
   full_name: string;

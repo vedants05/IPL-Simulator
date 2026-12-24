@@ -11,7 +11,6 @@ import { mergeT20IRetirement } from '@/lib/logic/internationalRetirements';
 import { applyOpeningIplRetirements } from '@/lib/logic/iplRetirement';
 import { hasEditorAccess, refreshEditorAccess } from "@/lib/store/editorAccessStore";
 import { normalizeEditorUsage, recordEditorUsage } from "@/lib/logic/editorUsage";
-import { copyFaceRecipe, isFaceRecipe, type FaceRecipe } from "@/lib/logic/regenFace";
 import { persist } from "zustand/middleware";
 import { gameStatePersistStorage } from "@/lib/storage/gameStateStorage";
 import { chargeStaffTransfer, loadBusiness, saveBusiness, serviceEffects } from "@/lib/logic/commercial/engine";
@@ -489,7 +488,6 @@ interface GameActions {
   setAuctionTarget: (playerId: string, maxBidLakhs: number, priority?: AuctionTargetPriority) => void;
   removeAuctionTarget: (playerId: string) => void;
   setPlayerShortlist: (playerIds: string[]) => void;
-  setPlayerPortrait: (playerId: string, faceRecipe: FaceRecipe | null) => void;
   applyPlayerEdit: (playerId: string, patch: Partial<Player>, frozenKeys?: Array<keyof Player>) => void;
   resetPlayerToDatabase: (playerId: string) => Promise<"reset" | "not-in-database" | "unavailable">;
   setPlayerInjury: (playerId: string, injury: { conditionId: string; daysOut: number } | null) => void;
@@ -712,7 +710,6 @@ const SAVE_OWNED_PLAYER_FIELDS = new Set<keyof Player>([
 
 // Everything the editor can change and a database reset should restore.
 const DATABASE_RESETTABLE_PLAYER_FIELDS: Array<keyof Player> = [
-  "faceRecipe",
   "name", "age", "dateOfBirth", "nationality", "country", "state", "role", "battingStyle", "bowlingStyle", "bowlingHand",
   "bowlingUsage", "paceSpeedBand", "spinStyle",
   "isCapped", "potential", "currentBatting", "potentialBatting", "currentBowling", "potentialBowling", "captaincy", "reputation",
@@ -3682,23 +3679,8 @@ export const useGameStore = create<Store>()(
         playerShortlist: Array.from(new Set(playerIds)).filter((playerId) => Boolean(state.players[playerId])),
       })),
 
-      setPlayerPortrait: (playerId, recipe) => {
-        if (recipe !== null && !isFaceRecipe(recipe)) return;
-        const faceRecipe = recipe && copyFaceRecipe(recipe);
-        set((state) => {
-          const player = state.players[playerId];
-          if (!player) return state;
-          const updated = { ...player, faceRecipe };
-          return {
-            players: { ...state.players, [playerId]: updated },
-            auction: state.auction?.currentPlayer?.id === playerId
-              ? { ...state.auction, currentPlayer: { ...state.auction.currentPlayer, faceRecipe } }
-              : state.auction,
-          };
-        });
-      },
-
       applyPlayerEdit: (playerId, patch, frozenKeys) => {
+        if ("faceRecipe" in patch || "careerState" in patch) return;
         if (!hasEditorAccess()) return;
         const state = get();
         const player = state.players[playerId];
@@ -3745,7 +3727,6 @@ export const useGameStore = create<Store>()(
         const patch = Object.fromEntries(
           DATABASE_RESETTABLE_PLAYER_FIELDS.map((key) => [key, freshPlayer[key]]),
         ) as Partial<Player>;
-        if (state.players[playerId].careerState?.faceRecipe && patch.faceRecipe === undefined) patch.faceRecipe = null;
         const { [playerId]: _override, ...playerOverrides } = state.playerOverrides;
         const { [playerId]: _frozen, ...frozenPlayerAttributes } = state.frozenPlayerAttributes;
         const players = withEditedPlayer(state, playerId, patch);
@@ -6607,12 +6588,11 @@ export const useGameStore = create<Store>()(
           migratedAuction.saleHistory?.some(sale => sale.playerId === "ben-stokes" && sale.teamId === "KKR") &&
           migratedTeams.KKR?.squad.includes("ben-stokes") &&
           migratedPlayers["ben-stokes"]?.currentTeamId === "KKR";
-        if (openingStokes) {
-          const stokes = migratedPlayers["ben-stokes"];
-          migratedPlayers["ben-stokes"] = {
-            ...stokes,
-            isOpener: p.playerOverrides?.[stokes.id]?.isOpener ?? true,
-          };
+        const stokes = migratedPlayers["ben-stokes"];
+        if (stokes) {
+          migratedPlayers[stokes.id] = { ...stokes, isOpener: p.playerOverrides?.[stokes.id]?.isOpener ?? true };
+        }
+        if (openingStokes && stokes) {
           const narine = migratedPlayers["sunil-narine"];
           if (narine?.currentTeamId === "KKR" && migratedTeams.KKR.squad.includes(narine.id)) {
             migratedPlayers[narine.id] = {

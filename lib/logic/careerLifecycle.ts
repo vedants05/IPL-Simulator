@@ -27,6 +27,8 @@ import {
   type AuctionRoleGroup,
 } from "./auctionMarket";
 import { generateRegenName } from "../data/regenNames";
+import { overseasOrigin } from "../data/overseasOrigins";
+import { DEFAULT_FACE, defaultFacePools, randomFace } from "./regenFace";
 import {
   generateIndianStateRegenName,
   INDIAN_REGEN_STATE_DISTRIBUTION,
@@ -489,10 +491,35 @@ function withValidPotential(player: Player): Player {
 
 /** Only repair the development fields when loading a previously migrated save.
  * Keep historical ratings and already earned fractional progress untouched. */
+const regenFacePools = defaultFacePools();
+
+function withRegenDetails(player: Player): Player {
+  const career = player.careerState;
+  if (!career || (career.origin !== "generated" && !player.id.startsWith("regen-"))) return player;
+  if (player.nationality === "Overseas") {
+    const area = player.state?.trim() || overseasOrigin(player.country, hashSeed(`origin:${player.id}`));
+    if (area && (!player.state || !player.youthPathwayId)) {
+      const year = Number(player.dateOfBirth?.slice(0, 4)) || (career.lastAgedSeason ?? career.generatedSeason ?? (Number(player.id.split("-")[1]) || 2027)) - player.age;
+      player = {
+        ...player, state: area,
+        youthPathwayId: player.youthPathwayId ?? `${player.country}:${area}:${Math.floor(year / 3)}`,
+      };
+    }
+  }
+  // An explicit null is a portrait removed in the editor.
+  if (player.faceRecipe !== undefined || career.faceRecipe) return player;
+  const state = player.state?.trim();
+  const origin = player.nationality === "Indian" ? (state ? `India: ${state}` : "India") : player.country;
+  // Independent of the simulation RNG, club and current season.
+  const random = seededRandom(`regen-portrait:${player.id}`);
+  const faceRecipe = randomFace(regenFacePools, DEFAULT_FACE, random, undefined, origin);
+  return { ...player, careerState: { ...career, faceRecipe } };
+}
+
 export function withDevelopmentProfile(player: Player, baselineSeason: number): Player {
   const valid = withValidPotential(player);
-  return valid.careerState?.longevity != null ? valid
-    : { ...valid, careerState: initializePlayerCareerState(valid, baselineSeason) };
+  return withRegenDetails(valid.careerState?.longevity != null ? valid
+    : { ...valid, careerState: initializePlayerCareerState(valid, baselineSeason) });
 }
 
 export function initializeCareerPlayers(
@@ -620,13 +647,13 @@ export function initializeCareerPlayers(
     const reputationCareerState = reputation > startingReputation
       ? { ...careerState, reputationDevelopmentBank: Math.max(0, careerState.reputationDevelopmentBank) }
       : careerState;
-    return [id, enforceBattingPositionEligibility(reconcileCaptaincyDevelopment({
+    return [id, withRegenDetails(enforceBattingPositionEligibility(reconcileCaptaincyDevelopment({
       ...normalizedPlayer,
       name: player.careerState?.origin === "generated" || id.startsWith("regen-")
         ? normalizeRegenName(player.name)
         : player.name,
       careerState: reputationCareerState,
-    }))];
+    })))];
   }));
 }
 
@@ -3324,7 +3351,7 @@ function createGeneratedPlayer(input: {
     lastAgedSeason: input.season,
   };
   player.idol = chooseGeneratedIdol(player, input.players, input.seed, input.season);
-  return enforceBattingPositionEligibility(player);
+  return withRegenDetails(enforceBattingPositionEligibility(player));
 }
 
 /**

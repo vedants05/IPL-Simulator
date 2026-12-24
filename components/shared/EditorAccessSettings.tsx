@@ -13,6 +13,7 @@ import { setDeveloperToolsEnabled } from "@/lib/logic/developerTools";
 
 const PitchTypeGallery = dynamic(() => import("@/components/club/PitchTypeGallery"));
 const DeveloperActivityTracker = dynamic(() => import("@/components/shared/DeveloperActivityTracker"));
+const PhotographyStudio = dynamic(() => import("./PhotographyStudio"));
 const DeveloperFaceCreation = dynamic(() => import("@/components/shared/DeveloperFaceCreation"));
 
 export default function EditorAccessSettings({ teamId, currentDate, onNavigate }: { teamId: string; currentDate: string; onNavigate?: () => void }) {
@@ -24,7 +25,7 @@ export default function EditorAccessSettings({ teamId, currentDate, onNavigate }
   const [error, setError] = useState("");
   const [developerUnlocked, setDeveloperUnlocked] = useState(false);
   const [developerEnabled, setDeveloperEnabled] = useState(false);
-  const [developerPanel, setDeveloperPanel] = useState<"tools" | "pitch-gallery" | "activity" | "empty-cabinet" | "face-creation" | "face-photo" | null>(null);
+  const [developerPanel, setDeveloperPanel] = useState<"tools" | "pitch-gallery" | "activity" | "empty-cabinet" | "face-creation" | "face-photo" | "studio" | null>(null);
   const showingPitchGallery = developerPanel === "pitch-gallery";
   const showingPhotoImport = developerPanel === "face-photo";
   const showingFaceCreation = showingPhotoImport || developerPanel === "face-creation";
@@ -97,13 +98,13 @@ export default function EditorAccessSettings({ teamId, currentDate, onNavigate }
       {developerEnabled && developerPanel && typeof document !== "undefined" && createPortal(<div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 p-4" onClick={() => setDeveloperPanel(null)}>
         <section role="dialog" aria-modal="true" aria-labelledby="developer-tools-title" className={`flex w-full flex-col gap-3 rounded-lg border-2 border-border bg-surface p-5 text-text-primary shadow-xl ${developerPanel !== "tools" ? "h-[85dvh] max-w-5xl" : "max-w-md"}`} onClick={event => event.stopPropagation()}>
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-            <h2 id="developer-tools-title" className="font-anton text-xl uppercase">{showingPhotoImport ? "Create from photo" : showingFaceCreation ? "Face creation" : developerPanel === "activity" ? "Activity tracker" : developerPanel === "empty-cabinet" ? "Empty trophy cabinet" : "Developer tools"}</h2>
+            <h2 id="developer-tools-title" className="font-anton text-xl uppercase">{developerPanel === "studio" ? "Photography Studio" : showingPhotoImport ? "Create from photo" : showingFaceCreation ? "Face creation" : developerPanel === "activity" ? "Activity tracker" : developerPanel === "empty-cabinet" ? "Empty trophy cabinet" : "Developer tools"}</h2>
             <div className="flex items-center gap-2">
               {developerPanel !== "tools" && <button type="button" onClick={() => setDeveloperPanel("tools")} className="rounded border border-border px-2 py-1 text-xs">Back to tools</button>}
               <button type="button" onClick={() => setDeveloperPanel(null)} className="rounded border border-border px-2 py-1 text-xs" aria-label="Close developer tools">Close</button>
             </div>
           </div>
-          {showingFaceCreation ? <DeveloperFaceCreation focusPhotoImport={showingPhotoImport} /> : developerPanel === "empty-cabinet" ? <section className="flex h-[200px] w-full max-w-[640px] flex-col border-2 border-border bg-surface p-4 shadow-sm" aria-label="Trophy cabinet preview">
+          {developerPanel === "studio" ? <PhotographyStudio /> : showingFaceCreation ? <DeveloperFaceCreation focusPhotoImport={showingPhotoImport} /> : developerPanel === "empty-cabinet" ? <section className="flex h-[200px] w-full max-w-[640px] flex-col border-2 border-border bg-surface p-4 shadow-sm" aria-label="Trophy cabinet preview">
             <div className="flex items-center justify-between gap-2 border-b border-border pb-2"><h3 className="font-anton text-base uppercase text-text-primary">Trophy cabinet</h3><span className="font-space-mono text-[9px] font-bold uppercase text-text-secondary">0 IPL titles</span></div>
             <div className="relative mt-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-sm border-[6px] border-[#50311f] bg-gradient-to-b from-[#3b302c] via-[#211d22] to-[#342822] px-3 pt-1 shadow-[inset_0_3px_16px_rgba(0,0,0,0.75),0_2px_4px_rgba(0,0,0,0.25)]"><EmptyTrophyCabinet /></div>
           </section> : developerPanel === "activity" ? <DeveloperActivityTracker /> : showingPitchGallery ? (
@@ -111,6 +112,7 @@ export default function EditorAccessSettings({ teamId, currentDate, onNavigate }
           ) : (
             <>
               <button type="button" onClick={() => setDeveloperPanel("face-creation")} className="flex items-center gap-2 rounded border border-border bg-bg p-3 text-left text-sm font-bold hover:border-accent"><UserRound size={16} aria-hidden="true" /> Face creation</button>
+              <button type="button" onClick={() => setDeveloperPanel("studio")} className="flex items-center gap-2 rounded border border-border bg-bg p-3 text-left text-sm font-bold hover:border-accent"><Images size={16} aria-hidden="true" /> Photography Studio</button>
               <button type="button" onClick={() => setDeveloperPanel("face-photo")} className="flex items-center gap-2 rounded border border-border bg-bg p-3 text-left text-sm font-bold hover:border-accent"><ImagePlus size={16} aria-hidden="true" /> Create from photo</button>
               <button type="button" onClick={() => setDeveloperPanel("activity")} className="flex items-center gap-2 rounded border border-border bg-bg p-3 text-left text-sm font-bold hover:border-accent"><Activity size={16} aria-hidden="true" /> Activity tracker</button>
               <button type="button" onClick={() => setDeveloperPanel("empty-cabinet")} className="flex items-center gap-2 rounded border border-border bg-bg p-3 text-left text-sm font-bold hover:border-accent"><Trophy size={16} aria-hidden="true" /> Empty trophy cabinet preview</button>

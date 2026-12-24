@@ -1,4 +1,5 @@
 import { addInjuryDays, createPlayerInjury } from "@/lib/logic/injuries";
+import { DEFAULT_FACE } from "@/lib/logic/regenFace";
 import type { Player } from "@/lib/types";
 import type { AvailabilityPeriod } from "@/lib/logic/matchAvailability";
 import type { ProfileModalMatch } from "./PlayerProfileModal";
@@ -15,6 +16,10 @@ export function createPlayerProfilePreview(template: Player, idol: Player, curre
     country: "United Arab Emirates",
     state: "Ras Al Khaimah",
     age: 33,
+    faceRecipe: {
+      ...DEFAULT_FACE, head: 4, skin: 6, hair: 5, hairColour: 2,
+      eyes: 4, nose: 4, mouth: 4, brows: 4, beard: 2,
+    },
     dateOfBirth: "1993-05-12",
     currentTeamId: teamId,
     iplHistory: [

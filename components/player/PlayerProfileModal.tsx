@@ -13,6 +13,7 @@ import { formatDisplayDate, formatLongDisplayDate } from "@/lib/logic/displayDat
 import { formatStatValue } from "@/lib/logic/statFormatting";
 import { formatTopSevenBattingPositions } from "@/lib/logic/playerBattingPositions";
 import { classifyBowlingUsage } from "@/lib/logic/playerBowlingUsage";
+import { shirtNumberLabel } from "@/lib/logic/shirtNumbers";
 import { relationshipProfileLabel, relationshipsForPerson } from "@/lib/logic/careerRelationships";
 import { evaluateHallOfFameSource } from "@/lib/logic/hallOfFame";
 import { hallOfFameStanding, clubLegacyStanding } from "@/lib/logic/playerProfileLabels";
@@ -140,7 +141,6 @@ interface PlayerPersonnelRelationship {
 const PlayerEditorModal = dynamic(() => import("@/components/player/PlayerEditorModal").then(module => module.PlayerEditorModal));
 const LinkedStaffProfile = dynamic(() => import("@/components/club/StaffManagementPage").then((module) => module.LinkedStaffProfile), { ssr: false });
 const PlayerPortrait = dynamic(() => import("@/components/shared/RegenFacePortrait"), { ssr: false });
-const PlayerPortraitDialog = dynamic(() => import("./PlayerPortraitEditor"), { ssr: false });
 
 export interface PlayerProfileModalProps {
   playerId: string | null;
@@ -251,7 +251,6 @@ export function PlayerProfileModal({
   const playerOverride = useGameStore((state) => (viewedPlayerId ? state.playerOverrides[viewedPlayerId] : undefined));
   const frozenAttributes = useGameStore((state) => (viewedPlayerId ? state.frozenPlayerAttributes[viewedPlayerId] : undefined));
   const [isEditing, setIsEditing] = useState(false);
-  const [portraitPlayerId, setPortraitPlayerId] = useState<string | null>(null);
   const { enabled: editorEnabled } = useEditorAccess();
   useEffect(() => { if (!editorEnabled) setIsEditing(false); }, [editorEnabled]);
   const activePlayer = preview?.player ?? (viewedPlayerId ? players[viewedPlayerId] ?? null : null);
@@ -320,7 +319,7 @@ export function PlayerProfileModal({
   }, [profileTab, retiredSnapshot, viewedPlayerId]);
 
   useEffect(() => {
-    if (!playerId || linkedStaffId || returnTo || portraitPlayerId) return;
+    if (!playerId || linkedStaffId || returnTo) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -328,7 +327,7 @@ export function PlayerProfileModal({
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [onClose, playerId, linkedStaffId, returnTo, portraitPlayerId]);
+  }, [onClose, playerId, linkedStaffId, returnTo]);
 
   const profilePlayer = useMemo(() => {
     if (!viewedPlayerId) return null;
@@ -722,8 +721,6 @@ export function PlayerProfileModal({
   if (linkedStaffId) return <LinkedStaffProfile staffId={linkedStaffId} customFixtures={customFixtures} onClose={() => setLinkedStaffId(null)} />;
   if (!detailedPlayer) return null;
   const portrait = playerFaceRecipe(detailedPlayer);
-  const canEditPortrait = Boolean(activePlayer && !preview);
-  const PortraitFrame = canEditPortrait ? "button" : "div";
 
   const currentTeam = teams[detailedPlayer.currentTeamId ?? ""];
   const isRetired = Boolean(retiredSnapshot);
@@ -906,15 +903,13 @@ export function PlayerProfileModal({
         <header className="max-h-[45vh] shrink-0 overflow-y-auto border-b-2 border-border bg-surface px-4 pt-3 pb-1">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-stretch lg:justify-between">
           <div className="flex min-w-0 flex-1 items-start gap-3">
-          <PortraitFrame
-            {...(canEditPortrait ? { type: "button" as const, onClick: () => setPortraitPlayerId(detailedPlayer.id) } : { role: "img" })}
-            aria-label={canEditPortrait ? `Edit portrait for ${detailedPlayer.name}` : `${detailedPlayer.name} portrait`}
-            className="relative grid h-24 w-20 shrink-0 place-items-center overflow-hidden rounded border border-border bg-bg/60 text-text-secondary enabled:hover:border-accent"
+          <div role="img" aria-label={`${detailedPlayer.name} portrait`}
+            className="relative grid h-24 w-20 shrink-0 place-items-center overflow-hidden rounded border border-border bg-bg/60 text-text-secondary"
           >
-            {portrait ? <PlayerPortrait recipe={portrait} age={detailedPlayer.age} playerId={detailedPlayer.id} />
+            {portrait ? <PlayerPortrait recipe={portrait} age={detailedPlayer.age} playerId={detailedPlayer.id} framing="profile"
+              jerseyPrimary={currentTeam?.primaryColor} jerseySecondary={currentTeam?.secondaryColor} jerseyClubId={currentTeam?.id} />
               : <UserRound size={40} strokeWidth={1.25} aria-hidden="true" />}
-            {canEditPortrait && <span className="absolute bottom-0 right-0 rounded-tl border-l border-t border-border bg-surface p-1" aria-hidden="true"><Pencil size={10} /></span>}
-          </PortraitFrame>
+          </div>
           <div className="min-w-0 flex-1">
             <div className="mb-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
               <p className="inline-flex items-center font-space-mono text-[12px] font-bold uppercase text-text-secondary sm:text-[13px]">
@@ -1060,6 +1055,7 @@ export function PlayerProfileModal({
                     if (usage === "emergency") return "Emergency";
                     return "Does Not Bowl";
                   })()]] : []),
+                  ["Shirt Number", shirtNumberLabel(detailedPlayer, players)],
                 ].map(([label, value]) => (
                   <span key={label} className="inline-flex items-baseline gap-1.5 leading-snug">
                     <span className="whitespace-nowrap uppercase text-text-secondary">{label}</span>
@@ -1763,9 +1759,6 @@ export function PlayerProfileModal({
 
         {isEditing && editorEnabled && activePlayer && (
           <PlayerEditorModal player={activePlayer} onClose={() => setIsEditing(false)} />
-        )}
-        {portraitPlayerId && activePlayer?.id === portraitPlayerId && !preview && (
-          <PlayerPortraitDialog player={activePlayer} onClose={() => setPortraitPlayerId(null)} />
         )}
       </div>
       {relationshipTooltip && createPortal(

@@ -1,5 +1,6 @@
 import type { Player } from "../types";
 import type { CareerRetirementRecord } from "./careerLifecycle";
+import { DEFAULT_FACE, defaultFacePools, playerFaceRecipe, randomFace } from "./regenFace";
 import {
   recalculateStaffFinances,
   type CareerStaffContract,
@@ -33,6 +34,12 @@ function hashUnit(value: string): number {
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0) / 4294967296;
+}
+
+export function generatedStaffFace(sourceId: string, country: string) {
+  let seed = Math.floor(hashUnit(`staff-portrait:${sourceId}`) * 4294967296);
+  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  return randomFace(defaultFacePools(), DEFAULT_FACE, random, 30, country);
 }
 
 export function normalizeStaffIdentity(value: string): string {
@@ -330,6 +337,7 @@ function createProfile(player: Player, record: CareerRetirementRecord, qualifica
     role_ratings: roleRatings,
     affinity_profile: affinity,
     source_player_id: player.id,
+    faceRecipe: playerFaceRecipe(player) ?? generatedStaffFace(player.id, country),
     converted_in_season: record.season,
   };
 }

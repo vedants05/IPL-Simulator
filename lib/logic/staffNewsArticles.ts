@@ -248,7 +248,7 @@ export function buildStaffNewsArticles(
       const variant = departure.id.split("").reduce((sum, character) => sum + character.charCodeAt(0), 0) % 3;
       const finish = latest && `finished No. ${latest.finalPosition} in the league`;
       const missedTarget = latest && latest.finalPosition > latest.expectedPosition;
-      title = [
+      title = dismissal && event.staffId ? `${club} dismiss ${coach} and name ${person} interim head coach` : [
         latest ? `${club} dismiss ${coach} after season review` : `${club} dismiss ${coach} as head coach`,
         `${coach} departs as ${club} turn to a new head coach`,
         `${club} end ${coach}'s spell in charge`,

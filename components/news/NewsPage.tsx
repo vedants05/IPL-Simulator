@@ -8,6 +8,8 @@ import { buildRetirementFeature } from "@/lib/logic/retirementNewsFeature";
 import { getTournamentNewsArchive, isNewsAnalysisTag, isNewestStory, isTournamentArchiveArticle, newsArticleMentionsClub } from "@/lib/logic/newsArticlePolicy";
 
 
+import { PublicationPhoto } from "@/components/shared/PublicationPhoto";
+import { matchPhotoEvents, type PhotoEvent } from "@/lib/logic/publicationPhoto";
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import OffseasonStatsDashboard from "@/components/news/OffseasonStatsDashboard";
@@ -31,7 +33,6 @@ import {
   BookOpen, 
   ChevronRight,
   Shield,
-  Zap,
   Star,
   Pin
 } from "lucide-react";
@@ -150,6 +151,7 @@ export interface NewsArticle {
   playerId?: string;
   teamId?: string;
   associatedEntityIds?: { playerId?: string; teamId?: string };
+  photo?: PhotoEvent;
   imageMockupPrompt?: string;
   imagePlaceholder?: string;
   author: string;
@@ -164,6 +166,20 @@ const newsArticleIdentity = (article: Pick<NewsArticle, "id" | "publishedAt" | "
   article.publishedAt || "undated",
   article.associatedEntityIds?.teamId || article.associatedEntityIds?.playerId || article.teamId || article.playerId || "general",
 ].join(":");
+
+const cricketWriters = {
+  cricinfo: ["Sidharth Monga", "Osman Samiuddin", "Sambit Bal", "Sharda Ugra", "Jarrod Kimber", "George Dobell", "Firdose Moonda", "Andrew Miller"],
+  cricbuzz: ["Bharat Sundaresan", "Harsha Bhogle", "Vijay Tagore", "Prakash Govindasreenivasan", "Telford Vice", "R Kaushik"],
+  newsletter: ["Gideon Haigh", "Lawrence Booth", "Melinda Farrell", "Alison Mitchell", "Michael Atherton", "Jonathan Agnew", "Nasser Hussain", "Ian Bishop"],
+};
+
+// Apply at display time so archived and pinned copies share a byline.
+function simulatedByline(article: NewsArticle) {
+  const writers = cricketWriters[article.brand ?? "newsletter"];
+  let hash = 2166136261;
+  for (const char of newsArticleIdentity(article)) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return `Simulated byline · ${writers[(hash >>> 0) % writers.length]}`;
+}
 
 function withEditorialPreview(article: NewsArticle, retirees: NonNullable<NewsPageProps["retiredPlayerSnapshots"]>): NewsArticle {
   // Structured stories already have a summary written by their own generator.
@@ -493,6 +509,7 @@ export default function NewsPage({
         const article: NewsArticle = {
           id: `match-report:${currentSeason}:${fixture.id}`,
           ...buildFixtureReport(reportContext, fixture.winner),
+          photo: fixture.simulation && matchPhotoEvents(fixture.simulation, players, fixture.teamA, fixture.teamB).get("award"),
           category: isUserMatch ? "user_team" : "tournament_league",
           tag: stageLabel || "Match Report",
           timestamp: formatNewsDates(publishedAt),
@@ -547,6 +564,10 @@ export default function NewsPage({
           tag: rank === 0 ? "Performance of the Match" : "Match Performance",
           timestamp: formatNewsDates(publishedAt), publishedAt,
           expiresAt: matchExpiry(entry.teamId, publishedAt, 7),
+          photo: { playerId: entry.playerId, teamId: entry.teamId, homeId: fixture.teamA,
+            opponentId: fixture.teamA === entry.teamId ? fixture.teamB : fixture.teamA,
+            kind: entry.wickets >= 5 || (entry.runs < 100 && entry.wickets * 28 > entry.runs) ? "bowling" : "batting",
+            runs: entry.runs, wickets: entry.wickets },
           playerId: entry.playerId, associatedEntityIds: { playerId: entry.playerId },
           author: "IPL Performance Desk", readTime: "2 min read", isBreaking: rank === 0,
         };
@@ -572,6 +593,8 @@ export default function NewsPage({
           category: milestone.teamId === userTeamId ? "user_team" : "player_news",
           tag: "Season Milestone", timestamp: formatNewsDates(publishedAt), publishedAt,
           expiresAt: matchExpiry(milestone.teamId, publishedAt, 10),
+          photo: { playerId: milestone.playerId, teamId: milestone.teamId, homeId: fixture.teamA,
+            kind: milestone.label.endsWith("wickets") ? "bowling" : "batting" },
           playerId: milestone.playerId, associatedEntityIds: { playerId: milestone.playerId },
           author: "IPL Statistics Desk", readTime: "2 min read", isBreaking: true,
         };
@@ -3769,6 +3792,7 @@ export default function NewsPage({
       }
 
       const article = {
+        photo: undefined as PhotoEvent | undefined,
         ...template,
         ...(isRetirementArticleTrigger(template.triggerType)
           || template.triggerType === "post_auction_three_biggest_buys"
@@ -3885,6 +3909,13 @@ export default function NewsPage({
         article.content = article.sections.map(section => section.text).join("\n\n");
         article.editorialRevision = 2;
       }
+      if ((centuryPlayerDetected || fiveferPlayerDetected) && targetPlayer?.id && targetPlayerMatchStats?.teamId) {
+        article.photo = {
+          playerId: targetPlayer.id, teamId: targetPlayerMatchStats.teamId, homeId: lastMatch?.teamA,
+          kind: centuryPlayerDetected ? "batting" : "bowling",
+          runs: targetPlayerMatchStats.runs, wickets: targetPlayerMatchStats.wickets,
+        };
+      }
       const articleEntityId = isRetirementArticleTrigger(template.triggerType)
         ? targetPlayer?.id
         : teamFormArticleTriggers.has(template.triggerType)
@@ -3911,7 +3942,9 @@ export default function NewsPage({
         const existing = cached.find((item) => articleMatchesLayout(item)
           && `${item.id}:${item.publishedAt}:${item.associatedEntityIds?.teamId || item.associatedEntityIds?.playerId || ""}` === identity);
         if (existing && !isRetirementArticleTrigger(template.triggerType)
-          && (existing.editorialRevision ?? 0) >= (article.editorialRevision ?? 0)) return existing;
+          && (existing.editorialRevision ?? 0) >= (article.editorialRevision ?? 0)) {
+          return article.photo ? { ...existing, photo: article.photo } : existing;
+        }
         if (repeatingArticleTriggers.has(template.triggerType)) {
           const recent = cached
             .filter((item) => articleMatchesLayout(item)
@@ -4661,9 +4694,7 @@ export default function NewsPage({
                       {/* Big Hero Visual Banner */}
                       <div className="relative flex-1 min-h-[145px] bg-gradient-to-br from-slate-900 to-sky-950 flex flex-col justify-between p-4 overflow-hidden group">
                         <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/20 to-transparent z-10" />
-                        <div className="self-start rounded bg-black/60 px-2 py-0.5 font-sans text-[8px] font-bold text-white uppercase tracking-widest z-20 border border-white/10">
-                          CRICINFO IMAGERY
-                        </div>
+                        <PublicationPhoto story={heroArticle.id} event={heroArticle.photo} players={players} teams={teams} />
                         <div className="mt-auto z-20 space-y-2">
                           <div className="flex items-center gap-2">
                             <span className="rounded bg-[#03a9f4] px-2 py-0.5 font-sans text-[9px] font-extrabold text-white uppercase tracking-wider">
@@ -4686,7 +4717,7 @@ export default function NewsPage({
                         </p>
                         <div className="pt-2 border-t border-slate-100 flex items-center justify-between font-sans text-[10px] text-slate-500 font-semibold">
                           <div className="flex items-center gap-3">
-                            <span>By <strong className="text-slate-800">{heroArticle.author}</strong></span>
+                            <strong className="text-slate-800">{simulatedByline(heroArticle)}</strong>
                             <span>·</span>
                             <span className="flex items-center gap-1"><Clock size={10} /> {heroArticle.readTime}</span>
                           </div>
@@ -4807,7 +4838,7 @@ export default function NewsPage({
                           </p>
                         </div>
                         <div className="mt-2 pt-1 border-t border-slate-100 flex items-center justify-between text-[10px] font-sans text-slate-500 font-semibold font-bold">
-                          <span>{art.author}</span>
+                          <span>{simulatedByline(art)}</span>
                           <span className="flex items-center gap-0.5 font-bold text-[#03a9f4] group-hover:underline">
                             Read <ChevronRight size={10} />
                           </span>
@@ -4833,8 +4864,9 @@ export default function NewsPage({
                         className="group flex gap-4 pt-4 first:pt-0 cursor-pointer"
                       >
                         {/* Media Thumbnail */}
-                        <div className="w-28 h-20 rounded bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden bg-gradient-to-br from-slate-100 to-emerald-50/30">
+                        <div className="relative w-28 h-20 rounded bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden bg-gradient-to-br from-slate-100 to-emerald-50/30">
                           <Newspaper size={16} className="text-slate-350" />
+                          <PublicationPhoto thumbnail story={art.id} event={art.photo} players={players} teams={teams} />
                         </div>
                         {/* Article Info */}
                         <div className="flex-1 min-w-0">
@@ -5004,7 +5036,7 @@ export default function NewsPage({
                       </div>
 
                       <div className={`pt-2 flex items-center justify-between font-space-mono text-[8.5px] ${pageTheme.textSecondary}`}>
-                        <span className="italic">Written by {art.author}</span>
+                        <span className="italic">{simulatedByline(art)}</span>
                         <span className="text-[#e36b2c] uppercase font-bold flex items-center gap-0.5 group-hover:underline">
                           Read Full Digest <ChevronRight size={10} />
                         </span>
@@ -5084,6 +5116,7 @@ export default function NewsPage({
               }`}>
                 {formatNewsDates(selectedArticle.subheading)}
               </p>
+              <PublicationPhoto story={selectedArticle.id} event={selectedArticle.photo} players={players} teams={teams} />
 
               <div className="font-barlow text-[13.5px] text-text-primary leading-relaxed space-y-3.5">
                 {selectedArticle.sections ? selectedArticle.sections.map(({ heading, text, kind, lineup }, index) => (
@@ -5124,30 +5157,11 @@ export default function NewsPage({
                 )) : <p className="whitespace-pre-line">{formatNewsDates(selectedArticle.content)}</p>}
               </div>
 
-              {/* Technical / Illustration prompt box */}
-              {selectedArticle.imageMockupPrompt && <div className="mt-6 p-4 rounded-lg border border-border bg-[#16130f]/5 dark:bg-white/5 space-y-2">
-                <div className="flex items-center gap-1.5 font-space-mono text-[8px] font-bold uppercase tracking-wider text-text-secondary">
-                  <Zap size={10} className={pageTheme.accentText} />
-                  <span>Media Generator Spec</span>
-                </div>
-                <div className="font-space-mono text-[9px] text-text-secondary leading-snug">
-                  <strong>Suggested Asset Illustration:</strong> &ldquo;{selectedArticle.imageMockupPrompt}&rdquo;
-                </div>
-                <div className="border-t border-border/60 pt-2 font-space-mono text-[8px] text-text-secondary">
-                  <strong>Entity Metadata:</strong>{" "}
-                  {selectedArticle.associatedEntityIds?.playerId || selectedArticle.playerId || selectedArticle.associatedEntityIds?.teamId || selectedArticle.teamId
-                    ? [
-                        selectedArticle.associatedEntityIds?.playerId || selectedArticle.playerId ? "player_id: " + (selectedArticle.associatedEntityIds?.playerId || selectedArticle.playerId) : "",
-                        selectedArticle.associatedEntityIds?.teamId || selectedArticle.teamId ? "team_id: " + (selectedArticle.associatedEntityIds?.teamId || selectedArticle.teamId) : ""
-                      ].filter(Boolean).join(" | ")
-                    : "None (General Editorial)"}
-                </div>
-              </div>}
             </div>
 
             {/* Modal Footer */}
             <div className="shrink-0 p-4 border-t border-border bg-slate-50 dark:bg-slate-900/40 flex items-center justify-between font-space-mono text-[9px] text-text-secondary">
-              <span>Author: <strong>{selectedArticle.author}</strong></span>
+              <strong>{simulatedByline(selectedArticle)}</strong>
               <span className="flex items-center gap-1"><Clock size={10} /> {selectedArticle.readTime}</span>
             </div>
           </div>

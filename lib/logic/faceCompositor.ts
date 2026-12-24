@@ -1,4 +1,4 @@
-import { JOORA, FaceRecipe, FACE_OPTIONS, SKIN_COLOURS, HAIR_COLOURS, RETIRED_LONG_SIDEBURNS, RETIRED_SHORT_BANTU_KNOTS, SHORT_BANTU_KNOTS_REPLACEMENT, RETIRED_SPORTS_HEADBAND, SIKH_TURBAN, facialHairColour } from "./regenFace";
+import { CRICKET_CUT_START, JOORA, FaceRecipe, FACE_OPTIONS, SKIN_COLOURS, HAIR_COLOURS, currentBeard, RETIRED_SHORT_BANTU_KNOTS, SHORT_BANTU_KNOTS_REPLACEMENT, RETIRED_SPORTS_HEADBAND, SIKH_TURBAN, facialHairColour } from "./regenFace";
 import { skinToneRgb, type SkinTone } from "./faceSkinTone";
 import { faceAgeProfile, silverHair, PORTRAIT_REFERENCE_AGE, type FaceAgeProfile } from "./faceAge";
 import { paintFaceAccessory } from "./faceAccessories";
@@ -7,13 +7,18 @@ import { EYE_DESIGNS } from "./faceEyeDesigns";
 import { BEARD_BASE_COLOUR, BEARD_DONORS, LOWER_FACE, extractBeard, fitBeard } from "./faceBeardLayer";
 
 export const FACE_ATLASES = { joora: "illustrated-joora.png", dastaar: "illustrated-sikh-dastaar.png", heads: "illustrated-heads-v4.png", hair: "illustrated-hair-v4.png", hairExtraA: "illustrated-hair-extra-a-v4.png", hairExtraB: "illustrated-hair-extra-b-v4.png", beard: "illustrated-beards-v4.png",
+  internationalA: "illustrated-heads-international-a-v4.png",
+  internationalB: "illustrated-heads-international-b-v4.png",
+  headExpansion: "illustrated-heads-expansion-v4.png",
   hairLong: "illustrated-hair-long-v4.png",
+  cricketCuts: "illustrated-hair-cricket-v4.png",
   hair0: "illustrated-hair-collection-0.png", hair1: "illustrated-hair-collection-1.png", hair2: "illustrated-hair-collection-2.png", hair3: "illustrated-hair-collection-3.png", hair4: "illustrated-hair-collection-4.png", hair5: "illustrated-hair-collection-5.png", hair6: "illustrated-hair-collection-6.png", hair7: "illustrated-hair-collection-7.png", hair8: "illustrated-hair-collection-8.png", hair9: "illustrated-hair-collection-9.png",
 };
 type Atlas = keyof typeof FACE_ATLASES;
 // Keep the original eight styles and bald recipe index stable.
 export function hairArtwork(index: number): { atlas: Atlas; cell: number } {
   if (index === JOORA) return { atlas: "joora", cell: 0 };
+  if (index >= CRICKET_CUT_START) return { atlas: "cricketCuts", cell: index - CRICKET_CUT_START };
   if (index === 8) return { atlas: "heads", cell: 0 };
   if (index < 8) return { atlas: "hair", cell: index };
   if (index >= 105) return { atlas: "hairLong", cell: index - 105 };
@@ -140,6 +145,8 @@ function softenStrandEdges(data: Uint8ClampedArray, strength: number) {
 // Atlas cells contain complete portraits. Never paint their entire head outline
 // over another head: only internal features or isolated detail pixels are used.
 async function cell(atlas: Atlas, index: number): Promise<HTMLCanvasElement> {
+  if (atlas === "heads" && index >= 16) return cell(index < 24 ? "internationalA" : "internationalB", index % 8);
+  if (atlas === "heads" && index >= 8) return cell("headExpansion", index - 8);
   const key = `${atlas}:${index}`;
   if (!cache.has(key)) cache.set(key, new Promise((resolve, reject) => {
     const image = new Image();
@@ -151,6 +158,20 @@ async function cell(atlas: Atlas, index: number): Promise<HTMLCanvasElement> {
         context(result).drawImage(image, 0, 0);
       }
       else context(result).drawImage(image, index % 4 * w + 1, Math.floor(index / 4) * h + 1, w - 2, h - 2, 0, 0, SIZE, SIZE);
+      // Bring the darker paint on this sheet into the shared tinting range
+      // before extracting features. Preserve shirt, backdrop and pupil values.
+      if (atlas === "internationalA") {
+        const ctx = context(result);
+        const imageData = ctx.getImageData(0, 0, SIZE, SIZE);
+        const pixels = imageData.data;
+        for (let i = 0; i < pixels.length; i += 4) {
+          const amount = skinWeight(pixels[i], pixels[i + 1], pixels[i + 2]);
+          pixels[i] += 34 * amount;
+          pixels[i + 1] += 31 * amount;
+          pixels[i + 2] += 25 * amount;
+        }
+        ctx.putImageData(imageData, 0, 0);
+      }
       resolve(result);
     };
     image.onerror = () => { cache.delete(key); reject(new Error("Portrait artwork could not be loaded.")); };
@@ -159,7 +180,7 @@ async function cell(atlas: Atlas, index: number): Promise<HTMLCanvasElement> {
   return cache.get(key)!;
 }
 // Measured landmarks in the painted base cells, in portrait fractions.
-const LANDMARKS = [
+const ORIGINAL_LANDMARKS = [
   { eye: .391, brow: .345, nose: .535, mouth: .632, width: .99 },
   { eye: .400, brow: .352, nose: .538, mouth: .630, width: 1.05 },
   { eye: .384, brow: .337, nose: .528, mouth: .630, width: 1.01 },
@@ -170,9 +191,30 @@ const LANDMARKS = [
   { eye: .389, brow: .338, nose: .539, mouth: .631, width: 1.02 },
 ];
 
+const LANDMARKS = [...ORIGINAL_LANDMARKS, ...ORIGINAL_LANDMARKS.map((landmark, index) => ({
+  ...landmark, width: [.98, 1.02, 1.04, .94, .99, .99, 1.07, 1.04][index],
+})),
+  { eye: 0.378, brow: 0.311, nose: 0.505, mouth: 0.593, width: 1 },
+  { eye: 0.376, brow: 0.309, nose: 0.501, mouth: 0.584, width: 1 },
+  { eye: 0.382, brow: 0.317, nose: 0.512, mouth: 0.601, width: 1 },
+  { eye: 0.382, brow: 0.322, nose: 0.507, mouth: 0.59, width: 1 },
+  { eye: 0.39, brow: 0.335, nose: 0.516, mouth: 0.6, width: 1 },
+  { eye: 0.378, brow: 0.316, nose: 0.503, mouth: 0.592, width: 1 },
+  { eye: 0.383, brow: 0.329, nose: 0.518, mouth: 0.601, width: 1 },
+  { eye: 0.39, brow: 0.328, nose: 0.519, mouth: 0.611, width: 1 },
+  { eye: 0.391, brow: 0.34, nose: 0.54, mouth: 0.617, width: 1 },
+  { eye: 0.379, brow: 0.34, nose: 0.512, mouth: 0.598, width: 1 },
+  { eye: 0.385, brow: 0.333, nose: 0.511, mouth: 0.597, width: 1 },
+  { eye: 0.391, brow: 0.342, nose: 0.538, mouth: 0.617, width: 1 },
+  { eye: 0.381, brow: 0.347, nose: 0.53, mouth: 0.607, width: 1 },
+  { eye: 0.383, brow: 0.341, nose: 0.521, mouth: 0.6, width: 1 },
+  { eye: 0.383, brow: 0.325, nose: 0.519, mouth: 0.6, width: 1 },
+  { eye: 0.384, brow: 0.327, nose: 0.528, mouth: 0.603, width: 1 },
+];
+
 // The painted heads have slightly different gaze centres and uneven eye lines.
 // Register each iris independently so a donor's gaze does not drift on a swap.
-const PUPILS = [
+const ORIGINAL_PUPILS = [
   [[.399, .382], [.603, .380]],
   [[.394, .402], [.603, .393]],
   [[.399, .379], [.608, .378]],
@@ -183,10 +225,36 @@ const PUPILS = [
   [[.403, .396], [.606, .385]],
 ] as const;
 
+const PUPILS = [...ORIGINAL_PUPILS, ...ORIGINAL_PUPILS,
+  [[0.397, 0.378], [0.614, 0.378]],
+  [[0.385, 0.376], [0.617, 0.376]],
+  [[0.39, 0.382], [0.613, 0.382]],
+  [[0.39, 0.382], [0.607, 0.382]],
+  [[0.394, 0.39], [0.607, 0.39]],
+  [[0.395, 0.378], [0.61, 0.378]],
+  [[0.39, 0.383], [0.61, 0.383]],
+  [[0.39, 0.39], [0.61, 0.39]],
+  [[0.405, 0.391], [0.599, 0.391]],
+  [[0.402, 0.379], [0.603, 0.379]],
+  [[0.4, 0.385], [0.601, 0.385]],
+  [[0.405, 0.391], [0.602, 0.391]],
+  [[0.401, 0.381], [0.601, 0.381]],
+  [[0.406, 0.383], [0.606, 0.383]],
+  [[0.396, 0.383], [0.609, 0.383]],
+  [[0.401, 0.384], [0.605, 0.384]],
+] as const;
+
+function fittedPupilHeight(head: number, side: 0 | 1) {
+  const [left, right] = PUPILS[head];
+  // Keep slight natural asymmetry and limit the visible roll on older bases.
+  const middle = (left[1] + right[1]) / 2;
+  return middle + Math.max(-.002, Math.min(.002, PUPILS[head][side][1] - middle));
+}
+
 // Lower brow edges at the inner end, arch and tail of each artwork cell.
 // The eyelid can be as dark as the brow, so pixel darkness alone cannot
 // distinguish them. Coordinates are measured before fitting the features.
-const BROW_EDGES = [
+const ORIGINAL_BROW_EDGES = [
   { left: [.369, .359, .365], right: [.367, .354, .363], lid: .371 },
   { left: [.377, .372, .375], right: [.377, .359, .372], lid: .382 },
   { left: [.367, .359, .365], right: [.365, .351, .363], lid: .366 },
@@ -196,6 +264,14 @@ const BROW_EDGES = [
   { left: [.375, .359, .365], right: [.371, .355, .364], lid: .374 },
   { left: [.368, .359, .369], right: [.367, .354, .369], lid: .372 },
 ] as const;
+
+const BROW_EDGES = [...ORIGINAL_BROW_EDGES, ...ORIGINAL_BROW_EDGES,
+  ...LANDMARKS.slice(16).map(({ eye, brow }) => {
+    const edge = Math.min(eye - .024, brow + .024);
+    const curve = [edge, edge - .008, edge - .003];
+    return { left: curve, right: curve, lid: eye - .019 };
+  }),
+];
 
 function eyeFeatureScale(from: (typeof LANDMARKS)[number], to: (typeof LANDMARKS)[number]) {
   return Math.max(.84, Math.min(1.17, (to.eye - to.brow) / (from.eye - from.brow)));
@@ -219,7 +295,10 @@ export function tintSkin(data: Uint8ClampedArray, tone: number, skinTone?: SkinT
   const base = [183, 128, 86] as const;
   const baseLight = luminance(...base);
   const targetLight = luminance(target[0], target[1], target[2]);
-  const lightChange = (targetLight - baseLight) * (targetLight > baseLight ? .76 : .85);
+  // Pale paint already carries bright highlights. Limit the extra lift and
+  // retain warm midtones instead of bleaching the cheek and forehead planes.
+  const fair = smooth(147, 196, targetLight);
+  const lightChange = (targetLight - baseLight) * (targetLight > baseLight ? .76 - .24 * fair : .85);
   for (let i = 0; i < data.length; i += 4) {
     const r = data[i], g = data[i + 1], b = data[i + 2];
     const warm = smooth(6, 21, r - g) * smooth(2, 15, g - b);
@@ -235,10 +314,13 @@ export function tintSkin(data: Uint8ClampedArray, tone: number, skinTone?: SkinT
       : Math.min(1.15, shadeRatio ** 1.34);
     const shaded = light + lightChange * range;
     const toneStrength = Math.min(1, shadeRatio) * (skinTone ? 1 - .16 * smooth(163, 233, light) : 1);
-    const contrast = skinTone ? .39 + .12 * smooth(75, 167, light) : lightChange < 0 ? .67 : .9;
-    const redChroma = (r - light - (base[0] - baseLight) * toneStrength) * contrast + (target[0] - targetLight) * toneStrength;
-    const greenChroma = (g - light - (base[1] - baseLight) * toneStrength) * contrast + (target[1] - targetLight) * toneStrength;
-    const blueChroma = (b - light - (base[2] - baseLight) * toneStrength) * contrast + (target[2] - targetLight) * toneStrength;
+    // Keep warm colour in the cheek and jaw shadows when tinting lighter skin.
+    // The skin mask keeps this adjustment off the eyes, jersey and background.
+    const shadowWarmth = fair * smooth(60, 104, light) * (1 - smooth(148, 205, light));
+    const contrast = skinTone ? (.39 + .12 * smooth(75, 167, light)) * (1 - .65 * smooth(160, 207, targetLight)) : lightChange < 0 ? .67 : .9;
+    const redChroma = (r - light - (base[0] - baseLight) * toneStrength) * contrast + (target[0] - targetLight + 5 * fair) * toneStrength + 9 * shadowWarmth;
+    const greenChroma = (g - light - (base[1] - baseLight) * toneStrength) * contrast + (target[1] - targetLight) * toneStrength - 2 * shadowWarmth;
+    const blueChroma = (b - light - (base[2] - baseLight) * toneStrength) * contrast + (target[2] - targetLight - 5 * fair) * toneStrength - 7 * shadowWarmth;
     // Compress chroma together near white and black so one clipped channel
     // does not flatten a highlight or turn it into a different hue.
     const gamut = Math.max(0, Math.min(1,
@@ -250,10 +332,15 @@ export function tintSkin(data: Uint8ClampedArray, tone: number, skinTone?: SkinT
     data[i + 2] += weight * (shaded + blueChroma * gamut - b);
   }
 }
+function featureDonor(option: number) {
+  return option < 8 ? option : option + 8;
+}
+
 async function paintFeature(canvas: HTMLCanvasElement, head: number, option: number, feature: "eye" | "nose" | "mouth") {
   const eyeFit = feature === "eye" ? EYE_DESIGNS[option] : undefined;
-  const donor = eyeFit?.donor ?? option;
-  if (head === donor && (!eyeFit || (eyeFit.opening === 1 && eyeFit.width === 1 && eyeFit.rise === 0))) return;
+  const donor = eyeFit?.donor ?? featureDonor(option);
+  if (head === donor && (!eyeFit || (eyeFit.opening === 1 && eyeFit.width === 1 && eyeFit.rise === 0 &&
+    Math.abs(PUPILS[head][0][1] - PUPILS[head][1][1]) <= .004))) return;
   const source = feature === "eye" ? (await browCell(donor)).skin : await cell("heads", donor);
   const aligned = surface();
   const from = LANDMARKS[donor], to = LANDMARKS[head];
@@ -274,7 +361,8 @@ async function paintFeature(canvas: HTMLCanvasElement, head: number, option: num
       const side = eyeIndex === 0 ? -1 : 1;
       const halfStart = eyeIndex * SIZE / 2;
       const [sourceX, sourceY] = PUPILS[donor][eyeIndex];
-      const [targetX, targetY] = PUPILS[head][eyeIndex];
+      const [targetX] = PUPILS[head][eyeIndex];
+      const targetY = fittedPupilHeight(head, eyeIndex);
       alignedContext.save();
       alignedContext.translate(SIZE * targetX, SIZE * targetY);
       alignedContext.transform(scaleX * eyeFit.width, -side * eyeFit.rise * scaleX, 0, scaleY * eyeFit.opening, 0, 0);
@@ -287,7 +375,7 @@ async function paintFeature(canvas: HTMLCanvasElement, head: number, option: num
   }
   const dst = context(canvas).getImageData(0, 0, SIZE, SIZE), src = context(aligned).getImageData(0, 0, SIZE, SIZE);
   const regions: Region[] = feature === "eye"
-    ? PUPILS[head].map(([x, y]) => ({ x, y: y + .006, rx: .107 * to.width, ry: .055 }))
+    ? ([0, 1] as const).map(side => ({ x: PUPILS[head][side][0], y: fittedPupilHeight(head, side) + .006, rx: .107 * to.width, ry: .055 }))
     : [{ x: .5, y: to[feature], rx: .093, ry: .087 }];
   const featureWeight = (x: number, y: number) => {
     if (isMouth) {
@@ -353,7 +441,7 @@ function shapeEars(canvas: HTMLCanvasElement, option: number) {
   }
   context(canvas).putImageData(result, 0, 0);
 }
-const CHINS = [.785, .815, .792, .783, .806, .815, .827, .795];
+const CHINS = [.785, .815, .792, .783, .806, .815, .827, .795, .792, .798, .794, .789, .792, .789, .815, .799, ...LOWER_FACE.slice(16).map(face => face.chin)];
 const contours = new Map<number, Promise<Float32Array>>();
 function faceContour(head: number) {
   if (!contours.has(head)) contours.set(head, (async () => {
@@ -513,7 +601,7 @@ async function fitBuzzCut(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
   // couple of pixels of thickness above it for the painted stubble.
   const top = Math.max(0, to.crown - 2);
   const verticalScale = (fromTemple - from.crown) / (toTemple - top);
-  const ctx = context(canvas);
+  const fitted = surface(), ctx = context(fitted);
   for (let y = top; y < SIZE * .44; y++) {
     const sourceY = from.crown + (y - top) * verticalScale;
     const source = scalpRow(from, sourceY, from.crown, fromTemple);
@@ -521,6 +609,31 @@ async function fitBuzzCut(canvas: HTMLCanvasElement, overlay: HTMLCanvasElement,
     const scale = (target.right - target.left + 3) / Math.max(1, source.right - source.left);
     const left = target.left - 1.5 - source.left * scale;
     ctx.drawImage(overlay, 0, sourceY, SIZE, 1, left, y, SIZE * scale, 1);
+  }
+  const pixels = ctx.getImageData(0, 0, SIZE, SIZE);
+  fillCrownSeam(pixels.data, to);
+  ctx.putImageData(pixels, 0, 0);
+  context(canvas).drawImage(fitted, 0, 0);
+}
+
+function fillCrownSeam(data: Uint8ClampedArray, outline: ReturnType<typeof scalpOutline>) {
+  const source = data.slice();
+  const lastRow = outline.crown + 22;
+  for (let y = outline.crown; y < lastRow; y++) {
+    const { left, right } = outline.rows[y];
+    const strength = 1 - smooth(lastRow - 8, lastRow, y);
+    for (let x = left; x <= right; x++) {
+      const target = (y * SIZE + x) * 4;
+      if (source[target + 3] >= 215) continue;
+      for (let step = 1; step <= 22; step++) {
+        const sample = target + step * SIZE * 4;
+        const coverage = source[sample + 3] * strength;
+        if (coverage <= Math.max(128, data[target + 3])) continue;
+        data.set(source.subarray(sample, sample + 3), target);
+        data[target + 3] = coverage;
+        break;
+      }
+    }
   }
 }
 
@@ -531,14 +644,20 @@ async function fitHairLayer(canvas: HTMLCanvasElement, overlay: HTMLCanvasElemen
   const fromOutline = scalpOutline(bareSource), toOutline = scalpOutline(bareTarget);
   const fromTemple = Math.round((from.brow - .02) * SIZE);
   const toTemple = Math.round((to.brow - .02) * SIZE);
-  const anchorsFrom = [from.crown, from.brow, LANDMARKS[fromHead].eye + .035, LANDMARKS[fromHead].mouth, CHINS[fromHead], .94];
-  const anchorsTo = [to.crown, to.brow, LANDMARKS[toHead].eye + .035, LANDMARKS[toHead].mouth, CHINS[toHead], .94];
+  const sourceCrown = fromOutline.crown / SIZE;
+  const targetCrown = toOutline.crown / SIZE;
+  const anchorsFrom = [sourceCrown, from.brow, LANDMARKS[fromHead].eye + .035, LANDMARKS[fromHead].mouth, CHINS[fromHead], .94];
+  const anchorsTo = [targetCrown, to.brow, LANDMARKS[toHead].eye + .035, LANDMARKS[toHead].mouth, CHINS[toHead], .94];
   const fitted = surface(), ctx = context(fitted);
   for (let y = 0; y < SIZE; y++) {
     const fy = y / SIZE;
     let segment = 0; while (segment < anchorsTo.length - 2 && fy > anchorsTo[segment + 1]) segment++;
     const t = (fy - anchorsTo[segment]) / (anchorsTo[segment + 1] - anchorsTo[segment]);
-    const sy = (anchorsFrom[segment] + t * (anchorsFrom[segment + 1] - anchorsFrom[segment])) * SIZE;
+    // Above the crown the brow-to-crown slope can crop the top of a taller
+    // donor's hair. Map the entire available space while keeping roots fixed.
+    const sy = fy < targetCrown
+      ? y * sourceCrown / targetCrown
+      : (anchorsFrom[segment] + t * (anchorsFrom[segment + 1] - anchorsFrom[segment])) * SIZE;
     if (sy < 0 || sy >= SIZE) continue;
     // Interpolate anatomical widths, avoiding ear silhouettes causing kinks.
     const ratioAt = (a: number, b: number) => toWidths[Math.round(a * SIZE)] / fromWidths[Math.round(b * SIZE)];
@@ -569,7 +688,9 @@ async function fitHairLayer(canvas: HTMLCanvasElement, overlay: HTMLCanvasElemen
   softenStrandEdges(fittedPixels.data, .38);
   // Keep tall styles within the frame by easing just the crown down to the
   // margin. The front hairline, temples and ears stay anchored to the face.
-  const margin = 14;
+  // A tall bare head may already reach the normal margin. Never push hair
+  // below the actual scalp merely to give it more padding in the frame.
+  const margin = Math.min(14, Math.max(0, toOutline.crown - 3));
   let top = 0;
   for (; top < margin; top++) {
     const row = top * SIZE * 4;
@@ -583,13 +704,17 @@ async function fitHairLayer(canvas: HTMLCanvasElement, overlay: HTMLCanvasElemen
     }
   }
   ctx.putImageData(fittedPixels, 0, 0);
-  const target = context(canvas);
+  const alignedHair = surface(), target = context(alignedHair);
   const crown = Math.round((to.brow - .10) * SIZE);
   const inset = margin - top;
   if (inset > 0) {
     target.drawImage(fitted, 0, 0, SIZE, crown, 0, inset, SIZE, crown - inset);
     target.drawImage(fitted, 0, crown, SIZE, SIZE - crown, 0, crown, SIZE, SIZE - crown);
   } else target.drawImage(fitted, 0, 0);
+  const alignedPixels = target.getImageData(0, 0, SIZE, SIZE);
+  fillCrownSeam(alignedPixels.data, toOutline);
+  target.putImageData(alignedPixels, 0, 0);
+  context(canvas).drawImage(alignedHair, 0, 0);
 }
 
 // Find where the ear first projects beyond the temple on each side of the
@@ -776,7 +901,7 @@ async function paintHair(canvas: HTMLCanvasElement, head: number, index: number,
     const side = smooth(.17, .23, Math.abs(x / SIZE - .5));
     const bottom = brow - .005 + side * .09;
     let area = (1 - smooth(bottom - .018, bottom, y / SIZE)) * (1 - smooth(.34, .39, Math.abs(x / SIZE - .5)));
-    if (index >= 105) {
+    if (artwork.atlas === "hairLong") {
       const sideDistance = Math.abs(x / SIZE - .5);
       // Preserve the real temple/sideburn strands above the ear; the old
       // fixed .22 cutout removed them and left an artificial bald gap.
@@ -795,7 +920,7 @@ async function paintHair(canvas: HTMLCanvasElement, head: number, index: number,
   if (closeCut) softenStrandEdges(pixels.data, .3);
   context(overlay).putImageData(pixels, 0, 0);
   if (closeCut) await fitBuzzCut(canvas, overlay, art, artwork.cell, head);
-  else await fitHairLayer(canvas, overlay, artwork.cell, head, index >= 105);
+  else await fitHairLayer(canvas, overlay, artwork.cell, head, artwork.atlas === "hairLong");
 }
 
 async function paintAccessory(canvas: HTMLCanvasElement, head: number, ears: number, accessory: number) {
@@ -921,18 +1046,20 @@ async function paintBrows(canvas: HTMLCanvasElement, head: number, donor: number
   const scaleY = eyeFeatureScale(from, to);
   const eyeScale = eyeFeatureScale(eyes, to) * opening;
   const donorLid = BROW_EDGES[eyeDonor].lid;
-  const lid = Math.min(BROW_EDGES[head].lid, ...PUPILS[head].map(([, y], i) =>
-    y + (donorLid - PUPILS[eyeDonor][i][1]) * eyeScale - Math.abs(rise) * .045));
+  const lid = Math.min(BROW_EDGES[head].lid, ...([0, 1] as const).map(side =>
+    fittedPupilHeight(head, side) + (donorLid - PUPILS[eyeDonor][side][1]) * eyeScale - Math.abs(rise) * .045));
   const browEdge = Math.max(...BROW_EDGES[donor].left, ...BROW_EDGES[donor].right);
   // Keep the lowest brow hairs just above the selected upper eyelid.
-  const shiftY = lid - .008 - browEdge * scaleY;
+  const shiftY = head >= 16 || donor >= 16
+    ? Math.min(to.brow - from.brow * scaleY, lid - .012 - browEdge * scaleY)
+    : lid - .008 - browEdge * scaleY;
   const ctx = context(canvas);
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, 0, SIZE, Math.floor(lid * SIZE));
   ctx.clip();
   // Stretch each brow towards the bridge from its own temple anchor.
-  const browScale = scaleX * 1.135;
+  const browScale = scaleX * (head >= 16 || donor >= 16 || (donor === 6 && eyeStyle === 9) ? 1 : 1.135);
   for (const side of [-1, 1]) {
     const start = side < 0 ? 0 : SIZE / 2;
     const tail = SIZE * (.5 + side * .18 * from.width);
@@ -974,7 +1101,7 @@ async function paintBeard(canvas: HTMLCanvasElement, head: number, mouth: number
       for (let channel = 0; channel < 3; channel++) pixels[i + channel] = rgb[channel] * shade;
     }
   }
-  if (colour < 16) silverHair(pixels, SIZE, ageing, true, "short");
+  if (colour < 16 || colour >= 20) silverHair(pixels, SIZE, ageing, true, "short");
   softenStrandEdges(pixels, donor === 1 ? .68 : .52);
   const overlay = surface(), overlayContext = context(overlay);
   const image = overlayContext.createImageData(SIZE, SIZE);
@@ -985,15 +1112,16 @@ async function paintBeard(canvas: HTMLCanvasElement, head: number, mouth: number
 
 function shapePortrait(canvas: HTMLCanvasElement, shape: HeadShape, variation?: number) {
   const { forehead = 0, cheek = 0, cheekInset = 0, jaw = 0, chin = 0, crownDrop = 0, chinDrop = 0 } = shape;
-  if (!forehead && !cheek && !cheekInset && !jaw && !chin && !crownDrop && !chinDrop && variation === undefined) return canvas;
+  const { jawCorner = .076, chinTip = 0 } = shape;
+  if (!forehead && !cheek && !cheekInset && !jaw && !chin && !crownDrop && !chinDrop && !chinTip && variation === undefined) return canvas;
 
   const face = LOWER_FACE[shape.base];
   const eye = LANDMARKS[shape.base].eye;
   const varied = (shift: number) => variation === undefined ? 0 : ((variation >>> shift) & 255) / 127.5 - 1;
-  const tilt = varied(0) * .046;
+  const tilt = varied(0) * .018;
   const eyeSpacing = varied(8) * .008;
-  const mouthCornerLift = varied(16) * .012;
-  const cheekShape = varied(24) * .011;
+  const mouthCornerLift = varied(16) * .005;
+  const cheekShape = varied(24) * .006;
   const source = context(canvas).getImageData(0, 0, SIZE, SIZE).data;
   const result = surface(), ctx = context(result);
   const output = ctx.createImageData(SIZE, SIZE);
@@ -1006,7 +1134,7 @@ function shapePortrait(canvas: HTMLCanvasElement, shape: HeadShape, variation?: 
     const sourceHeight = height - crownDrop * crownWeight - chinDrop * lengthWeight;
     const upperWidth = forehead + (cheek + cheekShape - forehead) * smooth(.21, .48, sourceHeight);
     const jawWidth = upperWidth + (jaw - upperWidth) * smooth(.54, face.chin - .052, sourceHeight);
-    const chinBlend = smooth(face.chin - .076, face.chin + .008, sourceHeight);
+    const chinBlend = smooth(face.chin - jawCorner, face.chin + .008, sourceHeight);
     const lowerCheek = smooth(.46, face.lip - .055, sourceHeight) * (1 - smooth(face.lip, face.chin - .035, sourceHeight));
     const width = (jawWidth - cheekInset * lowerCheek + (chin - jawWidth) * chinBlend) *
       (1 - smooth(face.chin + .018, .94, sourceHeight));
@@ -1026,7 +1154,8 @@ function shapePortrait(canvas: HTMLCanvasElement, shape: HeadShape, variation?: 
       const smile = mouthBand * smooth(.019, .065, distance) * (1 - smooth(.073, .132, distance));
       const max = SIZE - 1;
       const sourceX = Math.max(0, Math.min(max, x + SIZE * (roll * (sourceHeight - .66) - spacing - Math.sign(offset) * width * side)));
-      const sourceY = Math.max(0, Math.min(max, SIZE * (sourceHeight - roll * offset + smile)));
+      const tip = chinTip ? chinTip * lengthWeight * (1 - smooth(.018, .135, distance)) : 0;
+      const sourceY = Math.max(0, Math.min(max, SIZE * (sourceHeight - roll * offset + smile - tip)));
       const topRow = Math.floor(sourceY);
       const bottomRow = Math.min(topRow + 1, max);
       const vertical = sourceY - topRow;
@@ -1055,7 +1184,7 @@ async function paintAgeingHair(canvas: HTMLCanvasElement, head: number, hair: nu
   const recession = ageing.recession * (covered ? .16 : texture === "curl" ? .7 : 1);
   const layer = surface();
   await paintHair(layer, head, hair, recipe.hairColour, recipe.rootColour);
-  if (recipe.hairColour < 16 && ageing.scalpGrey) {
+  if ((recipe.hairColour < 16 || recipe.hairColour >= 20) && ageing.scalpGrey) {
     const ctx = context(layer), ink = ctx.getImageData(0, 0, SIZE, SIZE);
     silverHair(ink.data, SIZE, ageing, false, texture);
     ctx.putImageData(ink, 0, 0);
@@ -1102,8 +1231,9 @@ export async function composeFace(recipe: FaceRecipe, age = PORTRAIT_REFERENCE_A
   tintSkin(skin.data, recipe.skin, recipe.skinTone);
   if (young || older) ageFacialSkin(skin, head, ageing);
   context(result).putImageData(skin, 0, 0);
-  await paintBrows(result, head, recipe.brows, recipe.eyes, facialHairColour(recipe, "browColour"));
-  if (recipe.beard > 0 && recipe.beard !== RETIRED_LONG_SIDEBURNS) await paintBeard(result, head, recipe.mouth, recipe.beard, facialHairColour(recipe, "beardColour"), ageing);
+  await paintBrows(result, head, featureDonor(recipe.brows), recipe.eyes, facialHairColour(recipe, "browColour"));
+  const beard = currentBeard(recipe.beard);
+  if (beard > 0) await paintBeard(result, head, featureDonor(recipe.mouth), beard, facialHairColour(recipe, "beardColour"), ageing);
   const hair = recipe.hair === RETIRED_SHORT_BANTU_KNOTS ? SHORT_BANTU_KNOTS_REPLACEMENT : recipe.hair;
   const headwear = recipe.accessory === SIKH_TURBAN ? "dastaar" : hair === JOORA ? "joora" : undefined;
   if (hair !== 8 && !headwear) {

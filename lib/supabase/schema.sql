@@ -117,7 +117,7 @@ create table if not exists players (
   state text,
   international_debut_date date,
   international_caps integer not null default 0 check (international_caps >= 0),
-  leadership integer check (leadership between 0 and 100),
+  leadership integer check (leadership between 0 and 100), -- Preferred shirt number (0-99), null if unset.
   professionalism integer check (professionalism between 0 and 100),
   loyalty integer check (loyalty between 0 and 100),
   retirement_age integer check (retirement_age between 25 and 60)

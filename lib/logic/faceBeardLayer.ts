@@ -1,4 +1,4 @@
-// Measurements refer to the eight clean-shaven artwork cells. The lip centre
+// Measurements refer to the clean-shaven artwork cells. The lip centre
 // and corners stay aligned independently of the width or length of the jaw.
 export const LOWER_FACE = [
   { centre: .502, lip: .623, lipWidth: .087, jawWidth: .213, chin: .785, jawCorner: .634, curve: 3.5, ear: .567 },
@@ -9,6 +9,30 @@ export const LOWER_FACE = [
   { centre: .504, lip: .623, lipWidth: .087, jawWidth: .205, chin: .788, jawCorner: .630, curve: 3.4, ear: .551 },
   { centre: .503, lip: .616, lipWidth: .106, jawWidth: .238, chin: .812, jawCorner: .677, curve: 4.4, ear: .580 },
   { centre: .501, lip: .619, lipWidth: .087, jawWidth: .222, chin: .800, jawCorner: .647, curve: 3.6, ear: .570 },
+  { centre: 0.501, lip: 0.626, lipWidth: 0.086, jawWidth: 0.204, chin: 0.792, jawCorner: 0.63, curve: 3, ear: 0.566 },
+  { centre: 0.502, lip: 0.617, lipWidth: 0.095, jawWidth: 0.218, chin: 0.798, jawCorner: 0.643, curve: 3.4, ear: 0.586 },
+  { centre: 0.505, lip: 0.605, lipWidth: 0.094, jawWidth: 0.229, chin: 0.794, jawCorner: 0.667, curve: 4.5, ear: 0.563 },
+  { centre: 0.507, lip: 0.622, lipWidth: 0.085, jawWidth: 0.205, chin: 0.789, jawCorner: 0.647, curve: 3.6, ear: 0.56 },
+  { centre: 0.501, lip: 0.624, lipWidth: 0.085, jawWidth: 0.197, chin: 0.792, jawCorner: 0.623, curve: 2.8, ear: 0.553 },
+  { centre: 0.505, lip: 0.624, lipWidth: 0.089, jawWidth: 0.211, chin: 0.789, jawCorner: 0.646, curve: 3.7, ear: 0.565 },
+  { centre: 0.504, lip: 0.618, lipWidth: 0.109, jawWidth: 0.25, chin: 0.815, jawCorner: 0.678, curve: 4.4, ear: 0.58 },
+  { centre: 0.501, lip: 0.619, lipWidth: 0.088, jawWidth: 0.216, chin: 0.799, jawCorner: 0.644, curve: 3.6, ear: 0.571 },
+  { centre: .504, lip: 0.593, lipWidth: 0.105, jawWidth: 0.208, chin: 0.768, jawCorner: 0.618, curve: 3.5, ear: 0.55 },
+  { centre: .504, lip: 0.584, lipWidth: 0.1, jawWidth: 0.233, chin: 0.775, jawCorner: 0.625, curve: 3.5, ear: 0.57 },
+  { centre: .504, lip: 0.601, lipWidth: 0.097, jawWidth: 0.199, chin: 0.77, jawCorner: 0.620, curve: 3.5, ear: 0.55 },
+  { centre: .504, lip: 0.59, lipWidth: 0.092, jawWidth: 0.202, chin: 0.76, jawCorner: 0.610, curve: 3.5, ear: 0.56 },
+  { centre: .504, lip: 0.6, lipWidth: 0.094, jawWidth: 0.211, chin: 0.772, jawCorner: 0.622, curve: 3.5, ear: 0.565 },
+  { centre: .504, lip: 0.592, lipWidth: 0.092, jawWidth: 0.195, chin: 0.76, jawCorner: 0.610, curve: 3.5, ear: 0.55 },
+  { centre: .504, lip: 0.601, lipWidth: 0.093, jawWidth: 0.216, chin: 0.769, jawCorner: 0.619, curve: 3.5, ear: 0.55 },
+  { centre: .504, lip: 0.611, lipWidth: 0.102, jawWidth: 0.218, chin: 0.784, jawCorner: 0.634, curve: 3.5, ear: 0.57 },
+  { centre: .504, lip: 0.617, lipWidth: 0.082, jawWidth: 0.204, chin: 0.776, jawCorner: 0.626, curve: 3.5, ear: 0.56 },
+  { centre: .504, lip: 0.598, lipWidth: 0.09, jawWidth: 0.217, chin: 0.775, jawCorner: 0.625, curve: 3.5, ear: 0.56 },
+  { centre: .504, lip: 0.597, lipWidth: 0.09, jawWidth: 0.226, chin: 0.78, jawCorner: 0.630, curve: 3.5, ear: 0.56 },
+  { centre: .504, lip: 0.617, lipWidth: 0.082, jawWidth: 0.199, chin: 0.774, jawCorner: 0.624, curve: 3.5, ear: 0.56 },
+  { centre: .504, lip: 0.607, lipWidth: 0.084, jawWidth: 0.2, chin: 0.766, jawCorner: 0.616, curve: 3.5, ear: 0.54 },
+  { centre: .504, lip: 0.6, lipWidth: 0.092, jawWidth: 0.218, chin: 0.778, jawCorner: 0.628, curve: 3.5, ear: 0.56 },
+  { centre: .504, lip: 0.6, lipWidth: 0.094, jawWidth: 0.229, chin: 0.782, jawCorner: 0.632, curve: 3.5, ear: 0.57 },
+  { centre: .504, lip: 0.603, lipWidth: 0.086, jawWidth: 0.209, chin: 0.765, jawCorner: 0.615, curve: 3.5, ear: 0.55 },
 ];
 
 type LowerFace = (typeof LOWER_FACE)[number];

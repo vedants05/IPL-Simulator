@@ -321,8 +321,8 @@ function playerTeamIds(player: Player | undefined, season: number) {
 
 export function eventVoices(e: SocialEvents, players: Record<string, Player>, teams: Record<string, Team>, day: string, season: number) {
   const output: Post[] = [];
-  const add = (key: string, date: string | undefined, platform: Post["platform"], name: string, tag: string, text: string, teamIds: readonly string[], graphic?: Post["graphic"], evidence?: Post["evidence"]) => {
-    if (date && date >= e.saveStartDate && date <= day) output.push({ ...post("event:"+key,date,platform,name,tag,text,graphic), teamIds, evidence });
+  const add = (key: string, date: string | undefined, platform: Post["platform"], name: string, tag: string, text: string, teamIds: readonly string[], graphic?: Post["graphic"], evidence?: Post["evidence"], photo?: Post["photo"]) => {
+    if (date && date >= e.saveStartDate && date <= day) output.push({ ...post("event:"+key,date,platform,name,tag,text,graphic), teamIds, evidence, photo });
   };
   const retiredNames = new Map(e.retirements.map(player => [player.playerId, player.name]));
   const names = (ids: string[]) => ids.map(id => players[id]?.name ?? retiredNames.get(id)).filter(Boolean).join(", ");
@@ -403,11 +403,18 @@ export function eventVoices(e: SocialEvents, players: Record<string, Player>, te
     ] as const;
     for (const [title, award] of awards) {
       if (!award?.name) continue;
+      const candidates = Object.values(players).filter(p => p.name === award.name &&
+        (p.iplHistory?.some(entry => Number(entry.season) === row.season && entry.teamId === award.teamId) ||
+         (row.season === season && p.currentTeamId === award.teamId)));
+      const photo: Post["photo"] = candidates.length === 1 ? {
+        playerId: candidates[0].id, teamId: award.teamId,
+        kind: title === "Orange Cap" ? "orange" : title === "Purple Cap" ? "purple" : "award",
+      } : undefined;
       add(`honour:${row.season}:${title}`, date, "instagram", award.teamId + "Official", "SeasonHonours",
         pick(title+row.season, [
           `One more reason to remember this season. ${award.name} takes the ${title} for ${row.season}.`,
           `A moment for ${award.name} before we close the book on ${row.season}. The ${title} goes home with them.`,
-         ]), [award.teamId], { title, detail: award.name });
+         ]), [award.teamId], { title, detail: award.name }, undefined, photo);
     }
   }
   return output;
@@ -462,7 +469,7 @@ export function seasonMilestones(fixtures: readonly {id:string; date?:string; pl
           posts.push({ ...post(id+":debut:"+pid,date,"instagram",p.name,"Debut",pick(pid,[
             `My first IPL game. The shirt's coming home with me, whatever anyone says.`,
             `Been imagining that walk out for years. To everyone who got me here, I hope you caught it.`,
-            `Going to keep the team sheet from this one. First IPL appearance for ${lineup.teamId}.`]),{title:"IPL debut",detail:p.name+" · "+lineup.teamId}), teamIds: [f.teamA, f.teamB] });
+            `Going to keep the team sheet from this one. First IPL appearance for ${lineup.teamId}.`]),{title:"IPL debut",detail:p.name+" · "+lineup.teamId}), photo: {playerId: pid, teamId: lineup.teamId, kind: "debut", homeId: f.teamA}, teamIds: [f.teamA, f.teamB] });
         }
         seen.add(pid);
       }
@@ -480,7 +487,8 @@ export function seasonMilestones(fixtures: readonly {id:string; date?:string; pl
           const key = id+":"+kind+":"+row.id;
           posts.push({ ...post(key,date,"x",pick(key,stats),"Milestone",pick(key,[
             `${row.name} started the game on ${before} ${kind} for the season. Add today's ${row.value} and the tally stands at ${total[kind]}.`,
-            `Another marker for ${row.name}: ${total[kind]} ${kind} this IPL, including ${row.value} today.`])), teamIds: [f.teamA, f.teamB] });
+            `Another marker for ${row.name}: ${total[kind]} ${kind} this IPL, including ${row.value} today.`])), photo: { playerId: row.id, teamId: kind === "runs" ? inn.battingTeamId : inn.bowlingTeamId,
+              kind: kind === "runs" ? "batting" : "bowling", homeId: f.teamA }, teamIds: [f.teamA, f.teamB] });
         }
       }
     }

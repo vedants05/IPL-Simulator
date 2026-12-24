@@ -1,3 +1,4 @@
+import type { PhotoEvent } from "./publicationPhoto";
 export interface PublishedSocialPost {
   id: string;
   username: string;
@@ -10,6 +11,7 @@ export interface PublishedSocialPost {
   rootId?: string;
   authorTeamId?: string;
   teamIds?: readonly string[];
+  photo?: PhotoEvent;
   graphic?: { title: string; detail: string };
   match?: { winner?: string; stage?: string; close?: boolean; featuredTeam?: string };
   supporterMood?: { teamId: string; approval: number; trend: number; priority?: string };
@@ -91,9 +93,10 @@ function enrichSocialPost(existing: PublishedSocialPost, candidate: PublishedSoc
   const teamIds = existing.teamIds?.length ? existing.teamIds : candidate.teamIds;
   const match = existing.match ?? candidate.match;
   const authorTeamId = existing.authorTeamId ?? candidate.authorTeamId;
+  const photo = existing.photo ?? candidate.photo;
   const evidence = existing.evidence ?? candidate.evidence;
-  if (teamIds === existing.teamIds && match === existing.match && authorTeamId === existing.authorTeamId && evidence === existing.evidence) return existing;
-  return { ...existing, teamIds, match, authorTeamId, evidence };
+  if (photo === existing.photo && teamIds === existing.teamIds && match === existing.match && authorTeamId === existing.authorTeamId && evidence === existing.evidence) return existing;
+  return { ...existing, photo, teamIds, match, authorTeamId, evidence };
 }
 
 function indexedPost(saveId: string, post: PublishedSocialPost) {
